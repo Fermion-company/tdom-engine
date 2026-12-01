@@ -23,6 +23,9 @@ jobs:
             collection-luatex
             lm
             lm-math
+            pgf
+            lua-ul
+            luacolor
             synctex
       - name: Poppler (conda-forge)
         shell: pwsh
@@ -32,12 +35,6 @@ jobs:
       - name: Build the packaged clone library
         shell: pwsh
         run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
-      - name: Paced document with the repository's samples as its folder
+      - name: The demo sample, as tests/shipping.test.js opens it
         shell: pwsh
-        run: node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-samples"
-      - name: Paced document with an empty folder
-        if: always()
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/diag/doc" | Out-Null
-          node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-empty" "$env:RUNNER_TEMP/diag/doc"
+        run: node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-demo" samples samples/demo-lua.tex

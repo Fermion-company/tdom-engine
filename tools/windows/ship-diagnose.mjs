@@ -13,22 +13,24 @@ const DOC = ['\\documentclass{article}', '\\begin{document}',
   ...Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} carries ordinary prose that the resident layer paints on its own, ` +
     'so a keystroke here needs the replay only to upgrade the page to exact pixels. It is long enough to wrap over several lines of the text block.\n'),
   '\\end{document}', ''].join('\n');
+const SOURCE = process.argv[4] ? readFileSync(process.argv[4], 'utf8') : DOC;
 const eng = new CheckpointEngine({ workDir: work, docDir });
 console.log('docDir', docDir, 'workDir', work);
-await eng.open(DOC);
+await eng.open(SOURCE);
 const t0 = Date.now();
 let last = '';
-while (Date.now() - t0 < 60_000) {
+while (Date.now() - t0 < 90_000) {
   const line = JSON.stringify({ retry: eng.shipRetry?.state, booting: !!eng.shipBooting, canonPages: eng.canonicalPageCount, pages: eng.pages.length,
     info: eng.shipping?.info?.() && (({ gen, pages, done, error, baselineReady, rejectReason, checkpointCount }) => ({ gen, pages, done, error, baselineReady, rejectReason, checkpointCount }))(eng.shipping.info()) });
   if (line !== last) { console.log(`${Date.now() - t0} ms ${line}`); last = line; }
   if (eng.shipRetry?.state === 'ready' && !eng.shipBooting && eng.canonicalPageCount === eng.pages.length) break;
+  if (eng.shipping?.done && !eng.shipBooting && Date.now() - t0 > 20_000) break;
   await new Promise((r) => setTimeout(r, 100));
 }
 console.log('shipRetry', JSON.stringify(eng.shipRetry));
 console.log('canonical', JSON.stringify(eng.canonical.info()));
 console.log('diagnostics', JSON.stringify(eng.diagnostics?.slice(-20)));
-console.log('root log tail:\n' + String(eng.shipping?.rootLog?.() ?? '').slice(-3000));
+console.log('root log tail:\n' + String(eng.shipping?.rootLog?.() ?? '').slice(-1500));
 const walk = (dir, rel = '') => {
   for (const e of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
     if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}${e.name}/`);
