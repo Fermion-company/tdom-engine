@@ -14,7 +14,7 @@
 // consumed by EARLIER pages).
 
 import net from 'node:net';
-import { spawn, execFile, daemonListenArgs, daemonEndpointLua } from '../proc.js';
+import { spawn, execFile, daemonListenArgs, daemonEndpointLua, WINDOWS } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
@@ -38,7 +38,9 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 // (.ind, made by canonical's makeindex) keeps \printindex pages identical to
 // canonical; without it the baseline would end short of the index.
 const SHIP_SEED_EXTENSIONS = ['aux', 'toc', 'lof', 'lot', 'out', 'ind'];
-const luaStr = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+// (a Windows path goes into the driver with forward slashes: the daemon hands
+// the work directory back to TeX in \input, where a backslash starts a command)
+const luaStr = (s) => (WINDOWS ? s.replace(/\\/g, '/') : s.replace(/\\/g, '\\\\')).replace(/'/g, "\\'");
 const PLAIN_EDIT_UNSAFE = /[\\{}$%&#^_\r\n]/;
 const DOCUMENT_EFFECT_UNSAFE = /\\(?:catcode|every(?:par|job|cr|math|display)|output|directlua|latelua|newwrite|openout|write|immediate|special|pdfextension|shipout)\b/;
 const INPUT_IDENTITY_UNSAFE = /\\(?:jobname|inputlineno|everyeof|endinput|CurrentFile|currfilename)\b/;

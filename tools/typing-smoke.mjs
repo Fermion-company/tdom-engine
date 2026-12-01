@@ -35,12 +35,18 @@ const paragraphs = Array.from({ length: 14 }, (_, i) =>
 const SOURCE = [
   '\\documentclass{article}',
   '\\usepackage{amsmath}',
+  '\\usepackage{multicol}',
   '\\begin{document}',
   '\\section{Typing}',
   ...paragraphs.slice(0, 7).flatMap((p) => [p, '']),
   '\\begin{equation}',
   '  \\int_0^1 x^2\\,dx = \\frac{1}{3}',
   '\\end{equation}',
+  '',
+  // a block the page builder cannot split itself: rescued in an isolated run
+  '\\begin{multicols}{2}',
+  'Two columns of text that only the real output routine can balance. '.repeat(6).trim(),
+  '\\end{multicols}',
   '',
   '\\section{More}',
   ...paragraphs.slice(7).flatMap((p) => [p, '']),
@@ -220,8 +226,12 @@ async function main() {
   const pdfBytes = Buffer.from(await pdf.arrayBuffer());
   console.log(`/pdf: HTTP ${pdf.status}, ${pdfBytes.length} bytes`);
   if (pdf.status !== 200 || pdfBytes.subarray(0, 4).toString() !== '%PDF') failures.push('/pdf did not return a PDF');
-  const exact = (await get('/dom')).blocks?.filter((b) => (b.chunks ?? []).some((c) => c.exact || c.kind === 'exact')).length;
-  console.log(`blocks with exact chunks: ${exact}`);
+  const columns = (await get('/dom')).blocks?.find((b) => /multicols/.test(JSON.stringify(b.source ?? b.text ?? '')));
+  if (columns) {
+    const brief = Object.fromEntries(Object.entries(columns).filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 40) : v]));
+    console.log(`multicols block: ${JSON.stringify(brief)} chunks=${JSON.stringify((columns.chunks ?? []).map((c) => ({ kind: c.kind, exact: c.exact, id: c.id })).slice(0, 4))}`);
+  } else console.log('multicols block: not found in /dom');
   const dom = await get('/dom').catch(() => null);
   const final = await get('/status');
   if ((await get('/doc')).source !== source) failures.push('the engine source differs from what was typed');
