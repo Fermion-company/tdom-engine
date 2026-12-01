@@ -13,6 +13,8 @@
 //  - pdftotext and pdfinfo are taken from the directory pdftocairo is in:
 //    TeX Live for Windows puts the xpdf tools of the same names on PATH, and
 //    they are not Poppler's (other options, other output).
+//  - Poppler's tools get paths relative to their working directory when a
+//    path has characters outside ASCII (popplerPaths).
 import * as cp from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -39,12 +41,29 @@ function popplerDir(env) {
   return popplerDirs.get(search);
 }
 
+// Poppler's tools open the output file (and some inputs) through the ANSI
+// code page: a path with characters outside it, a user folder with a
+// Japanese name on a system whose code page is not Japanese, cannot be
+// opened. The work directory's own files have ASCII names, so the tools run
+// in the first file's directory and get every path relative to it.
+const POPPLER_TOOLS = new Set(['pdftocairo', 'pdftotext', 'pdfinfo']);
+
+function popplerPaths(args, options) {
+  const absolute = (arg) => typeof arg === 'string' && path.isAbsolute(arg);
+  if (options?.cwd || !args.some((arg) => absolute(arg) && /[^\x20-\x7e]/.test(arg))) return [args, options];
+  const base = path.dirname(args.find(absolute));
+  const relative = args.map((arg) => (absolute(arg) ? path.relative(base, arg) || '.' : arg));
+  if (relative.some((arg) => typeof arg === 'string' && /[^\x20-\x7e]/.test(arg))) return [args, options];
+  return [relative, { ...options, cwd: base }];
+}
+
 // [file, args, options, lowered] as Windows runs them.
 function adapt(file, args, options) {
   let lowered = false;
   if (file === 'nice' && args[0] === '-n') {
     [file, args, lowered] = [args[2], args.slice(3), true];
   }
+  if (POPPLER_TOOLS.has(file)) [args, options] = popplerPaths(args, options);
   if (POPPLER_SIBLINGS.has(file)) {
     const dir = popplerDir(options?.env);
     const sibling = dir && path.join(dir, `${file}.exe`);
