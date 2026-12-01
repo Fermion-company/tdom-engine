@@ -7,7 +7,7 @@
 // --profile=app sets what the TeX64 app sets (the shipping chain with private
 // PDFs, canonical anchoring, the real-output rescue root).
 import { spawn, execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -120,6 +120,16 @@ async function main() {
       const file = path.join(workDir, name);
       if (existsSync(file)) writeFileSync(path.join(out, path.basename(name)), readFileSync(file));
     }
+    const tree = [];
+    const walk = (dir, rel) => {
+      for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+        if (entry.isDirectory()) walk(path.join(dir, entry.name), `${rel}${entry.name}/`);
+        else tree.push(`${rel}${entry.name} ${statSync(path.join(dir, entry.name)).size}`);
+      }
+    };
+    walk(path.join(workDir, 'ship'), '');
+    writeFileSync(path.join(out, 'ship-tree.txt'), tree.join('\n') + '\n');
+    if (code !== 0 && tree.length) console.log('--- work/ship ---\n' + tree.join('\n'));
     const shipLog = path.join(out, 'driver-ship.log');
     if (code !== 0 && existsSync(shipLog)) console.log('--- driver-ship.log (tail) ---\n' + readFileSync(shipLog, 'latin1').slice(-5000));
     try { server.kill('SIGTERM'); } catch { /* gone */ }
@@ -162,6 +172,19 @@ async function main() {
   if (status.mode !== 'structured') failures.push(`engine mode is ${status.mode}, not structured`);
   if (status.structuredBootError) failures.push(`structured boot failed: ${JSON.stringify(status.structuredBootError)}`);
 
+  const shipLine = (label, ship) => ship && console.log(`shipping ${label}: ${JSON.stringify({ gen: ship.gen, pages: ship.pages, done: ship.done,
+    error: ship.error, baselineReady: ship.baselineReady, waveReady: ship.waveReady, completePdf: !!ship.completePdf, rejectReason: ship.rejectReason,
+    checkpointCount: ship.checkpointCount, retry: ship.retry?.lastOutcome ?? null, state: ship.retry?.state ?? null })}`);
+  if (PROFILE === 'app') {
+    // the shipping chain's own baseline run follows the first canonical compile
+    const shipBy = Date.now() + 120_000;
+    while (Date.now() < shipBy && !(status.shipping?.done && status.shipping?.baselineReady)) {
+      await sleep(250);
+      status = await get('/status');
+    }
+    shipLine('after open', status.shipping);
+  }
+
   let source = SOURCE;
   const typed = ' Typed by the smoke test, one key at a time, with a pause.';
   const anchor = 'Paragraph 10 of the smoke document.';
@@ -194,6 +217,18 @@ async function main() {
     if (!(row.typeset >= 1 && row.typeset <= 4)) { failures.push(`key ${row.i} typeset ${row.typeset} blocks (a resumed checkpoint typesets 1 to 4)`); break; }
     // (a keystroke that leaves the galley as it was, a trailing space, has no patch)
     if (PROFILE === 'plain' && row.verdict !== 'clean' && !(row.patches >= 1)) { failures.push(`key ${row.i} produced no page patch`); break; }
+  }
+
+  if (PROFILE === 'app') {
+    // plain typing is replayed from a page checkpoint of the chain
+    const waveBy = Date.now() + 120_000;
+    let seen = await get('/status');
+    while (Date.now() < waveBy && (seen.busy || !(seen.shipping?.done && seen.shipping?.waveReady))) {
+      await sleep(250);
+      seen = await get('/status');
+    }
+    shipLine('after typing', seen.shipping);
+    if (!(seen.shipping?.gen > 0)) failures.push('the shipping chain did not replay the typed text from a checkpoint');
   }
 
   // an equation: the block's exact pixels come from a resident render and

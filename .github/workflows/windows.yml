@@ -77,6 +77,7 @@ jobs:
             ${{ runner.temp }}/poppler-closure.json
             ${{ runner.temp }}/typing*/*.log
             ${{ runner.temp }}/typing*/*.tex
+            ${{ runner.temp }}/typing*/*.txt
             ${{ runner.temp }}/typing*/work/*.log
           if-no-files-found: ignore
 
