@@ -1,0 +1,43 @@
+name: windows-diagnose
+on:
+  push:
+    branches: ['claude/windows-engine']
+    paths: ['.github/workflows/windows-diagnose.yml', 'tools/windows/ship-diagnose.mjs']
+jobs:
+  ship:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      TDOM_MAX_CHECKPOINTS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            lm
+            lm-math
+            synctex
+      - name: Poppler (conda-forge)
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\tdom-poppler -c conda-forge --override-channels poppler
+          "C:\tdom-poppler\Library\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build the packaged clone library
+        shell: pwsh
+        run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
+      - name: Paced document with the repository's samples as its folder
+        shell: pwsh
+        run: node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-samples"
+      - name: Paced document with an empty folder
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/diag/doc" | Out-Null
+          node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-empty" "$env:RUNNER_TEMP/diag/doc"
