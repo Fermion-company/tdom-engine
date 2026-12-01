@@ -70,6 +70,13 @@ jobs:
         if: always()
         shell: pwsh
         run: node tools/typing-smoke.mjs --keys=40 --profile=app "--out=$env:RUNNER_TEMP/typing-app"
+      # The engine's own checkpoint ceiling (64): on Windows the budget under
+      # it comes from the commit a clone is charged, and the shipping chain
+      # must still start.
+      - name: Typing with the TeX64 app's settings and no lowered ceiling
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app --ceiling=64 "--out=$env:RUNNER_TEMP/typing-ceiling"
       # A Windows profile or project folder is often not ASCII: the work
       # directory, the clone library and the document all sit under one here.
       - name: Typing under a folder with a Japanese name and a space

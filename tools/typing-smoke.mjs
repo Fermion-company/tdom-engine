@@ -3,7 +3,7 @@
 // checkpoint, a bounded number of blocks), and how long does one take beside
 // a full LuaLaTeX run of the same document? Exits non-zero when the resident
 // path did not answer. Used by the Windows workflow; runs anywhere.
-//   node tools/typing-smoke.mjs [--keys=40] [--out=<dir>] [--profile=app]
+//   node tools/typing-smoke.mjs [--keys=40] [--out=<dir>] [--profile=app] [--ceiling=8]
 // --profile=app sets what the TeX64 app sets (the shipping chain with private
 // PDFs, canonical anchoring, the real-output rescue root).
 import { spawn, execFile } from 'node:child_process';
@@ -102,7 +102,7 @@ async function main() {
       PORT: String(port),
       TDOM_SAMPLE: 'demo-lua.tex',
       TDOM_WORKDIR: workDir,
-      TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS || '8',
+      TDOM_MAX_CHECKPOINTS: arg('ceiling', process.env.TDOM_MAX_CHECKPOINTS || '8'),
       ...APP_ENV,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
