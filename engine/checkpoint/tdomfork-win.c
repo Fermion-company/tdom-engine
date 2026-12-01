@@ -321,8 +321,11 @@ static void scout(void) {
   }
 }
 
+static void own_tree(void);
+
 /* The clone's pid in the parent, 0 in the clone, -1 on failure. */
 static lua_Integer do_fork(void) {
+  own_tree();
   scout();
   mark_inheritable();
   CLONE_INFO info;
@@ -342,20 +345,54 @@ static lua_Integer do_fork(void) {
   return (lua_Integer)(DWORD)(ULONG_PTR)info.ClientId.UniqueProcess;
 }
 
-/* Windows has no process groups to signal. The process that loads this
- * library (a resident root) joins a job of its own that is ended when its
- * last handle closes; clones belong to their parent's job and do not get
- * the handle, so the whole tree ends with the root. */
+/* Windows has no process groups to signal. Before its first clone, the
+ * process that loaded this library (a resident or shipping root) joins a job
+ * that Windows ends when the job's last handle closes, and whose one lasting
+ * handle is held by the process that started the root: the engine. Clones
+ * belong to their parent's job, so every tree ends with the engine however
+ * the engine ends. The job is named after the engine, and every root of that
+ * engine joins the same one. (A root must not hold the handle itself: a
+ * shipping root finishes its document and exits while its page checkpoints
+ * live on.) */
+static int tree_owned;
+
 static void own_tree(void) {
-  HANDLE job = CreateJobObjectW(NULL, NULL);
-  if (!job) return;
-  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-  memset(&limits, 0, sizeof(limits));
-  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
-      !AssignProcessToJobObject(job, GetCurrentProcess())) {
-    CloseHandle(job);
+  if (tree_owned) return;
+  tree_owned = 1;
+  struct { LONG_PTR ExitStatus; void *Peb; ULONG_PTR Affinity; LONG_PTR Priority; ULONG_PTR Pid; ULONG_PTR ParentPid; } basic;
+  ULONG got = 0;
+  if (NtQueryInformationProcess_p(GetCurrentProcess(), 0, &basic, sizeof(basic), &got) < 0) return;
+  HANDLE parent = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)basic.ParentPid);
+  if (!parent) return;
+  /* (a pid can be given again: the starter is older than this process) */
+  FILETIME made, theirs, unused1, unused2, unused3;
+  int older = GetProcessTimes(GetCurrentProcess(), &made, &unused1, &unused2, &unused3) &&
+              GetProcessTimes(parent, &theirs, &unused1, &unused2, &unused3) && CompareFileTime(&theirs, &made) <= 0;
+  if (older) {
+    WCHAR name[96];
+    _snwprintf(name, 96, L"Local\\tdom-tree-%lu-%08lx%08lx", (unsigned long)basic.ParentPid,
+               (unsigned long)theirs.dwHighDateTime, (unsigned long)theirs.dwLowDateTime);
+    HANDLE job = CreateJobObjectW(NULL, name);
+    if (job && GetLastError() == ERROR_ALREADY_EXISTS) {
+      /* an earlier root of this engine made it, and the engine holds it */
+      AssignProcessToJobObject(job, GetCurrentProcess());
+    } else if (job) {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+      memset(&limits, 0, sizeof(limits));
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      HANDLE held = NULL;
+      if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+          DuplicateHandle(GetCurrentProcess(), job, parent, &held, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        AssignProcessToJobObject(job, GetCurrentProcess());
+      } else {
+        /* nobody outside the tree holds it: closing ours must end nothing */
+        limits.BasicLimitInformation.LimitFlags = 0;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+      }
+    }
+    if (job) CloseHandle(job);
   }
+  CloseHandle(parent);
 }
 
 /* ---- descriptors ------------------------------------------------------ */
@@ -1050,7 +1087,6 @@ __declspec(dllexport) int luaopen_tdomfork(lua_State *L) {
   static int loaded;
   if (!loaded) {
     AddVectoredExceptionHandler(1, on_exception);
-    own_tree();
     loaded = 1;
   }
   L_createtable(L, 0, 40);

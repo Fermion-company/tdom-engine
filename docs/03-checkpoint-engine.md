@@ -9,6 +9,7 @@
 | `engine/checkpoint/engine-v3.js` | Node.js 側の orchestration。差分 block、checkpoint、page build、exact chunk、opaque/canonical 連携を扱う |
 | `engine/checkpoint/daemon.lua` | resident `lualatex` 内で動く Lua daemon。JOB/RENDER を受け、real MVL と metadata を返す |
 | `engine/checkpoint/tdomfork.c` | LuaTeX から POSIX `fork()` / `_exit()` / `waitpid()` などを呼ぶ C shim |
+| `engine/checkpoint/tdomfork-win.c` | 同じ Lua API を Windows のプロセス複製（`RtlCloneUserProcess`）で実装した shim（3.2a） |
 | `engine/checkpoint/forkshim.js` / `forkshim-probe.lua` | 同梱・キャッシュ shim の検査と、必要時の build |
 | `engine/checkpoint/pagebuilder.js` | 収穫した node stream からページを組む JavaScript page builder |
 | `engine/checkpoint/canonical.js` | full `lualatex` の正本 compile と PDF/SVG/text 取得 |
@@ -38,6 +39,8 @@ SDK探索1回2秒、ロード検査1回5秒を上限とし、各試行をログ�
 `buildPrebuiltShim` は配布ビルド用の入口で、指定された platform/arch のバイナリと source stamp を作る。
 macOS 配布用の deployment target は既定11.0（明示指定を優先）とし、runner の OS バージョンに依存させない。
 ビルド環境には TeX を要求せず、利用前のロード検査は実際に使う LuaTeX で行う。
+
+Windows の source は `tdomfork-win.c` で、ライブラリの名前は同じ `tdomfork.so`（中身は DLL。`LoadLibrary` は拡張子を指定した絶対パスをそのまま読むので、daemon と各ファイル一覧は全 OS で同じ名前を使う）、同梱版は `prebuilt/tdomfork-win32-x64.so` である。利用者の Windows には C コンパイラが無いので同梱版が通常の経路で、runtime build（`gcc`、`clang`、`cc` の順。MinGW を想定）は配布ビルドと開発機のためにある。Windows は実行中の process が読み込んだライブラリを置き換えられないので、workDir の検査済みキャッシュが現在の source と一致すればそれを先に使う（root の再起動時、終了させる前の tree がまだ読み込んでいる）。
 
 shim 取得失敗は `TDOM_SHIM_UNAVAILABLE` と試行結果を持つ例外になる。
 `GET /status` の `structuredBootError` は成功時・文書再オープン時に `null`、boot 失敗時に
@@ -75,6 +78,24 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 
 未作成の保存先を既存 checkpoint で代替する際、edit/render 用に別枠で保持する checkpoint は後回しにする。編集中の局所的な保存状態が文書全体の到達性を奪わない。page warming の完了地点も既存の editHold 上限内に残す。既に費用を計測した block の warming は配置費用を更新しないため、古い snapshot からの一時的な font 再読込で大域的な配置が変わらない。
 
+## 3.2a Windows のプロセス複製
+
+Windows には `fork()` が無い。`tdomfork-win.c` は ntdll の `RtlCloneUserProcess` で process のアドレス空間を copy-on-write で複製し、`tdomfork.c` と同じ Lua API（`fork`、`fork_pdf`、`publish_pdf`、descriptor の付け替え一式）をその上に作る。daemon.lua と shipd.lua は OS を区別せず同じ protocol で動く。TeX Live 2026 の Windows 版（`lualatex.exe` は起動用で、本体は同じ process の `luahbtex.dll`、Lua は `lua53w64.dll`、C runtime は UCRT）で確認した。Lua の API と、LuaTeX の FILE と descriptor を持つ C runtime は、ライブラリの読み込み時に host process の module から探す（特定の DLL 名に link しない）。
+
+POSIX の子と違う点と、その扱いは次のとおりである。
+
+- **handle**: 複製先は inheritable な handle だけを受け取る。複製の直前に process の handle を列挙し、File・Directory・Key・Section を inheritable にする。Event、thread pool、ALPC port は親の thread が使うものなので渡さない。
+- **引き継がれない共有 view**: Windows は process の起動時に共有 section（subsystem server の静的データ、win32k の共有情報など。Windows 11 24H2 で 5 個、計 1.8 MB）を map するが、これらは複製先に写らない。複製先の kernel32 / user32 はそこへの pointer を持ったままなので、kpathsea が呼ぶ `GetWindowsDirectory` や `GetSystemMetrics` が未 map の番地を読んで落ちる。最初の複製の前に一度だけ「偵察」の複製を作り、親の mapped region のうち自分に無いものを pipe で報告させる。親はそれぞれの写しを持つ。複製先は生まれた直後にその番地を予約し、初めて読まれたときに vectored exception handler が写しを置く。module が増えたときだけ偵察をやり直す。
+- **通信**: 複製先では Winsock が使えない（新しい socket も引き継いだ socket も `WSAENOTSOCK`）。daemon と engine は名前付きパイプで話す。`engine/proc.js` の `daemonListenArgs()` が pipe 名を作り、driver には `daemonEndpointLua()` が `'//./pipe/tdom-…'` を渡す。Lua 側は shim の `transport`（LuaSocket の connection のうち daemon が使う `send`・`receive`・`close`・`getfd`・`dirty` を pipe の同期 `ReadFile` / `WriteFile` で実装したもの）を `require('socket')` の代わりに使う。
+- **PDF の私有化**: `fork_pdf` は PDF の内容を削除予約付きの一時ファイルへ写し、複製先で `_dup2` して同じ descriptor に付ける。descriptor の探索は host の C runtime の descriptor を走査し、file の同一性（volume と file index）で照合する。
+- **終了**: Windows には signal を送れる process group が無い。shim を読み込んだ process（resident root、shipping root）は最初の複製の前に、engine の pid と起動時刻から名前を付けた job（`KILL_ON_JOB_CLOSE`）に入る。最初の root が job を作り、残り続ける唯一の handle を自分を起動した process（engine）へ `DuplicateHandle` で渡す。同じ engine の後の root は名前で開いて入る。複製先は親の job に属するので、engine がどう終わっても tree 全体が終わる。root 自身は handle を持たない（shipping root は文書を組み終えて exit するが、その page checkpoint は生き続ける。root が handle を持つと exit の瞬間に checkpoint が全部終わり、打鍵のたびに baseline からやり直していた）。engine が動いている間に root を作り直すときは、engine が知っている pid を個別に終わらせる。engine は root を detached にしない（libuv が engine と一緒に root を終わらせる）。
+- **memory**: Windows は overcommit しない。複製のたびに親の private bytes がそのまま commit に計上される（429 MB の process を 12 個複製して system commit が 5.1 GB 増えた）。daemon は `CKPT` に自分の private bytes を添え、`checkpointMemoryFloorKb()` が live Lua heap とその値の大きい方を checkpoint の予算に使う。
+- **できないこと**: 複製先は Windows の subsystem server に登録されていないので、別の program を起動できない（`CreateProcess` が ntdll の中で落ちる）。shell escape で外部 command を呼ぶ block は複製先で組めない。daemon 自身の `renice` と `sleep` は shim の `lower_priority`・`sleep` に置き換えてある。spare continuation と page hint（macOS の page table 問い合わせに依る）は Linux と同じく使わない。
+
+実測（GitHub Actions の `windows-2025`、Windows Server 2025 build 26100、`tools/typing-smoke.mjs`）: 複製 1 回は約 10 MB の process で平均 0.8 ms、110〜140 MB の LuaLaTeX で 6〜8 ms、440 MB で平均 7〜10 ms。2 ページ・16 block の文書で打鍵 1 回の HTTP 往復は中央値 17〜18 ms（engine 内の組版 9〜11 ms）、同じ文書の全文 LuaLaTeX は 510〜650 ms。同じ世代の Linux runner では 14 ms と 530〜570 ms。
+
+`engine/fs.js` は Windows でだけ `rmSync`・`unlinkSync`・`renameSync`・`rmdirSync` を「開いている process が居なくなるまで最大 2 s 待つ」ものに差し替える。Windows は開いている file を消せず、終わらせた直後の TeX process は数 ms のあいだ file を持ち続ける（root の再起動が `driver.aux` を消せずに structured boot を落としていた）。`engine/proc.js` は Windows でだけ、子に console window を出させず、`nice -n N cmd` を通常以下の優先度の `cmd` として起動し、`pdftotext` と `pdfinfo` を `pdftocairo` と同じ directory から取る（TeX Live の Windows 版は同名の xpdf の道具を PATH に置く）。
+
 ## 3.3 driver.tex の注入内容
 
 `engine-v3.js` の `#driverSource()` は、ユーザーの preamble の後に制御コードを注入する。主な内容は次である。
@@ -93,7 +114,7 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 
 ## 3.4 daemon protocol
 
-通信は localhost TCP 上の行指向 protocol である。JSON payload は長さ付きで送られる。
+通信は localhost TCP（Windows は名前付きパイプ、3.2a）上の行指向 protocol である。JSON payload は長さ付きで送られる。
 
 **Node -> daemon**
 
@@ -115,7 +136,7 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 | `GEO` | paper/text/float/footnote などの geometry |
 | `TWIN` | twin math font の glyph metrics |
 | `GALLEY` | block の node-list 抽出結果 |
-| `CKPT` | checkpoint 昇格通知と、その lineage が最後の回収で測った live heap・回収にかかった時間 |
+| `CKPT` | checkpoint 昇格通知と、その lineage が最後の回収で測った live heap・回収にかかった時間。Windows ではその process の private bytes も添える |
 | `FORKED` | 子 process pid 通知 |
 | `DONE` | RENDER PDF 完了通知 |
 | `CAPTUREMISS` | capture が無い、または編集世代が一致しないため fallback を要求 |

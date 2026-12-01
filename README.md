@@ -58,7 +58,8 @@ npm start
 - TeX Live の `lualatex`
 - poppler の `pdftocairo`
 - `pdftotext` と `pdfinfo` は検証・paper size 取得に使う
-- `cc` は fork shim の初回 build に使う
+- `cc` は fork shim の初回 build に使う（macOS / Linux）
+- Windows は MinGW の `gcc` で shim を build するか、同梱版 `engine/checkpoint/prebuilt/tdomfork-win32-x64.so` を使う。TeX Live の Windows 版は同名の xpdf の `pdftotext`・`pdfinfo` を持つので、Poppler は `pdftocairo` と同じ directory の物を使う
 
 `npm install` は不要である。npm 依存はない。
 
