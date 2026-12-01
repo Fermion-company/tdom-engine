@@ -1,0 +1,64 @@
+# Windows has no fork(): the engine clones the resident LuaTeX process with
+# ntdll instead. This workflow runs the clone probe and the Windows tests on
+# a hosted runner (there is no Windows development machine).
+name: windows
+
+on:
+  push:
+    branches: ['claude/windows-engine']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            lm
+            lm-math
+            luaotfload
+            lualibs
+            fontspec
+      - name: What the TeX Live binaries are
+        shell: pwsh
+        run: |
+          $bin = Split-Path (Get-Command luahbtex).Source
+          "bin: $bin"
+          Get-ChildItem $bin | Where-Object { $_.Name -match '^(lua|kpathsea|libkpathsea|texlua|pdftex\.)' } | Format-Table Name, Length
+          luahbtex --version | Select-Object -First 3
+          gcc --version | Select-Object -First 1
+          foreach ($f in @('luahbtex.exe', 'lualatex.exe', 'luahbtex.dll', 'luatex.dll')) {
+            $p = Join-Path $bin $f
+            if (Test-Path $p) {
+              "== $f"
+              objdump -p $p | Select-String -Pattern 'DLL Name|lua_pushinteger|lua_createtable|luaL_openlibs' | Select-Object -First 40
+            }
+          }
+      - name: Build the clone library
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          gcc -O2 -Wall -shared -o build/tdomfork.dll tools/windows/clone-probe/tdomclone.c
+          objdump -p build/tdomfork.dll | Select-String 'DLL Name'
+      - name: Clone probe
+        shell: pwsh
+        run: node tools/windows/clone-probe/run.mjs build/tdomfork.dll "$env:RUNNER_TEMP/probe-out"
+      - name: Keep the probe output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clone-probe
+          path: ${{ runner.temp }}/probe-out
+          if-no-files-found: ignore
