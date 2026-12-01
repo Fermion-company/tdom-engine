@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);

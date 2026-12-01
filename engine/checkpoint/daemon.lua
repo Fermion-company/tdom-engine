@@ -607,7 +607,9 @@ function tdom_boot(port, workdir, counters)
   -- the pending default and adds nothing (LuaTeX process_map_item); the PDF
   -- a child writes is byte for byte the same.
   pcall(pdf.mapfile, '+')
-  sock = require('socket')
+  -- (Windows: the library's named pipe stands in for LuaSocket, whose
+  -- sockets do not work in a cloned process)
+  sock = fk.transport or require('socket')
   conn = assert(sock.connect('127.0.0.1', PORT))
   conn:setoption('tcp-nodelay', true)
   -- A recovered TeX error may still reach the injected tdom_report().  That
@@ -3453,7 +3455,7 @@ function tdom_wait()
       end
       if pid == 0 then
         if wedge then
-          os.execute('/bin/sleep 30')
+          if fk.sleep then fk.sleep(30000) else os.execute('/bin/sleep 30') end
           fk._exit(9)
         end
         -- Do not propagate a previous block's retained nodes into the next
@@ -3563,7 +3565,11 @@ function tdom_wait()
         if id == '__hf' or id == '__hfart' then
           if not furniture.folioHooksInstalled then tex.sprint('\\csname TDOMinstallPageCounterProbes\\endcsname') end
           -- Only the isolated furniture child gives up CPU priority.
-          os.execute('/usr/bin/renice -n 10 -p ' .. fk.getpid() .. ' >/dev/null 2>&1')
+          if fk.lower_priority then
+            fk.lower_priority() -- (a Windows clone cannot start another program)
+          else
+            os.execute('/usr/bin/renice -n 10 -p ' .. fk.getpid() .. ' >/dev/null 2>&1')
+          end
           local trace = jobdir .. '/tdom-hf-trace.log'
           local f = io.open(trace, 'w')
           if f then
@@ -3664,7 +3670,7 @@ function iso_fork(id, jobdir, body)
   local pid = fork_for(id)
   if pid == 0 then
     if wedge then
-      os.execute('/bin/sleep 30')
+      if fk.sleep then fk.sleep(30000) else os.execute('/bin/sleep 30') end
       fk._exit(9)
     end
     -- a job child may collect normally again (the real root keeps the

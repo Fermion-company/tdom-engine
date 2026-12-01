@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn } from '../proc.js';
 import { writeFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { documentBounds } from '../segmenter.js';

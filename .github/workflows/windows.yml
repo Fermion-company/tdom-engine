@@ -13,7 +13,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      TDOM_MAX_CHECKPOINTS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            lm
+            lm-math
+            pgf
+            lua-ul
+            luacolor
+            synctex
+      # The same origin the TeX64 app pins for its bundled Poppler
+      # (conda-forge), so what runs here is what an app build would carry.
+      - name: Poppler (conda-forge)
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\tdom-poppler -c conda-forge --override-channels poppler
+          if ($LASTEXITCODE -ne 0) { throw "conda could not install Poppler" }
+          "C:\tdom-poppler\Library\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          lualatex --version | Select-Object -First 1
+          pdftocairo -v 2>&1 | Select-Object -First 1
+          gcc --version | Select-Object -First 1
+      - name: Build the packaged clone library
+        shell: pwsh
+        run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
+      - name: Library tests (shim acquisition, host layer)
+        shell: pwsh
+        run: |
+          node --test tests/forkshim.test.js
+          npm run test:host
+      - name: Typing through the resident engine
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=40 "--out=$env:RUNNER_TEMP/typing"
+      - name: Keep the engine output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: typing
+          path: |
+            ${{ runner.temp }}/typing/*.log
+            ${{ runner.temp }}/typing/*.tex
+            ${{ runner.temp }}/typing/work/*.log
+          if-no-files-found: ignore
+
   probe:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 40
     steps:

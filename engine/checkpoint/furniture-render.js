@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { waitForPdf } from './util/fs.js';

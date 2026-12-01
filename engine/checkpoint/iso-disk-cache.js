@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../proc.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fnv1a } from '../hash.js';

@@ -15,7 +15,7 @@
 // engine can promise.
 
 import http from 'node:http';
-import { execFile } from 'node:child_process';
+import { execFile } from './engine/proc.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';

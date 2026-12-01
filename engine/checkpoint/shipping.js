@@ -14,7 +14,7 @@
 // consumed by EARLIER pages).
 
 import net from 'node:net';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, daemonListenArgs, daemonEndpointLua } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
@@ -338,8 +338,8 @@ export class ShippingChain {
     if (this.server) return;
     await new Promise((resolve) => {
       this.server = net.createServer((sock) => this.#accept(sock));
-      this.server.listen(0, '127.0.0.1', () => {
-        this.port = this.server.address().port;
+      this.server.listen(...daemonListenArgs(), () => {
+        this.port = daemonEndpointLua(this.server);
         resolve();
       });
     });

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { promisify } from 'node:util';
 import { existsSync, renameSync } from 'node:fs';
 import path from 'node:path';

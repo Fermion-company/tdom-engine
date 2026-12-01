@@ -1,5 +1,5 @@
 import { supersededLanding } from './resident-render.js';
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { promisify } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';

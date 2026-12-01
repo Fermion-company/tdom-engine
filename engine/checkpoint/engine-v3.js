@@ -48,6 +48,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureShim } from './forkshim.js';
+import { daemonListenArgs, daemonEndpointLua } from '../proc.js';
 import { bootRoot as bootRootHelper } from './boot-root.js';
 import { acceptPeer } from './peer-accept.js';
 import { handlePeerMessage } from './peer-message.js';
@@ -866,8 +867,8 @@ export class CheckpointEngine {
   async #ensureServer() {
     if (this.server) return;
     this.server = net.createServer((sock) => this.#accept(sock));
-    await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    this.port = this.server.address().port;
+    await new Promise((resolve) => this.server.listen(...daemonListenArgs(), resolve));
+    this.port = daemonEndpointLua(this.server);
   }
 
   #accept(sock) {
