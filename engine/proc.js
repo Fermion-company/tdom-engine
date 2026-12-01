@@ -94,6 +94,17 @@ export const spawn = WINDOWS ? winSpawn : cp.spawn;
 export const execFile = WINDOWS ? winExecFile : cp.execFile;
 export const execFileSync = WINDOWS ? winExecFileSync : cp.execFileSync;
 
+/** A TeX main file as a command-line argument. Elsewhere the path itself:
+ * web2c quotes an existing file's name. On Windows that check does not hold
+ * for every path (a folder with a Japanese name and a space left the
+ * backslashes in, and TeX looked for a file called `D:`), so the name goes
+ * in with forward slashes, quoted when it has a space. */
+export function texMainFile(file) {
+  if (!WINDOWS) return file;
+  const name = file.replace(/\\/g, '/');
+  return /\s/.test(name) ? `"${name}"` : name;
+}
+
 /** Where a net.Server for resident daemons listens. */
 export function daemonListenArgs() {
   if (!WINDOWS) return [0, '127.0.0.1'];

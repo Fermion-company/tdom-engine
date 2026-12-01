@@ -21,7 +21,7 @@
 
 import { paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
-import { execFile } from '../proc.js';
+import { execFile, texMainFile, WINDOWS } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { copyFile, readFile, stat } from 'node:fs/promises';
@@ -2162,7 +2162,7 @@ export class CanonicalRenderer {
         this.workDir,
         furnitureWatchFile
           ? String.raw`\directlua{local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
-          : tex,
+          : texMainFile(tex),
       ];
       const command = background ? 'nice' : 'lualatex';
       const requestedNice = Number(process.env.TDOM_CANON_NICE ?? 10);
@@ -2184,7 +2184,7 @@ export class CanonicalRenderer {
           env: withProjectInputs({
             ...process.env,
             TDOM_FURNITURE_MODULE: fileURLToPath(new URL('./furniture-state.lua', import.meta.url)),
-            TDOM_FURNITURE_INPUT: tex,
+            TDOM_FURNITURE_INPUT: WINDOWS ? tex.replace(/\\/g, '/') : tex,
             TDOM_FURNITURE_WATCH: furnitureWatchFile ?? '',
           }, {
             docDir: this.docDir,
