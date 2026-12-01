@@ -261,12 +261,18 @@ async function main() {
   const pdfBytes = Buffer.from(await pdf.arrayBuffer());
   console.log(`/pdf: HTTP ${pdf.status}, ${pdfBytes.length} bytes`);
   if (pdf.status !== 200 || pdfBytes.subarray(0, 4).toString() !== '%PDF') failures.push('/pdf did not return a PDF');
-  const columns = (await get('/dom')).blocks?.find((b) => /multicols/.test(JSON.stringify(b.source ?? b.text ?? '')));
-  if (columns) {
-    const brief = Object.fromEntries(Object.entries(columns).filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
-      .map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 40) : v]));
-    console.log(`multicols block: ${JSON.stringify(brief)} chunks=${JSON.stringify((columns.chunks ?? []).map((c) => ({ kind: c.kind, exact: c.exact, id: c.id })).slice(0, 4))}`);
-  } else console.log('multicols block: not found in /dom');
+  // how the blocks ended up (which were rescued in an isolated run, which carry exact pixels)
+  const finalDom = await get('/dom');
+  const tally = {};
+  const count = (key) => { tally[key] = (tally[key] ?? 0) + 1; };
+  for (const block of finalDom.blocks ?? []) {
+    for (const [key, value] of Object.entries(block)) {
+      if (value === true) count(key);
+      else if (typeof value === 'string' && /^(kind|mode|state|render|exact|rescue)/i.test(key)) count(`${key}=${value}`);
+    }
+    for (const chunk of block.chunks ?? []) count(`chunk:${chunk.kind ?? chunk.type ?? (chunk.exact ? 'exact' : 'glyphs')}`);
+  }
+  console.log(`blocks: ${finalDom.blocks?.length} ${JSON.stringify(tally)} keys=${Object.keys(finalDom.blocks?.[0] ?? {}).join(',')}`);
   const dom = await get('/dom').catch(() => null);
   const final = await get('/status');
   if ((await get('/doc')).source !== source) failures.push('the engine source differs from what was typed');

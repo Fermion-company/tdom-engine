@@ -68,6 +68,12 @@ jobs:
         if: always()
         shell: pwsh
         run: node tools/typing-smoke.mjs --keys=40 --profile=app "--out=$env:RUNNER_TEMP/typing-app"
+      # A Windows profile or project folder is often not ASCII: the work
+      # directory, the clone library and the document all sit under one here.
+      - name: Typing under a folder with a Japanese name and a space
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:RUNNER_TEMP/日本語 フォルダ/typing-ja"
       - name: Keep the engine output
         if: always()
         uses: actions/upload-artifact@v4
