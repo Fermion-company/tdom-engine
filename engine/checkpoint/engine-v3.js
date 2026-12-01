@@ -2872,7 +2872,10 @@ export class CheckpointEngine {
   /** True while memory, not the document, bounds the checkpoint budget (a
    * preamble holding more than a gigabyte live on a 16 GB machine). */
   #memoryBound() {
-    return memoryCheckpointCeiling(this.#memoryFloorKb()) < this.checkpointCeiling;
+    // (the live heap alone, on every platform: the Windows clone charge only
+    // lowers the checkpoint budget. Counting it here kept the shipping chain
+    // from ever starting under a ceiling of 64 on a 16 GB machine.)
+    return memoryCheckpointCeiling(this.confirmedLiveHeapKb) < this.checkpointCeiling;
   }
 
   /** What one more checkpoint may cost: the live Lua heap a fork comes to
