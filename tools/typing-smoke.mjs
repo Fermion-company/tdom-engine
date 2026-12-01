@@ -110,10 +110,12 @@ async function main() {
   const failures = [];
   const finish = async (code) => {
     writeFileSync(path.join(out, 'server.log'), log);
-    for (const name of ['driver.log', 'driver.tex']) {
+    for (const name of ['driver.log', 'driver.tex', 'ship/driver-ship.log', 'ship/driver-ship.tex']) {
       const file = path.join(workDir, name);
-      if (existsSync(file)) writeFileSync(path.join(out, name), readFileSync(file));
+      if (existsSync(file)) writeFileSync(path.join(out, path.basename(name)), readFileSync(file));
     }
+    const shipLog = path.join(out, 'driver-ship.log');
+    if (code !== 0 && existsSync(shipLog)) console.log('--- driver-ship.log (tail) ---\n' + readFileSync(shipLog, 'latin1').slice(-5000));
     try { server.kill('SIGTERM'); } catch { /* gone */ }
     await sleep(500);
     if (code !== 0) console.log('--- server log (tail) ---\n' + log.slice(-6000));

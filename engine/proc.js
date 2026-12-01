@@ -9,9 +9,14 @@
 //    every clone made from it in a job that ends with the root
 //    (tdomfork-win.c), so the whole resident tree goes with the engine;
 //  - the daemon reaches the engine over a named pipe (Winsock does not work
-//    in a cloned process, tdomfork-win.c).
+//    in a cloned process, tdomfork-win.c);
+//  - pdftotext and pdfinfo are taken from the directory pdftocairo is in:
+//    TeX Live for Windows puts the xpdf tools of the same names on PATH, and
+//    they are not Poppler's (other options, other output).
 import * as cp from 'node:child_process';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 
@@ -22,11 +27,28 @@ function lower(child) {
   try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* already gone */ }
 }
 
+const POPPLER_SIBLINGS = new Set(['pdftotext', 'pdfinfo']);
+const popplerDirs = new Map(); // PATH -> the directory of pdftocairo.exe, or null
+
+function popplerDir(env) {
+  const search = (env ?? process.env).PATH ?? (env ?? process.env).Path ?? '';
+  if (!popplerDirs.has(search)) {
+    const dirs = search.split(path.delimiter).map((dir) => dir.replace(/^"(.*)"$/, '$1')).filter(Boolean);
+    popplerDirs.set(search, dirs.find((dir) => existsSync(path.join(dir, 'pdftocairo.exe'))) ?? null);
+  }
+  return popplerDirs.get(search);
+}
+
 // [file, args, options, lowered] as Windows runs them.
 function adapt(file, args, options) {
   let lowered = false;
   if (file === 'nice' && args[0] === '-n') {
     [file, args, lowered] = [args[2], args.slice(3), true];
+  }
+  if (POPPLER_SIBLINGS.has(file)) {
+    const dir = popplerDir(options?.env);
+    const sibling = dir && path.join(dir, `${file}.exe`);
+    if (sibling && existsSync(sibling)) file = sibling;
   }
   return [file, args, { ...options, windowsHide: true, detached: false }, lowered];
 }
