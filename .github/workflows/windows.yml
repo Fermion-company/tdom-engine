@@ -58,19 +58,98 @@ jobs:
         run: |
           node --test tests/forkshim.test.js
           npm run test:host
+      - name: Which Poppler files the engine's tools need
+        shell: pwsh
+        run: node tools/windows/poppler-closure.mjs C:\tdom-poppler "$env:RUNNER_TEMP/poppler-closure.json"
       - name: Typing through the resident engine
         shell: pwsh
         run: node tools/typing-smoke.mjs --keys=40 "--out=$env:RUNNER_TEMP/typing"
+      - name: Typing with the TeX64 app's settings
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=40 --profile=app "--out=$env:RUNNER_TEMP/typing-app"
       - name: Keep the engine output
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: typing
           path: |
-            ${{ runner.temp }}/typing/*.log
-            ${{ runner.temp }}/typing/*.tex
-            ${{ runner.temp }}/typing/work/*.log
+            ${{ runner.temp }}/poppler-closure.json
+            ${{ runner.temp }}/typing*/*.log
+            ${{ runner.temp }}/typing*/*.tex
+            ${{ runner.temp }}/typing*/work/*.log
           if-no-files-found: ignore
+
+  # The existing suite on Windows. It was written on macOS and Linux; this
+  # job shows which of it holds here and does not gate the workflow.
+  suite:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            collection-langjapanese
+            lm
+            lm-math
+            pgf
+            lua-ul
+            luacolor
+            synctex
+      - name: Poppler (conda-forge)
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\tdom-poppler -c conda-forge --override-channels poppler qpdf
+          if ($LASTEXITCODE -ne 0) { throw "conda could not install Poppler" }
+          "C:\tdom-poppler\Library\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build the packaged clone library
+        shell: pwsh
+        run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
+      - name: Hot path and server
+        shell: pwsh
+        run: node --test --test-concurrency=1 tests/hot-path.test.js tests/server-api.test.js
+        env:
+          TDOM_MAX_CHECKPOINTS: 8
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests
+          TDOM_TEST_WAVE_CUTOFF: 3000
+      - name: Full suite
+        if: always()
+        shell: pwsh
+        run: npm test
+        env:
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests-full
+          TDOM_TEST_WAVE_CUTOFF: 3000
+
+  # The same typing run on Linux: what the unchanged fork path answers on the
+  # same class of machine.
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: texlive/texlive:latest
+    env:
+      TDOM_MAX_CHECKPOINTS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: System deps
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq nodejs npm poppler-utils build-essential >/dev/null
+          node --version
+      - name: Typing through the resident engine
+        run: node tools/typing-smoke.mjs --keys=40 --out=/tmp/typing
+      - name: Typing with the TeX64 app's settings
+        if: always()
+        run: node tools/typing-smoke.mjs --keys=40 --profile=app --out=/tmp/typing-app
 
   probe:
     if: github.event_name == 'workflow_dispatch'

@@ -3,7 +3,9 @@
 // checkpoint, a bounded number of blocks), and how long does one take beside
 // a full LuaLaTeX run of the same document? Exits non-zero when the resident
 // path did not answer. Used by the Windows workflow; runs anywhere.
-//   node tools/typing-smoke.mjs [--keys=40] [--out=<dir>]
+//   node tools/typing-smoke.mjs [--keys=40] [--out=<dir>] [--profile=app]
+// --profile=app sets what the TeX64 app sets (the shipping chain with private
+// PDFs, canonical anchoring, the real-output rescue root).
 import { spawn, execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -19,6 +21,10 @@ const arg = (name, fallback) => {
   return hit ? hit.slice(name.length + 3) : fallback;
 };
 const KEYS = Number(arg('keys', 40));
+const PROFILE = arg('profile', 'plain');
+const APP_ENV = PROFILE === 'app'
+  ? { TDOM_SHIP: '1', TDOM_SHIP_PRIVATE_PDF: '1', TDOM_CANONICAL_ANCHOR: '1', TDOM_ISO_REAL_FORK: '1' }
+  : {};
 const out = path.resolve(arg('out', mkdtempSync(path.join(os.tmpdir(), 'tdom-typing-'))));
 mkdirSync(out, { recursive: true });
 
@@ -77,7 +83,7 @@ async function fullCompile() {
 }
 
 async function main() {
-  console.log(`platform ${process.platform} ${os.release()}, node ${process.version}, out ${out}`);
+  console.log(`platform ${process.platform} ${os.release()}, node ${process.version}, profile ${PROFILE}, out ${out}`);
   const full = await fullCompile();
   console.log(`full LuaLaTeX runs of the document: ${full.map((ms) => ms.toFixed(0) + ' ms').join(', ')}`);
 
@@ -91,6 +97,7 @@ async function main() {
       TDOM_SAMPLE: 'demo-lua.tex',
       TDOM_WORKDIR: workDir,
       TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS || '8',
+      ...APP_ENV,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -177,8 +184,42 @@ async function main() {
     if (row.mode !== 'structured') { failures.push(`key ${row.i} was answered in ${row.mode} mode`); break; }
     if (row.rebooted) { failures.push(`key ${row.i} rebooted the resident root`); break; }
     if (!(row.typeset >= 1 && row.typeset <= 4)) { failures.push(`key ${row.i} typeset ${row.typeset} blocks (a resumed checkpoint typesets 1 to 4)`); break; }
-    if (!(row.patches >= 1)) { failures.push(`key ${row.i} produced no page patch`); break; }
+    // (a keystroke that leaves the galley as it was, a trailing space, has no patch)
+    if (PROFILE === 'plain' && row.verdict !== 'clean' && !(row.patches >= 1)) { failures.push(`key ${row.i} produced no page patch`); break; }
   }
+
+  // an equation: the block's exact pixels come from a resident render and
+  // pdftocairo, the page from the canonical compile
+  const mathAt = source.indexOf('x^2\\,dx');
+  const math = await post('/edit', { start: mathAt + 2, end: mathAt + 3, text: '3' });
+  source = source.slice(0, mathAt + 2) + '3' + source.slice(mathAt + 3);
+  console.log(`equation edit: HTTP ${math.status} mode=${math.body.mode} typeset=${math.body.stats?.blocksTypeset} verdict=${math.body.stats?.chainVerdict}`);
+  if (math.status !== 200 || math.body.mode !== 'structured') failures.push('the equation edit was not answered in structured mode');
+  const quietBy = Date.now() + 180_000;
+  let after = await get('/status');
+  while (Date.now() < quietBy && (after.busy || after.canonical?.inFlight || after.canonical?.rev !== after.srcRev)) {
+    await sleep(250);
+    after = await get('/status');
+  }
+  console.log(`after the edits: canonical=${JSON.stringify(after.canonical && { id: after.canonical.id, rev: after.canonical.rev, pageCount: after.canonical.pageCount, error: after.canonical.error })} srcRev=${after.srcRev}`);
+  if (after.canonical?.error) failures.push(`canonical compile failed: ${after.canonical.error}`);
+  if (after.canonical?.rev !== after.srcRev) failures.push('the canonical compile did not reach the typed source');
+  if (after.shipping) {
+    const ship = after.shipping;
+    console.log(`shipping: ${JSON.stringify({ gen: ship.gen, pages: ship.pages, done: ship.done, error: ship.error, baselineReady: ship.baselineReady,
+      waveReady: ship.waveReady, completePdf: !!ship.completePdf, rejectReason: ship.rejectReason, checkpointCount: ship.checkpointCount, retry: ship.retry?.lastOutcome ?? null })}`);
+    if (ship.error) failures.push(`shipping chain failed: ${ship.error}`);
+  }
+  const svg = await fetch(`${base}/canonical/1.svg?c=${after.canonical?.id}`);
+  const svgText = await svg.text();
+  console.log(`canonical page 1 as SVG (pdftocairo): HTTP ${svg.status}, ${svgText.length} bytes`);
+  if (svg.status !== 200 || !svgText.includes('<svg')) failures.push('pdftocairo did not produce the canonical page');
+  const pdf = await fetch(`${base}/pdf`);
+  const pdfBytes = Buffer.from(await pdf.arrayBuffer());
+  console.log(`/pdf: HTTP ${pdf.status}, ${pdfBytes.length} bytes`);
+  if (pdf.status !== 200 || pdfBytes.subarray(0, 4).toString() !== '%PDF') failures.push('/pdf did not return a PDF');
+  const exact = (await get('/dom')).blocks?.filter((b) => (b.chunks ?? []).some((c) => c.exact || c.kind === 'exact')).length;
+  console.log(`blocks with exact chunks: ${exact}`);
   const dom = await get('/dom').catch(() => null);
   const final = await get('/status');
   if ((await get('/doc')).source !== source) failures.push('the engine source differs from what was typed');
