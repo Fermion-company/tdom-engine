@@ -43,3 +43,20 @@ jobs:
           TDOM_MAX_CHECKPOINTS: 4
           TDOM_COLD_PREFIX_MS: 30
           TDOM_COLD_PREVIEW_FROM_MS: 0
+
+  # The same referee on main: which divergences this branch did not bring.
+  farm-main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: texlive/texlive:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: System deps (node + poppler + cc for the fork shim)
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq nodejs npm poppler-utils qpdf build-essential >/dev/null
+      - name: Farm (pseudo == real referee)
+        run: npm run farm
