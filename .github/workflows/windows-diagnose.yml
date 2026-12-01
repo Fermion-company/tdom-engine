@@ -7,8 +7,6 @@ jobs:
   ship:
     runs-on: windows-2025
     timeout-minutes: 25
-    env:
-      TDOM_MAX_CHECKPOINTS: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,6 +33,26 @@ jobs:
       - name: Build the packaged clone library
         shell: pwsh
         run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
-      - name: The demo sample, as tests/shipping.test.js opens it
+      - name: The engine-integrated shipping test alone
         shell: pwsh
-        run: node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-demo" samples samples/demo-lua.tex
+        run: |
+          node --test --test-name-pattern="slice 3" tests/shipping.test.js 2>&1 | Select-String -Pattern '^(not ok|ok|# (pass|fail))|duration_ms|error:' | Select-Object -First 30
+          "lualatex processes left: $((Get-Process lualatex -ErrorAction SilentlyContinue | Measure-Object).Count)"
+        env:
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests-a
+          TDOM_TEST_WAVE_CUTOFF: 3000
+      - name: The same with the checkpoint ceiling the typing run uses
+        if: always()
+        shell: pwsh
+        run: |
+          node --test --test-name-pattern="slice 3" tests/shipping.test.js 2>&1 | Select-String -Pattern '^(not ok|ok|# (pass|fail))|duration_ms|error:' | Select-Object -First 30
+        env:
+          TDOM_MAX_CHECKPOINTS: 8
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests-b
+          TDOM_TEST_WAVE_CUTOFF: 3000
+      - name: The diagnose script without a checkpoint ceiling
+        if: always()
+        shell: pwsh
+        run: node tools/windows/ship-diagnose.mjs "$env:RUNNER_TEMP/diag/work-demo64" samples samples/demo-lua.tex
+        env:
+          TDOM_MAX_CHECKPOINTS: ''
