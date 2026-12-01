@@ -26,16 +26,17 @@ jobs:
       - name: TeX Live
         uses: TeX-Live/setup-texlive-action@v3
         with:
+          # (the Linux audit runs in a full TeX Live; this is the part of it
+          # the suite's documents load)
           packages: >-
-            scheme-basic
-            collection-latexrecommended
+            scheme-medium
+            collection-latexextra
             collection-luatex
             collection-langjapanese
-            lm
-            lm-math
-            pgf
-            lua-ul
-            luacolor
+            collection-pictures
+            collection-mathscience
+            collection-fontsrecommended
+            collection-bibtexextra
             synctex
       - name: Poppler (conda-forge)
         shell: pwsh
