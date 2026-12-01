@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from '../fs.js';
 import { execFileSync } from '../proc.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

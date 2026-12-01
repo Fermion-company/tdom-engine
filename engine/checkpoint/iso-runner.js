@@ -1,6 +1,6 @@
 import { execFile } from '../proc.js';
 import { promisify } from 'node:util';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync } from '../fs.js';
 import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { waitForPdf } from './util/fs.js';

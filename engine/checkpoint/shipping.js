@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';

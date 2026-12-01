@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from '../fs.js';
 import path from 'node:path';
 import { normalizeHeaderFooterPayload, slotFingerprint } from './header-footer.js';
 import { HF_FOLIO, HF_PARITY, HF_PROBES, HF_PROBE_KEYS, HF_UNESTABLISHED, furnitureStateKey, hfProbedTemplates,

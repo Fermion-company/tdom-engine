@@ -57,6 +57,14 @@ export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), 
   return Math.max(3, Math.floor((Number(totalBytes) * share) / live));
 }
 
+/** The memory one more checkpoint may take from the machine (KB). A fork
+ * comes to own its live Lua heap; a Windows clone is charged its parent's
+ * whole private memory the moment it is made (no overcommit), which the
+ * daemon reports with each checkpoint. */
+export function checkpointMemoryFloorKb(engine) {
+  return Math.max(Number(engine.confirmedLiveHeapKb) || 0, Number(engine.cloneChargeKb) || 0);
+}
+
 export function checkpointBudgetFor(blockCount, { ceiling = 64, pageCount = null, heapFloorKb = 0, totalBytes = undefined } = {}) {
   const count = Math.max(0, Math.floor(Number(blockCount) || 0));
   const top = Math.max(1, Math.floor(Number(ceiling) || 1));

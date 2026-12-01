@@ -1,5 +1,5 @@
 import { execFile } from '../proc.js';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { waitForPdf } from './util/fs.js';
 import { pdfPageSvgArgs, r2 } from './util/svg.js';

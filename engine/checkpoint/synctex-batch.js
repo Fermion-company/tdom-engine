@@ -7,7 +7,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';

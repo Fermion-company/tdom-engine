@@ -25,7 +25,7 @@ import { execFile } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { copyFile, readFile, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream } from '../fs.js';
 import { createInterface } from 'node:readline';
 import { createGunzip } from 'node:zlib';
 import {
@@ -40,7 +40,7 @@ import {
   renameSync,
   realpathSync,
   statSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';

@@ -9,7 +9,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-} from 'node:fs';
+} from './fs.js';
 import path from 'node:path';
 import { fnv1a } from './hash.js';
 import { resolveProjectInput, withProjectInputs } from './project-inputs.js';

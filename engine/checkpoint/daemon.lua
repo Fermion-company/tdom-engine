@@ -2735,7 +2735,9 @@ function tdom_report()
   local gc_ms = ((os.gettimeofday and os.gettimeofday() or os.clock()) - gc_started) * 1000 + gc_guard_ms
   -- this child now becomes the next checkpoint in the chain
   CKPT = JOB.ckpt
-  conn:send('CKPT ' .. CKPT .. ' ' .. fk.getpid() .. ' ' .. (TDOM_GC_FLOOR or 0) .. ' ' .. gc_ms .. '\n')
+  -- (Windows: and the private memory a clone of this checkpoint is charged)
+  conn:send('CKPT ' .. CKPT .. ' ' .. fk.getpid() .. ' ' .. (TDOM_GC_FLOOR or 0) .. ' ' .. gc_ms ..
+    (fk.commit and ' ' .. fk.commit() or '') .. '\n')
   local keystroke, list = JOB.keystroke, JOB.fontList
   JOB = nil
   SPARE.touched, SPARE.ms, SPARE.ahead, SPARE.base, SPARE.warmMs = nil, nil, nil, nil, nil
