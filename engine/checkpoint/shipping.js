@@ -1463,6 +1463,6 @@ export class ShippingChain {
       await new Promise((resolve) => server.close(resolve));
     }
     // (Windows: the chain's directory can be removed once this returns)
-    await releasedByProcesses(path.join(this.workDir, 'driver-ship.log'));
+    await releasedByProcesses(path.join(this.workDir, 'driver-ship.log'), 3000, path.join(this.workDir, 'tdomfork.so'));
   }
 }

@@ -21,7 +21,7 @@
 
 import { paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
-import { execFile, texMainFile, WINDOWS } from '../proc.js';
+import { execFile, texMainFile, resolveTexPath, WINDOWS } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { copyFile, readFile, stat } from 'node:fs/promises';
@@ -98,7 +98,7 @@ export async function readJumpRecordsOf(synctexFile, baseDir, wanted) {
   const read = await eachSyncTeXLine(synctexFile, row => {
     const declared = /^Input:(\d+):(.+)$/.exec(row);
     if (declared) {
-      if (wanted(path.resolve(baseDir, declared[2]))) tags.add(declared[1]);
+      if (wanted(resolveTexPath(baseDir, declared[2]))) tags.add(declared[1]);
     } else if (/^[xgk$r]/.test(row) && !tags.has(/^.(\d+),/.exec(row)?.[1])) {
       return; // another input's record
     }
@@ -464,7 +464,7 @@ export class CanonicalRenderer {
           if (!row.startsWith('Input:')) return;
           const separator = row.indexOf(':', 6);
           if (separator < 0) return;
-          const recorded = path.resolve(this.docDir, row.slice(separator + 1));
+          const recorded = resolveTexPath(this.docDir, row.slice(separator + 1));
           const file = this.#inputIdentity(this.#logicalInputPath(generation, recorded));
           if (manifest.has(file)) candidates.add(file);
         });
@@ -3167,7 +3167,7 @@ export function parseSynctexEditOutput(output, cwd = process.cwd()) {
   const flush = () => {
     if (input && Number.isFinite(line) && line >= 1) {
       results.push({
-        file: path.isAbsolute(input) ? path.resolve(input) : path.resolve(cwd, input),
+        file: path.isAbsolute(input) ? resolveTexPath(input) : resolveTexPath(cwd, input),
         line,
         column: Number.isFinite(column) && column >= 1 ? column : 1,
       });

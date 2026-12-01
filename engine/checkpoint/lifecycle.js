@@ -69,5 +69,5 @@ export async function closeEngine(engine) {
   if (engine.hfTask) {
     await Promise.race([Promise.resolve(engine.hfTask).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1000).unref?.())]);
   }  // (Windows: the caller may remove the work directory as soon as this returns)
-  await releasedByProcesses(path.join(engine.workDir, 'driver.log'));
+  await releasedByProcesses(path.join(engine.workDir, 'driver.log'), 3000, path.join(engine.workDir, 'tdomfork.so'));
 }

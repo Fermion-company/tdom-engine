@@ -16,7 +16,7 @@
 //  - Poppler's tools get paths relative to their working directory when a
 //    path has characters outside ASCII (popplerPaths).
 import * as cp from 'node:child_process';
-import { existsSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, openSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -113,6 +113,15 @@ export const spawn = WINDOWS ? winSpawn : cp.spawn;
 export const execFile = WINDOWS ? winExecFile : cp.execFile;
 export const execFileSync = WINDOWS ? winExecFileSync : cp.execFileSync;
 
+/** A path TeX reported (the recorder's file list, SyncTeX inputs), resolved
+ * the way Node spells paths. TeX Live for Windows writes the drive letter in
+ * lower case (`d:/work/main.tex`) while every path Node hands out has it in
+ * upper case: without this the engine does not recognise its own files. */
+export function resolveTexPath(base, reported) {
+  const resolved = reported === undefined ? path.resolve(base) : path.resolve(base, reported);
+  return WINDOWS ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase()) : resolved;
+}
+
 /** Windows: resolves once no process has `file` open any more (bounded).
  * A TeX process that was just ended keeps its files, and its working
  * directory, for a few more milliseconds, and nothing that has them open
@@ -120,13 +129,18 @@ export const execFileSync = WINDOWS ? winExecFileSync : cp.execFileSync;
  * the root's log, so the log tells when the whole tree has let go: the probe
  * renames it and renames it back, which only works once nobody has it open.
  * Elsewhere, and when the file is not there, this resolves at once. */
-export async function releasedByProcesses(file, limitMs = 3000) {
-  if (!WINDOWS || !existsSync(file)) return;
+export async function releasedByProcesses(file, limitMs = 3000, library = null) {
+  if (!WINDOWS) return;
   const probe = `${file}.released`;
   for (const until = Date.now() + limitMs; ;) {
     try {
-      renameSync(file, probe);
-      renameSync(probe, file);
+      if (existsSync(file)) {
+        renameSync(file, probe);
+        renameSync(probe, file);
+      }
+      // (a library a process still has loaded can be renamed but not opened
+      // for writing: the fork library is the last thing an ending process holds)
+      if (library && existsSync(library)) closeSync(openSync(library, 'r+'));
       return;
     } catch {
       if (Date.now() >= until) return;
