@@ -92,7 +92,11 @@ POSIX の子と違う点と、その扱いは次のとおりである。
 - **memory**: Windows は overcommit しない。複製のたびに親の private bytes がそのまま commit に計上される（429 MB の process を 12 個複製して system commit が 5.1 GB 増えた）。daemon は `CKPT` に自分の private bytes を添え、`checkpointMemoryFloorKb()` が live Lua heap とその値の大きい方を checkpoint の予算に使う。
 - **できないこと**: 複製先は Windows の subsystem server に登録されていないので、別の program を起動できない（`CreateProcess` が ntdll の中で落ちる）。shell escape で外部 command を呼ぶ block は複製先で組めない。daemon 自身の `renice` と `sleep` は shim の `lower_priority`・`sleep` に置き換えてある。spare continuation と page hint（macOS の page table 問い合わせに依る）は Linux と同じく使わない。
 
-実測（GitHub Actions の `windows-2025`、Windows Server 2025 build 26100、`tools/typing-smoke.mjs`）: 複製 1 回は約 10 MB の process で平均 0.8 ms、110〜140 MB の LuaLaTeX で 6〜8 ms、440 MB で平均 7〜10 ms。2 ページ・16 block の文書で打鍵 1 回の HTTP 往復は中央値 17〜18 ms（engine 内の組版 9〜11 ms）、同じ文書の全文 LuaLaTeX は 510〜650 ms。同じ世代の Linux runner では 14 ms と 530〜570 ms。
+実測（GitHub Actions の `windows-2025`、Windows Server 2025 build 26100、`tools/typing-smoke.mjs`）: 複製 1 回は約 10 MB の process で平均 0.8 ms、110〜140 MB の LuaLaTeX で 6〜8 ms、440 MB で平均 7〜10 ms。2 ページ・16 block の文書で打鍵 1 回の HTTP 往復は中央値 14〜19 ms（engine 内の組版 8〜11 ms）、同じ文書の全文 LuaLaTeX は 470〜650 ms（runner の個体差で実行ごとに動く）。同じ実行の Linux runner では 9〜17 ms と 470〜680 ms。`TDOM_SHIP=1` ほか TeX64 の設定でも、日本語と空白を含む directory の下でも同じ範囲で、shipping chain は打鍵を page checkpoint から再開する。
+
+path の扱い: driver に書く path は forward slash にする（`luaStr`）。TeX の主 file を引数で渡すときは `texMainFile()` が forward slash にし、空白があれば引用符で囲む（web2c の「存在する file なら引用符を補う」判定は、日本語名と空白を含む directory で効かなかった）。Poppler の道具は出力 file を ANSI code page で開くので、path に ASCII 以外があるときは最初の file の directory を cwd にして相対 path で渡す（`popplerPaths`。work directory の中の名前は ASCII）。
+
+`closeEngine` と `ShippingChain.close()` は Windows でだけ、tree の全 process が root の log を手放すまで待ってから返る（`releasedByProcesses`。log を rename して戻せるかで確かめる。終わらせた process は数 ms のあいだ file と cwd を持ち続け、その間は呼び出し側が work directory を消せない）。
 
 `engine/fs.js` は Windows でだけ `rmSync`・`unlinkSync`・`renameSync`・`rmdirSync` を「開いている process が居なくなるまで最大 2 s 待つ」ものに差し替える。Windows は開いている file を消せず、終わらせた直後の TeX process は数 ms のあいだ file を持ち続ける（root の再起動が `driver.aux` を消せずに structured boot を落としていた）。`engine/proc.js` は Windows でだけ、子に console window を出させず、`nice -n N cmd` を通常以下の優先度の `cmd` として起動し、`pdftotext` と `pdfinfo` を `pdftocairo` と同じ directory から取る（TeX Live の Windows 版は同名の xpdf の道具を PATH に置く）。
 
