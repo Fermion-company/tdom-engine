@@ -60,6 +60,7 @@ static NTSTATUS_T (NTAPI *NtQueryInformationProcess_p)(HANDLE, ULONG, void *, UL
 static NTSTATUS_T (NTAPI *NtTerminateProcess_p)(HANDLE, NTSTATUS_T);
 
 static char trace_path[1024];
+static int restore_lost(uintptr_t addr);
 static LONG last_status;
 
 static void trace_line(const char *text) {
@@ -75,6 +76,10 @@ static void trace_line(const char *text) {
 
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info) {
   DWORD code = info->ExceptionRecord->ExceptionCode;
+  if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters > 1 &&
+      restore_lost((uintptr_t)info->ExceptionRecord->ExceptionInformation[1])) {
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
   if (code < 0xC0000000u || code == 0xE06D7363u) return EXCEPTION_CONTINUE_SEARCH;
   char module[MAX_PATH] = "?";
   HMODULE mod = NULL;
@@ -193,6 +198,168 @@ static int l_handles(lua_State *L) {
   return 1;
 }
 
+
+/* ---- views a clone does not receive -----------------------------------
+ * Windows maps a few shared sections into every process at start (the
+ * server's static data, win32k's shared info, ...) with a disposition that
+ * keeps them out of a clone. The clone's copies of kernel32 and user32 still
+ * hold pointers into them, so the first GetWindowsDirectory or
+ * GetSystemMetrics there reads unmapped memory.
+ *
+ * Which views those are is found by asking a clone (scout): it reports the
+ * mapped regions of its parent that it lacks. The parent keeps a copy of
+ * each. A clone reserves their addresses the moment it exists (nothing else
+ * may land there) and puts the copy in place the first time one is read. */
+
+#define LOST_MAX 256
+typedef struct {
+  uintptr_t base;
+  size_t size;
+  uintptr_t allocation;
+  DWORD protect;
+  unsigned char *copy; /* NULL: could not be read */
+} lost_view;
+static lost_view lost[LOST_MAX];
+static int lost_count;
+static uint64_t scouted_signature;
+static int scouts;
+
+typedef struct { uintptr_t base; size_t size; uintptr_t allocation; DWORD protect; } view;
+#define VIEW_MAX 4096
+static view views[VIEW_MAX];
+static unsigned char view_flags[VIEW_MAX];
+
+static int is_lost(uintptr_t base) {
+  for (int i = 0; i < lost_count; i++) if (lost[i].base == base) return 1;
+  return 0;
+}
+
+/* The committed mapped regions of this process that are not known to be
+ * lost, and a number that changes when that set does. */
+static int list_views(uint64_t *signature) {
+  MEMORY_BASIC_INFORMATION mbi;
+  uintptr_t at = 0x10000;
+  int n = 0;
+  uint64_t sig = 1469598103934665603ull;
+  while (VirtualQuery((void *)at, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+    uintptr_t base = (uintptr_t)mbi.BaseAddress;
+    if (mbi.State == MEM_COMMIT && mbi.Type == MEM_MAPPED && !is_lost(base)) {
+      if (n < VIEW_MAX) {
+        views[n].base = base;
+        views[n].size = mbi.RegionSize;
+        views[n].allocation = (uintptr_t)mbi.AllocationBase;
+        views[n].protect = mbi.Protect;
+        n++;
+      }
+      sig = (sig ^ base) * 1099511628211ull;
+      sig = (sig ^ mbi.RegionSize) * 1099511628211ull;
+    }
+    uintptr_t next = base + mbi.RegionSize;
+    if (next <= at) break;
+    at = next;
+  }
+  *signature = sig;
+  return n;
+}
+
+static void reserve_lost(void) {
+  for (int i = 0; i < lost_count; i++) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uintptr_t a = lost[i].allocation;
+    if (i > 0 && lost[i - 1].allocation == a) continue;
+    if (VirtualQuery((void *)a, &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.State != MEM_FREE) continue;
+    uintptr_t end = a;
+    for (int j = i; j < lost_count && lost[j].allocation == a; j++) end = lost[j].base + lost[j].size;
+    VirtualAlloc((void *)a, end - a, MEM_RESERVE, PAGE_NOACCESS);
+  }
+}
+
+static int restore_lost(uintptr_t addr) {
+  for (int i = 0; i < lost_count; i++) {
+    lost_view *v = &lost[i];
+    if (addr < v->base || addr >= v->base + v->size || !v->copy) continue;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery((void *)v->base, &mbi, sizeof(mbi)) != sizeof(mbi)) return 0;
+    if (mbi.State == MEM_FREE) reserve_lost();
+    else if (mbi.State != MEM_RESERVE) return 0; /* already there: not ours to answer */
+    if (!VirtualAlloc((void *)v->base, v->size, MEM_COMMIT, PAGE_READWRITE)) return 0;
+    memcpy((void *)v->base, v->copy, v->size);
+    DWORD writable = v->protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+    DWORD old = 0;
+    if (!writable) VirtualProtect((void *)v->base, v->size, PAGE_READONLY, &old);
+    return 1;
+  }
+  return 0;
+}
+
+static void mark_inheritable_now(void);
+static NTSTATUS_T clone_now(CLONE_INFO *info);
+
+static void scout(void) {
+  uint64_t signature = 0;
+  int n = list_views(&signature);
+  if (signature == scouted_signature) return;
+  scouted_signature = signature;
+  scouts++;
+  SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+  HANDLE rd = NULL, wr = NULL;
+  if (n == 0 || !CreatePipe(&rd, &wr, &sa, 0)) return;
+  mark_inheritable_now();
+  CLONE_INFO info;
+  NTSTATUS_T st = clone_now(&info);
+  if (st == STATUS_PROCESS_CLONED_T) {
+    for (int i = 0; i < n; i++) {
+      MEMORY_BASIC_INFORMATION mbi;
+      view_flags[i] = VirtualQuery((void *)views[i].base, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+                      mbi.State != MEM_COMMIT || mbi.Type != MEM_MAPPED;
+    }
+    DWORD wrote = 0;
+    WriteFile(wr, view_flags, (DWORD)n, &wrote, NULL);
+    NtTerminateProcess_p(GetCurrentProcess(), 0);
+  }
+  CloseHandle(wr);
+  if (st < 0) { CloseHandle(rd); return; }
+  DWORD got = 0, total = 0;
+  while (total < (DWORD)n && ReadFile(rd, view_flags + total, (DWORD)n - total, &got, NULL) && got > 0) total += got;
+  CloseHandle(rd);
+  WaitForSingleObject(info.Process, 5000);
+  CloseHandle(info.Thread);
+  CloseHandle(info.Process);
+  if (total < (DWORD)n) return;
+  for (int i = 0; i < n && lost_count < LOST_MAX; i++) {
+    if (!view_flags[i]) continue;
+    lost_view *v = &lost[lost_count++];
+    v->base = views[i].base;
+    v->size = views[i].size;
+    v->allocation = views[i].allocation;
+    v->protect = views[i].protect;
+    v->copy = NULL;
+    if (v->size <= ((size_t)64 << 20) && !(v->protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+      unsigned char *copy = (unsigned char *)VirtualAlloc(NULL, v->size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+      SIZE_T read = 0;
+      if (copy && ReadProcessMemory(GetCurrentProcess(), (void *)v->base, copy, v->size, &read) && read == v->size) v->copy = copy;
+      else if (copy) VirtualFree(copy, 0, MEM_RELEASE);
+    }
+  }
+}
+
+static int l_lost(lua_State *L) {
+  char out[8192];
+  size_t at = 0;
+  size_t bytes = 0;
+  at += (size_t)snprintf(out + at, sizeof(out) - at, "scouts=%d lost=%d", scouts, lost_count);
+  for (int i = 0; i < lost_count && at < sizeof(out) - 400; i++) {
+    char name[MAX_PATH] = "";
+    K32GetMappedFileNameA(GetCurrentProcess(), (void *)lost[i].base, name, sizeof(name));
+    bytes += lost[i].size;
+    at += (size_t)snprintf(out + at, sizeof(out) - at, " [%llX+%llX prot=%lX %s%s]", (unsigned long long)lost[i].base,
+                           (unsigned long long)lost[i].size, (unsigned long)lost[i].protect, lost[i].copy ? "" : "UNREAD ", name);
+  }
+  at += (size_t)snprintf(out + at, sizeof(out) - at, " bytes=%llu", (unsigned long long)bytes);
+  L_pushlstring(L, out, at);
+  return 1;
+}
+
 /* ---- processes -------------------------------------------------------- */
 
 #define KEPT 256
@@ -217,16 +384,24 @@ static HANDLE take(DWORD pid) {
   return OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
 }
 
+static void mark_inheritable_now(void) { mark_inheritable(); }
+
+static NTSTATUS_T clone_now(CLONE_INFO *info) {
+  memset(info, 0, sizeof(*info));
+  info->Length = sizeof(*info);
+  return RtlCloneUserProcess_p(CLONE_INHERIT_HANDLES, NULL, NULL, NULL, info);
+}
+
 /* fork(): the child's pid in the parent, 0 in the child, -1 on failure
  * (second result: the NTSTATUS). */
 static int l_fork(lua_State *L) {
   if (crt_fflush) crt_fflush(NULL);
+  scout();
   mark_inheritable();
   CLONE_INFO info;
-  memset(&info, 0, sizeof(info));
-  info.Length = sizeof(info);
-  NTSTATUS_T st = RtlCloneUserProcess_p(CLONE_INHERIT_HANDLES, NULL, NULL, NULL, &info);
+  NTSTATUS_T st = clone_now(&info);
   if (st == STATUS_PROCESS_CLONED_T) {
+    reserve_lost();
     /* the handles of processes the parent forked earlier are not ours */
     memset(kept_handle, 0, sizeof(kept_handle));
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -548,5 +723,6 @@ __declspec(dllexport) int luaopen_tdomfork(lua_State *L) {
   reg(L, "pipe_recv_line", l_pipe_recv_line);
   reg(L, "pipe_close", l_pipe_close);
   reg(L, "info", l_info);
+  reg(L, "lost", l_lost);
   return 1;
 }

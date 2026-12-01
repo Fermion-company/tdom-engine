@@ -101,6 +101,7 @@ local function battery()
   say('INFO after winsock threads=' .. fk.threads() .. ' handles: ' .. tostring(fk.handles()))
 
   isolated('alive', function() return fk.getpid() end)
+  say('INFO ' .. fk.lost())
   isolated('lua-alloc', function()
     local t = {}
     for i = 1, 300000 do t[i] = ('x'):rep(100) .. i end
@@ -184,6 +185,7 @@ local function battery()
     return string.format('waited=%.0fms', waited), 'talker=' .. tostring(code)
   end)
   isolated('loadlib', function() return fk.loadlib_test('winhttp.dll') end)
+  isolated('windir', function() return tostring(os.getenv('WINDIR')), fk.loadlib_test('kernel32.dll') end)
   isolated('os.execute', function() return tostring(os.execute('cmd /c exit 3')) end)
   isolated('popen', function()
     local p = assert(io.popen('cmd /c echo popen-ok'))
@@ -264,6 +266,7 @@ local function battery()
     assert(tcp:send('ECHO 100 root-after\n'))
     return assert(tcp:receive('*l'))
   end)
+  say('INFO ' .. fk.lost())
   say('BATTERY_DONE')
 end
 
@@ -281,7 +284,7 @@ end
 -- more (new fonts), clones again. Every level then finishes its own PDF.
 function probe_checkpoint()
   if LEVEL >= MAXLEVEL then
-    say('TEX leaf ' .. mem_line())
+    say('TEX leaf ' .. mem_line() .. ' ' .. fk.lost())
     return
   end
   fk.flush()

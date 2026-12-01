@@ -39,13 +39,16 @@ jobs:
           Get-ChildItem $bin | Where-Object { $_.Name -match '^(lua|kpathsea|libkpathsea|texlua|pdftex\.)' } | Format-Table Name, Length
           luahbtex --version | Select-Object -First 3
           gcc --version | Select-Object -First 1
-          foreach ($f in @('luahbtex.exe', 'lualatex.exe', 'luahbtex.dll', 'luatex.dll')) {
-            $p = Join-Path $bin $f
-            if (Test-Path $p) {
-              "== $f"
-              objdump -p $p | Select-String -Pattern 'DLL Name|lua_pushinteger|lua_createtable|luaL_openlibs' | Select-Object -First 40
-            }
-          }
+      - name: What the TeX Live libraries import
+        shell: bash
+        run: |
+          bin="$(dirname "$(command -v luahbtex)")"
+          for f in luahbtex.exe luahbtex.dll lua53w64.dll kpathsealibw64.dll; do
+            echo "== $f"
+            objdump -p "$bin/$f" | grep 'DLL Name' | sort -u | tr '\n' ' '
+            echo
+          done
+          objdump -p "$bin/lua53w64.dll" | grep -c ' lua_' || true
       - name: Build the clone library
         shell: pwsh
         run: |
