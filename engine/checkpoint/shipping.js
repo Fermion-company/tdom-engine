@@ -14,7 +14,7 @@
 // consumed by EARLIER pages).
 
 import net from 'node:net';
-import { spawn, execFile, daemonListenArgs, daemonEndpointLua, WINDOWS } from '../proc.js';
+import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcesses, WINDOWS } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
@@ -1462,5 +1462,7 @@ export class ShippingChain {
       this.server = null;
       await new Promise((resolve) => server.close(resolve));
     }
+    // (Windows: the chain's directory can be removed once this returns)
+    await releasedByProcesses(path.join(this.workDir, 'driver-ship.log'));
   }
 }

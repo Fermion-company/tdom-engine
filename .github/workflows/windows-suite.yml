@@ -1,6 +1,7 @@
 # The existing test suite on Windows. It was written on macOS and Linux;
 # this run shows which of it holds here. Separate from windows.yml so that a
-# slow or stuck run never delays the engine checks.
+# slow or stuck run never delays the engine checks. (Tests that fake a POSIX
+# file system, tests/forkshim.test.js for one, cannot hold here as written.)
 name: windows-suite
 
 on:

@@ -53,11 +53,13 @@ jobs:
       - name: Build the packaged clone library
         shell: pwsh
         run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
-      - name: Library tests (shim acquisition, host layer)
+      # (tests/forkshim.test.js fakes a POSIX file system and compiler: it
+      # describes the macOS and Linux acquisition and does not hold here)
+      - name: Host layer
         shell: pwsh
         run: |
-          node --test tests/forkshim.test.js
           npm run test:host
+          if ($LASTEXITCODE -ne 0) { throw "host layer tests failed" }
       - name: Which Poppler files the engine's tools need
         shell: pwsh
         run: node tools/windows/poppler-closure.mjs C:\tdom-poppler "$env:RUNNER_TEMP/poppler-closure.json"

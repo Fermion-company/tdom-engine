@@ -16,7 +16,7 @@
 //  - Poppler's tools get paths relative to their working directory when a
 //    path has characters outside ASCII (popplerPaths).
 import * as cp from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -112,6 +112,28 @@ function winExecFileSync(file, args, options) {
 export const spawn = WINDOWS ? winSpawn : cp.spawn;
 export const execFile = WINDOWS ? winExecFile : cp.execFile;
 export const execFileSync = WINDOWS ? winExecFileSync : cp.execFileSync;
+
+/** Windows: resolves once no process has `file` open any more (bounded).
+ * A TeX process that was just ended keeps its files, and its working
+ * directory, for a few more milliseconds, and nothing that has them open
+ * lets them be removed or renamed. Every process of a resident tree holds
+ * the root's log, so the log tells when the whole tree has let go: the probe
+ * renames it and renames it back, which only works once nobody has it open.
+ * Elsewhere, and when the file is not there, this resolves at once. */
+export async function releasedByProcesses(file, limitMs = 3000) {
+  if (!WINDOWS || !existsSync(file)) return;
+  const probe = `${file}.released`;
+  for (const until = Date.now() + limitMs; ;) {
+    try {
+      renameSync(file, probe);
+      renameSync(probe, file);
+      return;
+    } catch {
+      if (Date.now() >= until) return;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+}
 
 /** A TeX main file as a command-line argument. Elsewhere the path itself:
  * web2c quotes an existing file's name. On Windows that check does not hold
