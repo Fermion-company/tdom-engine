@@ -3919,6 +3919,32 @@ local function input_lines(body)
   return lines
 end
 
+-- The body of a job, read by TeX from a file of its own, line by line, as
+-- it reads the document: each line meets process_input_buffer as it is
+-- read, after the commands before it have run. A callback that a command of
+-- the body registers then applies to the lines after it, as it does in the
+-- document: LuaTeX-ja's listings registers one when an lstlisting begins
+-- and marks each Japanese character of the listing there; run over every
+-- line before the body ran (input_lines), it was not yet there, and the
+-- Japanese of a listing came out unspaced and uncoloured. Returns the TeX
+-- that inputs the file (tex.sprint: no end of line after it), or nil when
+-- the file cannot be written.
+function tdom_body_input(body)
+  local file = WORKDIR .. '/tdom-body-' .. fk.getpid() .. '.tex'
+  local f = io.open(file, 'wb')
+  if not f then return nil end
+  f:write(body, '\n')
+  f:close()
+  TDOM_BODY_FILE = file
+  local input = token.is_defined('@@input') and '\\csname @@input\\endcsname' or '\\input'
+  return input .. ' "' .. file:gsub('\\', '/') .. '"\\relax'
+end
+-- (read to its end: TeX has closed the file)
+function tdom_body_done()
+  if TDOM_BODY_FILE then os.remove(TDOM_BODY_FILE) end
+  TDOM_BODY_FILE = nil
+end
+
 function inject_raw(body)
   -- feed a self-contained program (iso rescue): no \par, no harvest, no
   -- report — the body carries its own ending (\shipout + @@end)
@@ -4071,8 +4097,12 @@ function inject_job(body, ship)
     JOB.furnitureSeconds = nil
   end
   JOB.mathMacros = math_macro_templates(body)
-  local lines = input_lines(body)
-  lines[#lines + 1] = '\\par'
+  local input = tdom_body_input(body)
+  -- (the file's last line ends the body as the document's line does; the
+  -- \par after it must stand on the same line as the cleanup, or the end of
+  -- that line would add a space to the paragraph)
+  local lines = input and { '\\directlua{tdom_body_done()}\\par' } or input_lines(body)
+  if not input then lines[#lines + 1] = '\\par' end
   if ship then
     lines[#lines + 1] = '\\directlua{tdom_ship()}'
     lines[#lines + 1] = '\\shipout\\box255'
@@ -4098,5 +4128,6 @@ function inject_job(body, ship)
     if JOB.furnitureWatch then lines[#lines + 1] = '\\directlua{tdom_furniture_prepare()}' end
     lines[#lines + 1] = '\\directlua{tdom_report()}'
   end
+  if input then tex.sprint(input) end
   tex.print(lines)
 end

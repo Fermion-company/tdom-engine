@@ -146,7 +146,7 @@ path の扱い: driver に書く path は forward slash にする（`luaStr`）�
 | `CAPTUREMISS` | capture が無い、または編集世代が一致しないため fallback を要求 |
 | `PONG` | 生存応答 |
 
-JOB の子だけが `tdom_wait()` から抜け、`tex.print()` で挿入された block source を TeX に読ませる。親 checkpoint は待機 loop に残る。
+JOB の子だけが `tdom_wait()` から抜け、block source を TeX に読ませる。block source は作業ディレクトリの子プロセスごとのファイル（`tdom-body-<pid>.tex`）に書き、`\@@input` で読ませる（`tdom_body_input`）。各行は文書を読むときと同じく、読まれる時点で `process_input_buffer` を通るので、本文の命令が途中で登録する callback も後ろの行に効く（LuaTeX-ja の listings は lstlisting の始まりで登録し、和文の字間と色をそこで付ける）。読み終えたファイルは消す。書けないときと隔離組版（`inject_raw`）は、従来どおり各行を前もって callback に通して `tex.print()` する。親 checkpoint は待機 loop に残る。
 
 ## 3.5 galley
 

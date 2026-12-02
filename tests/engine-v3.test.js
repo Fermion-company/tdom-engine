@@ -1707,12 +1707,18 @@ test('source lines pass process_input_buffer in the resident as in a file read (
     '\\RequirePackage{luatexbase}',
     '\\directlua{luatexbase.add_to_callback("process_input_buffer",',
     '  function(line) return (line:gsub("@@RAW@@", "Converted")) end, "tdom-test-rewrite")}',
+    // and one that a command registers in the body, for the lines after it
+    // (LuaTeX-ja's listings marks the Japanese of an lstlisting this way)
+    '\\newcommand\\startlate{\\directlua{luatexbase.add_to_callback("process_input_buffer",',
+    '  function(line) return (line:gsub("@@LATE@@", "Late")) end, "tdom-test-late")}}',
+    '\\newcommand\\stoplate{\\directlua{luatexbase.remove_from_callback("process_input_buffer", "tdom-test-late")}}',
     '',
   ].join('\n'));
   const source = [
     '\\documentclass{article}', '\\usepackage{rewrite}', '\\begin{document}',
     'First paragraph with @@RAW@@ inside.', '',
     'Second paragraph.', '',
+    'Third \\startlate', 'with @@LATE@@ after it.\\stoplate', '',
     '\\end{document}', '',
   ].join('\n');
   const eng = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: root });
@@ -1727,6 +1733,10 @@ test('source lines pass process_input_buffer in the resident as in a file read (
     const at = eng.getSource().indexOf('Second paragraph');
     await eng.edit(at, at, 'Now @@RAW@@ here. ');
     assert.match(text('Second paragraph'), /NowConvertedhere\./, 'the keystroke path rewrites too'); // runs carry no inter-word glue
+    assert.match(text('Third'), /Late/, 'a callback the body registers reads the lines after it');
+    const third = eng.getSource().indexOf('Third');
+    await eng.edit(third, third, 'A ');
+    assert.match(text('Third'), /Late/, 'on a keystroke too');
   } finally {
     await eng.close();
     rmSync(root, { recursive: true, force: true });
