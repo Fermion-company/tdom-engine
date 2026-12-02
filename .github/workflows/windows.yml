@@ -159,7 +159,8 @@ jobs:
         run: node tools/windows/env-probe.mjs
       - name: Typing under a folder named with TeX's special characters
         if: always()
-        run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=/tmp/typing #1 &2 %3 ~4 {5} \$6 ^7 _8 'q' 日本語  two"
+        run: |
+          node tools/typing-smoke.mjs --keys=20 --profile=app "--out=/tmp/typing #1 &2 %3 ~4 {5} \$6 ^7 _8 'q' 日本語  two"
 
   probe:
     if: github.event_name == 'workflow_dispatch'

@@ -130,6 +130,8 @@ async function main() {
     walk(path.join(workDir, 'ship'), '');
     writeFileSync(path.join(out, 'ship-tree.txt'), tree.join('\n') + '\n');
     if (code !== 0 && tree.length) console.log('--- work/ship ---\n' + tree.join('\n'));
+    const driverLog = path.join(out, 'driver.log');
+    if (code !== 0 && existsSync(driverLog)) console.log('--- driver.log (tail) ---\n' + readFileSync(driverLog, 'latin1').slice(-2500));
     const shipLog = path.join(out, 'driver-ship.log');
     if (code !== 0 && existsSync(shipLog)) console.log('--- driver-ship.log (tail) ---\n' + readFileSync(shipLog, 'latin1').slice(-5000));
     try { server.kill('SIGTERM'); } catch { /* gone */ }
@@ -169,7 +171,11 @@ async function main() {
     status = await get('/status');
   }
   console.log(`settled: mode=${status.mode} policy=${status.previewPolicy} structuredBootError=${JSON.stringify(status.structuredBootError)} canonical=${JSON.stringify(status.canonical && { id: status.canonical.id, error: status.canonical.error })}`);
-  if (status.mode !== 'structured') failures.push(`engine mode is ${status.mode}, not structured`);
+  if (status.mode !== 'structured') {
+    // (why the engine gave up the resident layer, in its own words)
+    const why = await get('/doc').catch(() => null);
+    failures.push(`engine mode is ${status.mode}, not structured: ${JSON.stringify(why?.modeReasons ?? null)}`);
+  }
   if (status.structuredBootError) failures.push(`structured boot failed: ${JSON.stringify(status.structuredBootError)}`);
 
   const shipLine = (label, ship) => ship && console.log(`shipping ${label}: ${JSON.stringify({ gen: ship.gen, pages: ship.pages, done: ship.done,
