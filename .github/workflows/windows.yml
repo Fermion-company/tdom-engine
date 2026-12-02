@@ -5,7 +5,7 @@ name: windows
 
 on:
   push:
-    branches: ['claude/windows-engine']
+    branches: ['main', 'claude/windows-engine', 'claude/instant-preview']
   workflow_dispatch:
 
 concurrency:

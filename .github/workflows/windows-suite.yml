@@ -6,7 +6,7 @@ name: windows-suite
 
 on:
   push:
-    branches: ['claude/windows-engine']
+    branches: ['main', 'claude/windows-engine', 'claude/instant-preview']
     paths: ['.github/workflows/windows-suite.yml']
   workflow_dispatch:
 
