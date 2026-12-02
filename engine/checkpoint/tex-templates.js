@@ -223,18 +223,22 @@ export function buildDriverSource({
   // subcaption's \subref uses; a one-argument wrapper took the star for the
   // key and printed "??" and the key. A robust \ref is copied whole: \let
   // would keep a pointer to the inner macro the redefinition replaces.
-  // \DeclareRobustCommand leaves its scratch macros set, LaTeX 2025's
-  // \reserved@b to the body: a running head that reads them would see a
-  // value the canonical compile, which has none of this, does not have
-  // (canonical-arrival.js canonicalAgrees). They are put back as they were.)
+  // The star is looked for with a token of their own, not \@ifstar, and the
+  // wrappers are \protected, not declared with \DeclareRobustCommand: both
+  // of those leave LaTeX's scratch macros (\reserved@a, \reserved@b) set to
+  // what the wrapper is, and a running head that reads them (fancyhdr with
+  // TikZ, LaTeX 2025) saw a value the canonical compile, which has none of
+  // this, does not have: canonical-arrival.js canonicalAgrees hid its band.)
   L.push('\\let\\TDOM@reserveda\\reserved@a\\let\\TDOM@reservedb\\reserved@b');
   L.push('\\ifdefined\\NewCommandCopy\\NewCommandCopy\\TDOMref\\ref\\NewCommandCopy\\TDOMpageref\\pageref' +
     '\\else\\let\\TDOMref\\ref\\let\\TDOMpageref\\pageref\\fi');
-  L.push("\\DeclareRobustCommand\\ref{\\@ifstar{\\TDOMrefWith*}{\\TDOMrefWith{}}}");
-  L.push("\\def\\TDOMrefWith#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOMref#1{#2}}");
-  L.push("\\DeclareRobustCommand\\pageref{\\@ifstar{\\TDOMpagerefWith*}{\\TDOMpagerefWith{}}}");
-  L.push("\\def\\TDOMpagerefWith#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOMpageref#1{#2}}");
   L.push('\\let\\reserved@a\\TDOM@reserveda\\let\\reserved@b\\TDOM@reservedb');
+  for (const name of ['ref', 'pageref']) {
+    L.push(`\\protected\\def\\${name}{\\futurelet\\TDOM@startok\\TDOM@${name}star}`);
+    L.push(`\\def\\TDOM@${name}star{\\ifx*\\TDOM@startok\\expandafter\\TDOM@${name}S\\else\\expandafter\\TDOM${name}With\\expandafter{\\expandafter}\\fi}`);
+    L.push(`\\def\\TDOM@${name}S*{\\TDOM${name}With*}`);
+    L.push(`\\def\\TDOM${name}With#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOM${name}#1{#2}}`);
+  }
   L.push('\\ifdefined\\eqref\\let\\TDOMeqref\\eqref');
   L.push("\\renewcommand\\eqref[1]{\\directlua{tdom_ref('\\luaescapestring{#1}')}\\TDOMeqref{#1}}\\fi");
   // \cref/\Cref read r@<key>@cref — record the dependency under that key
@@ -375,8 +379,10 @@ export function buildDriverSource({
   // LuaTeX-ja's \\fnfixbottom (the jsclasses set it): footnotes stand at
   // the foot of the text area, the raggedbottom fill above them (lltjcore.sty
   // patches \\@makecol)
-  L.push("\\expandafter\\ifx\\csname iffnfixbottom\\endcsname\\iftrue\\directlua{tdom_num('fnfixbottom',1)}" +
-    "\\else\\directlua{tdom_num('fnfixbottom',0)}\\fi");
+  // (in a group: \\csname leaves an undefined name \\relax, which the
+  // group's end takes back)
+  L.push("\\begingroup\\expandafter\\expandafter\\expandafter\\endgroup\\expandafter\\ifx\\csname iffnfixbottom\\endcsname\\iftrue" +
+    "\\directlua{tdom_num('fnfixbottom',1)}\\else\\directlua{tdom_num('fnfixbottom',0)}\\fi");
   L.push("\\if@twoside\\directlua{tdom_num('twoside',1)}\\else\\directlua{tdom_num('twoside',0)}\\fi");
   L.push("\\if@twocolumn\\directlua{tdom_num('twocolumn',1)}\\else\\directlua{tdom_num('twocolumn',0)}\\fi");
   // hyperref changes the \r@… label format to five groups — the injection
