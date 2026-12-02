@@ -3785,6 +3785,7 @@ function iso_fork(id, jobdir, body)
     RENDER_MODE = false
     reconnect('iso', 0)
     assert(fk.publish_pdf(PDF_FD, jobdir .. '/driver.pdf'), 'cannot publish isolated PDF')
+    TDOM_JOBDIR = jobdir -- (the program's shipout hook returns here: tex-templates.js)
     lfs.chdir(jobdir)
     -- stop_run follows PDF finalization; finish_pdffile precedes the
     -- font streams and EOF, forcing the receiver to poll an unfinished PDF.

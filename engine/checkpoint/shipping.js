@@ -14,7 +14,7 @@
 // consumed by EARLIER pages).
 
 import net from 'node:net';
-import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcesses, WINDOWS } from '../proc.js';
+import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcesses } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
@@ -24,7 +24,7 @@ import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { segmentBody, documentBounds } from '../segmenter.js';
-import { IMAKEIDX_READ_ONLY, labelCaptureShim } from './tex-templates.js';
+import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
 import { paginationAuxChange } from './shipping-seeds.js';
 import { ensureShim } from './forkshim.js';
@@ -38,9 +38,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 // (.ind, made by canonical's makeindex) keeps \printindex pages identical to
 // canonical; without it the baseline would end short of the index.
 const SHIP_SEED_EXTENSIONS = ['aux', 'toc', 'lof', 'lot', 'out', 'ind'];
-// (a Windows path goes into the driver with forward slashes: the daemon hands
-// the work directory back to TeX in \input, where a backslash starts a command)
-const luaStr = (s) => (WINDOWS ? s.replace(/\\/g, '/') : s.replace(/\\/g, '\\\\')).replace(/'/g, "\\'");
+const SHIP_BOOT_FILE = 'tdom-ship-boot.lua';
 const PLAIN_EDIT_UNSAFE = /[\\{}$%&#^_\r\n]/;
 const DOCUMENT_EFFECT_UNSAFE = /\\(?:catcode|every(?:par|job|cr|math|display)|output|directlua|latelua|newwrite|openout|write|immediate|special|pdfextension|shipout)\b/;
 const INPUT_IDENTITY_UNSAFE = /\\(?:jobname|inputlineno|everyeof|endinput|CurrentFile|currfilename)\b/;
@@ -598,7 +596,7 @@ export class ShippingChain {
     for (const name of readdirSync(dir).sort()) {
       if (name === 'driver-ship.pdf' || name === 'driver-ship.log' ||
           name === 'driver-ship.tex' || name === 'driver-ship.synctex.gz' || name === 'driver-ship.synctex(busy)' || name === 'tdomfork.so' ||
-          name === 'tdomfork.so.sha256' ||
+          name === 'tdomfork.so.sha256' || name === SHIP_BOOT_FILE ||
           /^driver-ship(?:-g\d+-p\d+)?\.svg$/.test(name) ||
           /^feed-u\d+\.tex$/.test(name)) continue;
       const file = path.join(dir, name);
@@ -916,13 +914,13 @@ export class ShippingChain {
     if (this.privatePdf) {
       // Boot before \begin{document}: hyperref may open the PDF from a begin
       // hook, and the fork shim must know that descriptor's original path.
-      L.push(`\\directlua{dofile('${luaStr(path.join(DIR, 'shipd.lua'))}')}`);
-      L.push(`\\directlua{tdom_ship_boot(${this.port}, '${luaStr(this.workDir)}', 1)}`);
+      L.push(`\\directlua{dofile('${SHIP_BOOT_FILE}')}`);
+      L.push('\\directlua{tdom_ship_boot_here()}');
     }
     L.push('\\begin{document}');
     if (!this.privatePdf) {
-      L.push(`\\directlua{dofile('${luaStr(path.join(DIR, 'shipd.lua'))}')}`);
-      L.push(`\\directlua{tdom_ship_boot(${this.port}, '${luaStr(this.workDir)}', 0)}`);
+      L.push(`\\directlua{dofile('${SHIP_BOOT_FILE}')}`);
+      L.push('\\directlua{tdom_ship_boot_here()}');
     }
     L.push('\\makeatletter');
     // report every saved TikZ position the document reads back
@@ -1001,6 +999,15 @@ export class ShippingChain {
     this.waveValidatingGen = -1;
     this.publishedPdf = null;
     this.lastRejectReason = null;
+    // The daemon's path and the work directory go to Lua in a file beside the
+    // driver, read by its bare name (TeX starts in the work directory): a
+    // path in TeX source breaks on `%`, `#`, a brace or two spaces in a row.
+    writeFileSync(path.join(this.workDir, SHIP_BOOT_FILE), [
+      '-- Written by the engine next to driver-ship.tex; read once at boot.',
+      `dofile(${luaLiteral(path.join(DIR, 'shipd.lua'))})`,
+      `function tdom_ship_boot_here() tdom_ship_boot(${this.port}, ${luaLiteral(this.workDir)}, ${this.privatePdf ? 1 : 0}) end`,
+      '',
+    ].join('\n'));
     writeFileSync(
       path.join(this.workDir, 'driver-ship.tex'),
       this.#driverSource(preamble, labelSeed, seedFiles?.aux !== undefined)

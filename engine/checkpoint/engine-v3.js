@@ -151,6 +151,8 @@ import {
 import { scheduleStructuredReprobe as scheduleStructuredReprobeHelper } from './structured-reprobe.js';
 import { teardownResidentTree } from './teardown-tree.js';
 import {
+  DRIVER_BOOT_FILE,
+  buildDriverBoot,
   buildDriverSource,
   buildStateJobBody,
   buildVolatilePrelude,
@@ -910,6 +912,13 @@ export class CheckpointEngine {
     // offsets so the glyphs emitted by that later block remain editable.
     const edit = instrumentEditRegions(preamble, { baseId: 1_000_000 });
     this.preambleEditRegions = edit.regions;
+    // (the paths travel in a Lua file beside the driver, not in TeX source)
+    writeFileSync(path.join(this.workDir, DRIVER_BOOT_FILE), buildDriverBoot({
+      daemonPath: path.join(DIR, 'daemon.lua'),
+      port: this.port,
+      workDir: this.workDir,
+      counters: this.counters,
+    }));
     return buildDriverSource({
       preamble: edit.text,
       daemonPath: path.join(DIR, 'daemon.lua'),

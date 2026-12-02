@@ -316,7 +316,7 @@ async function compilePreviewPdf(source) {
     const tex = path.join(work, 'preview.tex');
     writeFileSync(tex, body.replace(/\r\n?/g, '\n'), 'utf8');
     try {
-      await execFileP('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-output-directory', work, texMainFile(tex)], {
+      await execFileP('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-output-directory', work, texMainFile(tex, work)], {
         cwd: path.join(ROOT, 'samples'),
         timeout: 60_000,
         env: {

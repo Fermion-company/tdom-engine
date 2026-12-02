@@ -428,5 +428,11 @@ function tdom_ship_feed()
   -- fork/chdir. A relative `feed-uN.tex` can therefore resolve to the stale
   -- generation-0 file even though this branch just wrote a new one. Pin the
   -- exact generation-private source path into TeX's ordinary input scanner.
-  tex.sprint('\\input{\\detokenize{' .. ACTIVE_FEED .. '}}')
+  -- The name goes to TeX with every character as itself (catcode table -2:
+  -- what \detokenize would give an ordinary name, and also right for a `%`,
+  -- a `#`, a brace or two spaces in a row, which TeX would have read as
+  -- something else before \detokenize saw them).
+  tex.sprint('\\input{')
+  tex.sprint(-2, ACTIVE_FEED)
+  tex.sprint('}')
 end

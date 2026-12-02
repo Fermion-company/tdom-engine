@@ -97,6 +97,19 @@ jobs:
         if: always()
         shell: pwsh
         run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:RUNNER_TEMP/typing 日本語 フォルダ"
+      # Paths reach TeX outside TeX source in three ways (an option, an
+      # environment variable, a search path). Each must carry any text.
+      - name: How LuaTeX receives non-ASCII paths
+        if: always()
+        shell: pwsh
+        run: node tools/windows/env-probe.mjs
+      # Every character a user folder can hold that means something to TeX.
+      - name: Typing under a folder named with TeX's special characters
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:RUNNER_TEMP + '\typing #1 &2 %3 ~4 {5} $6 ^7 _8 ''q'' 日本語  two'
+          node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$out"
       # A Windows short name (C:\Users\RUNNER~1, any long user name) puts a
       # `~` in the path; TeX reads the body of every job from a file there.
       - name: Typing under a folder reached by its short name
@@ -141,6 +154,12 @@ jobs:
       - name: Typing with the TeX64 app's settings
         if: always()
         run: node tools/typing-smoke.mjs --keys=40 --profile=app --out=/tmp/typing-app
+      - name: How LuaTeX receives non-ASCII paths
+        if: always()
+        run: node tools/windows/env-probe.mjs
+      - name: Typing under a folder named with TeX's special characters
+        if: always()
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=/tmp/typing #1 &2 %3 ~4 {5} \$6 ^7 _8 'q' 日本語  two"
 
   probe:
     if: github.event_name == 'workflow_dispatch'

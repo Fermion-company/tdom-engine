@@ -149,15 +149,21 @@ export async function releasedByProcesses(file, limitMs = 3000, library = null) 
   }
 }
 
-/** A TeX main file as a command-line argument. Elsewhere the path itself:
- * web2c quotes an existing file's name. On Windows that check does not hold
- * for every path (a folder with a Japanese name and a space left the
- * backslashes in, and TeX looked for a file called `D:`), so the name goes
- * in with forward slashes, quoted when it has a space. */
-export function texMainFile(file) {
+/** A TeX main file as a command-line argument, for a run with
+ * -output-directory `outputDir`. The first line of a run is tokenized like
+ * any TeX text, and the engine's work directory is under the user's folder,
+ * which can hold anything: a `~` there is an active character (a Windows
+ * short name), a `%` a comment, a brace a group, two spaces one. So a main
+ * file that lies in the output directory is named by its bare name: LuaTeX
+ * looks for an input file in the output directory first, and the directory
+ * reaches it as an option, which TeX never tokenizes. The name TeX reports
+ * (log, recorder, SyncTeX) is the same full path as before.
+ * A file elsewhere goes in as given (web2c quotes an existing file's name);
+ * on Windows by its long name with forward slashes, quoted when it has a
+ * space. */
+export function texMainFile(file, outputDir = null) {
+  if (outputDir && path.resolve(path.dirname(file)) === path.resolve(outputDir)) return path.basename(file);
   if (!WINDOWS) return file;
-  // (the long name: a short one, C:\Users\LONGUS~1, carries a `~`, an active
-  // character to TeX once the name is quoted)
   let long = file;
   try { long = realpathSync.native(file); } catch { /* not there yet: as given */ }
   const name = long.replace(/\\/g, '/');

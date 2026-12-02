@@ -131,6 +131,32 @@ const MARK_EVENT_SHIMS = [
     "\\directlua{tdom_event('markr','\\luaescapestring{\\detokenize\\expandafter{\\TDOM@mka}}','')}}}",
 ];
 
+// The file a driver boots from, beside it in the work directory.
+export const DRIVER_BOOT_FILE = 'tdom-boot.lua';
+
+/** A Lua string literal for any text. Paths are the user's (a home folder
+ * with a space, a quote, `%`, `#`, a Japanese name): they go to Lua in a
+ * Lua file, never through TeX source, where each of those characters means
+ * something else. On Windows a path is written with forward slashes: the
+ * daemon hands it on to TeX in file names. */
+export function luaLiteral(text, { slashes = process.platform === 'win32' } = {}) {
+  const value = slashes ? String(text).replace(/\\/g, '/') : String(text);
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
+}
+
+/** What DRIVER_BOOT_FILE holds: the daemon, and the boot call with the
+ * paths and the endpoint (a port, or on Windows the pipe's name, already a
+ * Lua literal). The driver reads it by its bare name: TeX starts in the work
+ * directory. */
+export function buildDriverBoot({ daemonPath, port, workDir, counters }) {
+  return [
+    '-- Written by the engine next to driver.tex; read once at boot.',
+    `dofile(${luaLiteral(daemonPath)})`,
+    `function tdom_boot_here() tdom_boot(${port}, ${luaLiteral(workDir)}, {${counters.map((c) => luaLiteral(c, { slashes: false })).join(',')}}) end`,
+    '',
+  ].join('\n');
+}
+
 export function buildDriverSource({
   preamble,
   daemonPath,
@@ -159,13 +185,11 @@ export function buildDriverSource({
   // colour stack hands the runs like any other.)
   L.push(IMAKEIDX_READ_ONLY);
   L.push('\\begin{document}');
-  L.push(`\\directlua{dofile('${luaStr(daemonPath)}')}`);
+  // (the daemon's path and the work directory are in DRIVER_BOOT_FILE, not
+  // here: buildDriverBoot)
+  L.push(`\\directlua{dofile('${DRIVER_BOOT_FILE}')}`);
   L.push('\\makeatletter');
-  L.push(
-    `\\directlua{tdom_boot(${port}, '${luaStr(workDir)}', {${counters
-      .map((c) => `'${c}'`)
-      .join(',')}})}`
-  );
+  L.push('\\directlua{tdom_boot_here()}');
   // label / ref recording shims (typesetting behavior unchanged).
   // cleveref resolves \cref through a SECOND aux macro (r@<key>@cref,
   // written next to every \newlabel) — capture its value at \label time
@@ -461,7 +485,6 @@ export function buildVolatilePrelude({ stateVecJson, counters, hyperref }) {
 export function buildIsoCompileSource({
   ck0,
   preamble,
-  jobdirForBody,
   labelTable,
   entry,
   counters,
@@ -528,9 +551,10 @@ export function buildIsoCompileSource({
     // block body can wander the process cwd, and the PDF output file
     // opens wherever the FIRST \shipout finds it (observed: child PDFs
     // landing in the root's workDir instead of the jobdir)
-    L.push(
-      `\\AddToHook{shipout/before}{\\directlua{pcall(function() lfs.chdir('${jobdirForBody}') end)}}`
-    );
+    // (the directory is the one the daemon entered for this job, TDOM_JOBDIR
+    // in iso_fork: a path written here would pass through TeX, where a `%`,
+    // a `#` or a brace in it means something else)
+    L.push('\\AddToHook{shipout/before}{\\directlua{pcall(function() lfs.chdir(TDOM_JOBDIR) end)}}');
   }
   for (const [key, val] of labelTable) {
     if (key.startsWith('cite:')) L.push(`\\global\\@namedef{b@${key.slice(5)}}{${val}}`);

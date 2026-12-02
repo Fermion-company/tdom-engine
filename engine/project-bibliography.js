@@ -207,7 +207,7 @@ async function prepareBiblatex(source, descriptor, docDir, env, workDir, driverB
   try {
     await execFileP(
       'lualatex',
-      ['-interaction=nonstopmode', '-halt-on-error', '-draftmode', '-jobname=tdom-bib', `-output-directory=${stage}`, texMainFile(tex)],
+      ['-interaction=nonstopmode', '-halt-on-error', '-draftmode', '-jobname=tdom-bib', `-output-directory=${stage}`, texMainFile(tex, stage)],
       common
     );
     const backend = descriptor.backend === 'bibtex' ? 'bibtex' : 'biber';

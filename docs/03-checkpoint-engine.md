@@ -94,7 +94,14 @@ POSIX の子と違う点と、その扱いは次のとおりである。
 
 実測（GitHub Actions の `windows-2025`、Windows Server 2025 build 26100、`tools/typing-smoke.mjs`）: 複製 1 回は約 10 MB の process で平均 0.8 ms、110〜140 MB の LuaLaTeX で 6〜8 ms、440 MB で平均 7〜10 ms。2 ページ・16 block の文書で打鍵 1 回の HTTP 往復は中央値 14〜19 ms（engine 内の組版 8〜11 ms）、同じ文書の全文 LuaLaTeX は 470〜650 ms（runner の個体差で実行ごとに動く）。同じ実行の Linux runner では 9〜17 ms と 470〜680 ms。`TDOM_SHIP=1` ほか TeX64 の設定でも、日本語と空白を含む directory の下でも同じ範囲で、shipping chain は打鍵を page checkpoint から再開する。
 
-path の扱い: driver に書く path は forward slash にする（`luaStr`）。TeX の主 file を引数で渡すときは `texMainFile()` が forward slash にし、空白があれば引用符で囲む（web2c の「存在する file なら引用符を補う」判定は、日本語名と空白を含む directory で効かなかった）。Poppler の道具は出力 file を ANSI code page で開くので、path に ASCII 以外があるときは最初の file の directory を cwd にして相対 path で渡す（`popplerPaths`。work directory の中の名前は ASCII）。
+path の扱い（全 OS 共通）: engine の work directory は利用者の folder の下にあり、空白、和文、`~`（Windows の短い名前）、`%`、`#`、`{`、`}`、連続した空白を含みうる。TeX の source に書いた path は TeX が字句として読むので、これらの文字で壊れる。engine は path を TeX の source に書かない。
+
+- driver の起動: daemon の path と work directory は Lua の file（resident は `tdom-boot.lua`、shipping は `tdom-ship-boot.lua`。`buildDriverBoot`・`luaLiteral`）に Lua の文字列として書き、driver は bare name で `dofile` する（TeX は work directory で起動する）。
+- TeX に読ませる file 名（本文の `tdom-body-<pid>.tex`、shipping の `feed-uN.tex`）: 名前だけ catcode table -2 で `tex.sprint` する。
+- 隔離組版の shipout hook が戻る directory: daemon が入った directory を Lua の変数 `TDOM_JOBDIR` で持つ。
+- TeX の主 file（canonical の `canon.tex`、bibliography、style preview）: `-output-directory` の中にあるので bare name で渡す（`texMainFile()`）。LuaTeX は入力 file をまず output directory から探し、directory は option として渡るので字句解析を通らない。log・recorder・SyncTeX に出る名前は従来と同じ full path になる。
+
+Windows 固有: Lua に渡す path は forward slash にする。Poppler の道具は出力 file を ANSI code page で開くので、path に ASCII 以外があるときは最初の file の directory を cwd にして相対 path で渡す（`popplerPaths`。work directory の中の名前は ASCII）。
 
 `closeEngine` と `ShippingChain.close()` は Windows でだけ、tree の全 process が root の log を手放すまで待ってから返る（`releasedByProcesses`。log を rename して戻せるかで確かめる。終わらせた process は数 ms のあいだ file と cwd を持ち続け、その間は呼び出し側が work directory を消せない）。
 
