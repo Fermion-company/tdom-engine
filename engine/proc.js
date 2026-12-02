@@ -16,7 +16,7 @@
 //  - Poppler's tools get paths relative to their working directory when a
 //    path has characters outside ASCII (popplerPaths).
 import * as cp from 'node:child_process';
-import { closeSync, existsSync, openSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, openSync, realpathSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -156,7 +156,11 @@ export async function releasedByProcesses(file, limitMs = 3000, library = null) 
  * in with forward slashes, quoted when it has a space. */
 export function texMainFile(file) {
   if (!WINDOWS) return file;
-  const name = file.replace(/\\/g, '/');
+  // (the long name: a short one, C:\Users\LONGUS~1, carries a `~`, an active
+  // character to TeX once the name is quoted)
+  let long = file;
+  try { long = realpathSync.native(file); } catch { /* not there yet: as given */ }
+  const name = long.replace(/\\/g, '/');
   return /\s/.test(name) ? `"${name}"` : name;
 }
 
