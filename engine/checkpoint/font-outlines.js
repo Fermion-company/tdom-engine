@@ -4,7 +4,7 @@
 // An exact picture is the PDF page put through pdftocairo: poppler hands the
 // embedded font to FreeType, which loads each glyph unhinted at the size the
 // page sets it, and cairo writes that outline once per glyph into the SVG's
-// <defs> (exact-synth.js learns them from there). The same glyph read here
+// <defs>. The same glyph read here
 // from the font file and put through the same arithmetic is the same path:
 // FreeType's 26.6 scaling of whole font units, cairo's 24.8 fixed point,
 // its conversion of quadratic curves, and the segments its path drops. So a
@@ -23,7 +23,7 @@
 // Checked against pdftocairo 26.04 (cairo 1.18.6, FreeType 2.14.3, arm64
 // macOS): every glyph of the test pages the same bytes (font-outlines.test.js).
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../proc.js';
 import { readFileSync, statSync } from 'node:fs';
 import { collectionFaces } from './font-collection.js';
 
@@ -996,11 +996,11 @@ function kpsewhich(...names) {
     let found = [];
     try {
       found = execFileSync('kpsewhich', wanted, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })
-        .split('\n').filter(Boolean);
+        .split(/\r?\n/).filter(Boolean);
     } catch (err) {
-      found = String(err?.stdout ?? '').split('\n').filter(Boolean); // (it exits 1 when any one is missing)
+      found = String(err?.stdout ?? '').split(/\r?\n/).filter(Boolean); // (it exits 1 when any one is missing)
     }
-    for (const name of wanted) kpseCache.set(name, found.find((p) => p === name || p.endsWith(`/${name}`)) ?? '');
+    for (const name of wanted) kpseCache.set(name, found.find((p) => p === name || p.endsWith(`/${name}`) || p.endsWith(`\\${name}`)) ?? '');
   }
   return names.map((name) => kpseCache.get(name) ?? '');
 }

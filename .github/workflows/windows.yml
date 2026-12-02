@@ -60,6 +60,15 @@ jobs:
         run: |
           npm run test:host
           if ($LASTEXITCODE -ne 0) { throw "host layer tests failed" }
+      # Glyphs drawn from the font files TeX used (font-outlines.js) against
+      # the converter's: TFM fonts through pdftex.map and kpsewhich, the
+      # fonts LuaTeX names by their Windows paths. (A document whose
+      # packages this TeX lacks is left out by the test itself.)
+      - name: Glyph outlines and fidelity
+        shell: pwsh
+        run: |
+          node --test --test-concurrency=1 tests/font-outlines.test.js tests/fidelity.test.js
+          if ($LASTEXITCODE -ne 0) { throw "glyph outline tests failed" }
       - name: Which Poppler files the engine's tools need
         shell: pwsh
         run: node tools/windows/poppler-closure.mjs C:\tdom-poppler "$env:RUNNER_TEMP/poppler-closure.json"
@@ -112,6 +121,8 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq nodejs npm poppler-utils build-essential >/dev/null
           node --version
+      - name: Glyph outlines and fidelity
+        run: node --test --test-concurrency=1 tests/font-outlines.test.js tests/fidelity.test.js
       - name: Typing through the resident engine
         run: node tools/typing-smoke.mjs --keys=40 --out=/tmp/typing
       - name: Typing with the TeX64 app's settings

@@ -80,10 +80,10 @@ export function registerFont(key, meta, { fonts, fontFiles, demotedFamilies }) {
     tier = 'none';
   }
   if (demotedFamilies.has(familyKey)) tier = 'none';
-  // Glyphs that only exact pixels may show are drawn from the font file
-  // itself when they can be (exact-synth.js, font-outlines.js): a font
-  // that is never native text is read now, in the background, and any
-  // other the first time one of its glyphs is wanted that way.
+  // Glyphs the browser cannot draw from the font it is given are drawn from
+  // the font file's outlines (font-outlines.js, display-list.js `outline`):
+  // a font that is never native text is read now, any other the first time
+  // one of its glyphs is wanted that way.
   noteFontOutlines(key, meta, tier !== 'native' || !!meta.mth);
   fonts.set(key, {
     ...meta,

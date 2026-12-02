@@ -2098,11 +2098,11 @@ local function encode_runs(items)
             chars[i] = unicode.utf8.char(pair[1] > 0 and pair[1] or 63)
           end
           r.t = table.concat(chars)
-          -- A run that needs exact pixels (mathematics, a math or legacy
-          -- font) also says where each glyph after the first stands (`gp`,
-          -- from the run's x) and, where `t` could not carry it, which slot
-          -- of the font each glyph is (`gc`): its picture can then be put
-          -- together from glyphs of pictures already made (exact-synth.js).
+          -- A run the browser may not draw from the font it is given
+          -- (mathematics, a math or legacy font) also says where each glyph
+          -- after the first stands (`gp`, from the run's x) and, where `t`
+          -- could not carry it, which slot of the font each glyph is (`gc`):
+          -- it is then drawn from the font's outlines (display-list.js `outline`).
           if r.ex then
             r.ex = nil
             if #r.g > 1 then
