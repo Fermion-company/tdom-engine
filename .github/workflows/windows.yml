@@ -30,11 +30,16 @@ jobs:
             scheme-basic
             collection-latexrecommended
             collection-luatex
+            collection-fontsrecommended
             lm
             lm-math
             pgf
             lua-ul
             luacolor
+            microtype
+            dejavu
+            luatexja
+            haranoaji
             synctex
       # The same origin the TeX64 app pins for its bundled Poppler
       # (conda-forge), so what runs here is what an app build would carry.
@@ -92,6 +97,12 @@ jobs:
         if: always()
         shell: pwsh
         run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:RUNNER_TEMP/typing 日本語 フォルダ"
+      # A Windows short name (PROGRA~1, a long user name) puts `~` in the
+      # path; TeX reads the body of every job from a file there.
+      - name: Typing under a folder with a tilde in its name
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:RUNNER_TEMP/typing~1 short"
       - name: Keep the engine output
         if: always()
         uses: actions/upload-artifact@v4

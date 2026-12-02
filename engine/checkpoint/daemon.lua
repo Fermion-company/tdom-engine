@@ -3926,9 +3926,13 @@ end
 -- document: LuaTeX-ja's listings registers one when an lstlisting begins
 -- and marks each Japanese character of the listing there; run over every
 -- line before the body ran (input_lines), it was not yet there, and the
--- Japanese of a listing came out unspaced and uncoloured. Returns the TeX
--- that inputs the file (tex.sprint: no end of line after it), or nil when
--- the file cannot be written.
+-- Japanese of a listing came out unspaced and uncoloured. Returns what
+-- inputs the file as three pieces for tex.sprint (no end of line after
+-- them): the command, the file's name, the end. The name goes to TeX with
+-- every character as itself (tdom_sprint_body_input): the work directory is
+-- the user's, and a `~` in it is an active character to TeX (a Windows short
+-- name, RUNNER~1), a `%` a comment, a `#` a parameter. Returns nil when the
+-- file cannot be written.
 function tdom_body_input(body)
   local file = WORKDIR .. '/tdom-body-' .. fk.getpid() .. '.tex'
   local f = io.open(file, 'wb')
@@ -3937,7 +3941,12 @@ function tdom_body_input(body)
   f:close()
   TDOM_BODY_FILE = file
   local input = token.is_defined('@@input') and '\\csname @@input\\endcsname' or '\\input'
-  return input .. ' "' .. file:gsub('\\', '/') .. '"\\relax'
+  return { input .. ' "', (file:gsub('\\', '/')), '"\\relax' }
+end
+function tdom_sprint_body_input(input)
+  tex.sprint(input[1])
+  tex.sprint(-2, input[2]) -- (-2: characters as written, no catcode of the document applies)
+  tex.sprint(input[3])
 end
 -- (read to its end: TeX has closed the file)
 function tdom_body_done()
@@ -4128,6 +4137,6 @@ function inject_job(body, ship)
     if JOB.furnitureWatch then lines[#lines + 1] = '\\directlua{tdom_furniture_prepare()}' end
     lines[#lines + 1] = '\\directlua{tdom_report()}'
   end
-  if input then tex.sprint(input) end
+  if input then tdom_sprint_body_input(input) end
   tex.print(lines)
 end
