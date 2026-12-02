@@ -370,7 +370,7 @@ test('native IME anchor preserves its exact relative PDF point across reflow', (
   assert.equal(Coordinator.caretAnchorRatio({ left: 0, top: 0, right: 0, bottom: 10 }, { x: 0, y: 1 }), null);
   assert.match(APP, /control\.style\.transform = `translate3d\(\$\{dx\}px, \$\{dy\}px, 0\)`;/);
   assert.match(APP, /session\.imeComposing !== true[\s\S]*?!session\.canonicalAnchorPoint/);
-  const compositionHandlers = APP.slice(APP.indexOf("control.addEventListener('compositionstart'"), APP.indexOf("control.addEventListener('compositionend'") + 500);
+  const compositionHandlers = APP.slice(APP.indexOf("control.addEventListener('compositionstart'"), APP.indexOf("control.addEventListener('compositionend'") + 900);
   assert.match(compositionHandlers, /directEditor\?\.sessionId === sessionId[\s\S]*?const session = directEditor;[\s\S]*?session\.imeComposing = true/);
   assert.match(compositionHandlers, /compositionend[\s\S]*?directEditor\?\.sessionId === sessionId[\s\S]*?directEditor\.imeComposing = false/);
   assert.match(APP, /const caretAnchorRatio = Coordinator\?\.caretAnchorRatio\?\.\(printBounds, clickOnPaper\) \?\? null;/);
