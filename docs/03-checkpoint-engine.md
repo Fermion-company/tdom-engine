@@ -40,7 +40,7 @@ SDK探索1回2秒、ロード検査1回5秒を上限とし、各試行をログ�
 macOS 配布用の deployment target は既定11.0（明示指定を優先）とし、runner の OS バージョンに依存させない。
 ビルド環境には TeX を要求せず、利用前のロード検査は実際に使う LuaTeX で行う。
 
-Windows の source は `tdomfork-win.c` で、ライブラリの名前は同じ `tdomfork.so`（中身は DLL。`LoadLibrary` は拡張子を指定した絶対パスをそのまま読むので、daemon と各ファイル一覧は全 OS で同じ名前を使う）、同梱版は `prebuilt/tdomfork-win32-x64.so` である。利用者の Windows には C コンパイラが無いので同梱版が通常の経路で、runtime build（`gcc`、`clang`、`cc` の順。MinGW を想定）は配布ビルドと開発機のためにある。Windows は実行中の process が読み込んだライブラリを置き換えられないので、workDir の検査済みキャッシュが現在の source と一致すればそれを先に使う（root の再起動時、終了させる前の tree がまだ読み込んでいる）。
+Windows の source は `tdomfork-win.c` で、ライブラリの名前は同じ `tdomfork.so`（中身は DLL。`LoadLibrary` は拡張子を指定した絶対パスをそのまま読むので、daemon と各ファイル一覧は全 OS で同じ名前を使う）、同梱版は `prebuilt/tdomfork-win32-x64.so` である。利用者の Windows には C コンパイラが無いので同梱版が通常の経路で、runtime build（`gcc`、`clang`、`cc` の順。MinGW を想定）は配布ビルドと開発機のためにある。Windows の同梱版は置き場所では読み込まず、stamp だけをそこで確かめ、workDir へ写した物を検査して使う（Store の package は `WindowsApps` の下にあり、TeX Live の LuaTeX はそこの file を読めるが library としては読み込めない。「Access is denied」になり、利用者の機械には代わりの compiler が無い）。Windows は実行中の process が読み込んだライブラリを置き換えられないので、workDir の検査済みキャッシュが現在の source と一致すればそれを先に使う（root の再起動時、終了させる前の tree がまだ読み込んでいる）。
 
 shim 取得失敗は `TDOM_SHIM_UNAVAILABLE` と試行結果を持つ例外になる。
 `GET /status` の `structuredBootError` は成功時・文書再オープン時に `null`、boot 失敗時に

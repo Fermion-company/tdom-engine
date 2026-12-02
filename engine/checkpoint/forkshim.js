@@ -84,6 +84,19 @@ async function stamped(ctx, so, kind) {
   } catch { return false; }
 }
 
+// The stamp alone: the library was built from the current source.
+async function stampMatches(ctx, so, kind) {
+  if (!ctx.fs.existsSync(so)) return false;
+  try {
+    await attempt(ctx, kind, so, async () => {
+      if (ctx.fs.readFileSync(`${so}.sha256`, 'utf8').trim() !== ctx.sourceHash) {
+        throw new Error('tdomfork source hash mismatch');
+      }
+    });
+    return true;
+  } catch { return false; }
+}
+
 async function* sdkCandidates(ctx) {
   // SDKROOT is an explicit toolchain choice. Never silently replace it.
   yield ctx.env.SDKROOT || null;
@@ -176,7 +189,12 @@ async function obtainShim(workDir, options) {
     // tree a reboot is about to end still holds it): a checked cache of the
     // current source is used as it is.
     if (ctx.platform === 'win32' && await stamped(ctx, so, 'cache')) return so;
-    if (await stamped(ctx, prebuilt, 'prebuilt')) {
+    // The packaged library is loaded where it lies only off Windows. In a
+    // Store package it lies under WindowsApps, and LuaTeX (TeX Live's, not a
+    // file of the package) may read there but not load a library: "Access is
+    // denied", and a user has no compiler to fall back on. On Windows its
+    // stamp is checked there and the copy in the work directory is loaded.
+    if (ctx.platform === 'win32' ? await stampMatches(ctx, prebuilt, 'prebuilt') : await stamped(ctx, prebuilt, 'prebuilt')) {
       try {
         await attempt(ctx, 'install', prebuilt, async () => {
           ctx.fs.copyFileSync(prebuilt, pending);
