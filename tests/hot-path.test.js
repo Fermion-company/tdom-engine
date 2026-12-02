@@ -1285,12 +1285,13 @@ function makeDoc() {
   L.push(para('Second alpha crossref to Section~\\ref{sec:gamma} ahead in'));
   L.push('');
   L.push('\\begin{equation}\\label{eq:one}');
-  L.push('  a^2 + b^2 = c^2');
+  // (a PDF literal: a formula that still needs its exact picture, display-list.js `outline` draws the others)
+  L.push('  a^2 + b^2 = c^2\\pdfextension literal{0 g}');
   L.push('\\end{equation}');
   L.push('');
   L.push('A displayed odd-function explanation begins here.');
   L.push('\\[');
-  L.push('  h(x)=x^3-2x');
+  L.push('  h(x)=x^3-2x\\pdfextension literal{0 g}');
   L.push('\\]');
   L.push('is paired with');
   L.push('\\[');
@@ -3684,7 +3685,7 @@ test('an asynchronous title rescue regenerates downstream math and footnote chun
 \maketitle
 
 \section{Text}
-A formula $x^2$ followed by a footnote.\footnote{FootnoteWitness.}
+A formula $x^2$\pdfextension literal{0 g} followed by a footnote.\footnote{FootnoteWitness \setbox0\hbox{y}\saveboxresource0 \useboxresource\lastsavedboxresourceindex.}
 
 Tail.
 \end{document}`);
@@ -3785,11 +3786,11 @@ Watch the paragraph.
 
 Unchanged convergence paragraph.
 
-\[x^2\]
+\[x^2\pdfextension literal{0 g}\]
 
-\[y^2\]
+\[y^2\pdfextension literal{0 g}\]
 
-\[z^2\]
+\[z^2\pdfextension literal{0 g}\]
 \end{document}`);
     assert.ok(e.blocks.length + 1 <= e.maxCheckpoints);
     assert.ok(e.blocks.some(block => block.needsRender && e.chunks.get(block.id)?.forGalley !== block.galleyHash));
@@ -3845,7 +3846,9 @@ test('a cold upper-page box edit prepares the exact material below its convergen
   try {
     await e.open(source);
     assert.equal(e.pages.length, 12);
-    assert.ok(missing(7).length >= 5, 'the target starts with cold exact neighbors');
+    // (the fraction's line bridges with its twin glyphs now that its bar is a
+    // rectangle; the box and the other two formulas wait for their pixels)
+    assert.ok(missing(7).length >= 4, 'the target starts with cold exact neighbors');
     if (previousHot === undefined) delete process.env.TDOM_RENDER_HOT_MAX;
     else process.env.TDOM_RENDER_HOT_MAX = previousHot;
     const at = e.getSource().indexOf('Upper6') + 'Upper6'.length;

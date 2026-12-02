@@ -194,7 +194,8 @@ function dlLines(dl) {
   const glyphs = [];
   const chunks = [];
   for (const cmd of dl.commands) {
-    if (cmd.op === 'glyphs') glyphs.push({ x: cmd.x, y: cmd.y });
+    // (a run drawn from its font's outlines stands where its glyphs would: display-list.js `outline`)
+    if (cmd.op === 'glyphs' || cmd.op === 'outline') glyphs.push({ x: cmd.x, y: cmd.y });
     else if (cmd.op === 'folio') glyphs.push({ x: cmd.x, y: cmd.y, folio: true });
     else if (cmd.op === 'chunk') chunks.push({ x: cmd.x, y: cmd.y, w: cmd.w, h: cmd.h });
     // canonical-only bands (margin-bearing blocks): the canonical page owns

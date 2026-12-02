@@ -1,5 +1,5 @@
 import { importPathTeX } from './subfile.js';
-import { copyFileSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync, existsSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { prepareIsoCompileJob } from './iso-context.js';
 import { readIsoCompileResult } from './iso-result.js';

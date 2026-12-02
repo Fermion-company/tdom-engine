@@ -76,7 +76,8 @@ export class Peer {
             at: TRACE_JOB ? performance.timeOrigin + performance.now() : 0 };
           break;
         case 'CKPT':
-          this.engine._onMessage(this, { kind: 'CKPT', idx: Number(parts[1]), pid: Number(parts[2]), gcFloorKb: Number(parts[3]), gcMs: Number(parts[4]) });
+          this.engine._onMessage(this, { kind: 'CKPT', idx: Number(parts[1]), pid: Number(parts[2]), gcFloorKb: Number(parts[3]), gcMs: Number(parts[4]),
+            chargeKb: Number(parts[5]) || 0 });
           break;
         case 'DONE':
           this.engine._onMessage(this, { kind: 'DONE', id: parts[1] });

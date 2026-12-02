@@ -1,0 +1,13 @@
+\documentclass{article}
+\pdfvariable compresslevel=0
+\pdfvariable objcompresslevel=0
+\directlua{dofile(os.getenv('TDOM_PROBE_LUA'))}
+\begin{document}
+\directlua{probe_tex_start()}
+Root text before any clone. $a^2+b^2=c^2$ and \textbf{bold}.\par
+\directlua{probe_checkpoint()}
+Tail of level \directlua{probe_level()}: \textsc{Small Caps} and \emph{emphasis}.
+\newpage
+Second page of level \directlua{probe_level()}.
+\directlua{probe_tex_end()}
+\end{document}

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { resolveTexPath } from '../proc.js';
 
 const normal = value => String(value).normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '');
 const tokens = value => String(value).normalize('NFKC').match(/[\p{Script=Latin}\p{N}]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu) ?? [];
@@ -245,7 +246,7 @@ export function parseJumpRecords(text, baseDir) {
   let page = 0;
   for (const row of String(text).split(/\r?\n/)) {
     const input = /^Input:(\d+):(.+)$/.exec(row);
-    if (input) { inputs.set(Number(input[1]), path.resolve(baseDir, input[2])); continue; }
+    if (input) { inputs.set(Number(input[1]), resolveTexPath(baseDir, input[2])); continue; }
     const setting = /^(SyncTeX Version|Magnification|Unit|X Offset|Y Offset):(.+)$/.exec(row);
     if (setting) { settings.set(setting[1], Number(setting[2])); continue; }
     if (/^\{\d+$/.test(row)) { page = Number(row.slice(1)); stack.length = 0; continue; }

@@ -1,0 +1,217 @@
+# Windows has no fork(): the engine clones the resident LuaTeX process with
+# ntdll instead. This workflow runs the clone probe and the Windows tests on
+# a hosted runner (there is no Windows development machine).
+name: windows
+
+on:
+  push:
+    branches: ['main', 'claude/windows-engine', 'claude/instant-preview']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      TDOM_MAX_CHECKPOINTS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            collection-latexrecommended
+            collection-luatex
+            collection-fontsrecommended
+            lm
+            lm-math
+            pgf
+            lua-ul
+            luacolor
+            microtype
+            dejavu
+            luatexja
+            haranoaji
+            synctex
+      # The same origin the TeX64 app pins for its bundled Poppler
+      # (conda-forge), so what runs here is what an app build would carry.
+      - name: Poppler (conda-forge)
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\tdom-poppler -c conda-forge --override-channels poppler
+          if ($LASTEXITCODE -ne 0) { throw "conda could not install Poppler" }
+          "C:\tdom-poppler\Library\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          lualatex --version | Select-Object -First 1
+          pdftocairo -v 2>&1 | Select-Object -First 1
+          gcc --version | Select-Object -First 1
+      - name: Build the packaged clone library
+        shell: pwsh
+        run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
+      # (tests/forkshim.test.js fakes a POSIX file system and compiler: it
+      # describes the macOS and Linux acquisition and does not hold here)
+      - name: Host layer
+        shell: pwsh
+        run: |
+          npm run test:host
+          if ($LASTEXITCODE -ne 0) { throw "host layer tests failed" }
+      # Glyphs drawn from the font files TeX used (font-outlines.js) against
+      # the converter's: TFM fonts through pdftex.map and kpsewhich, the
+      # fonts LuaTeX names by their Windows paths. (A document whose
+      # packages this TeX lacks is left out by the test itself.)
+      - name: Glyph outlines and fidelity
+        shell: pwsh
+        run: |
+          node --test --test-concurrency=1 tests/font-outlines.test.js tests/fidelity.test.js
+          if ($LASTEXITCODE -ne 0) { throw "glyph outline tests failed" }
+      - name: Which Poppler files the engine's tools need
+        shell: pwsh
+        run: node tools/windows/poppler-closure.mjs C:\tdom-poppler "$env:RUNNER_TEMP/poppler-closure.json"
+      - name: Typing through the resident engine
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=40 "--out=$env:RUNNER_TEMP/typing"
+      - name: Typing with the TeX64 app's settings
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=40 --profile=app "--out=$env:RUNNER_TEMP/typing-app"
+      # The engine's own checkpoint ceiling (64): on Windows the budget under
+      # it comes from the commit a clone is charged, and the shipping chain
+      # must still start.
+      - name: Typing with the TeX64 app's settings and no lowered ceiling
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app --ceiling=64 "--out=$env:RUNNER_TEMP/typing-ceiling"
+      # A Windows profile or project folder is often not ASCII: the work
+      # directory, the clone library and the document all sit under one here.
+      - name: Typing under a folder with a Japanese name and a space
+        if: always()
+        shell: pwsh
+        run: node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:RUNNER_TEMP/typing 日本語 フォルダ"
+      # Paths reach TeX outside TeX source in three ways (an option, an
+      # environment variable, a search path). Each must carry any text.
+      - name: How LuaTeX receives non-ASCII paths
+        if: always()
+        shell: pwsh
+        run: node tools/windows/env-probe.mjs
+      # Every character a user folder can hold that means something to TeX.
+      - name: Typing under a folder named with TeX's special characters
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:RUNNER_TEMP + '\typing #1 &2 %3 ~4 {5} $6 ^7 _8 ''q'' 日本語  two'
+          node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$out"
+      # A Windows short name (C:\Users\RUNNER~1, any long user name) puts a
+      # `~` in the path; TeX reads the body of every job from a file there.
+      - name: Typing under a folder reached by its short name
+        if: always()
+        shell: pwsh
+        run: |
+          "TEMP is $env:TEMP"
+          node tools/typing-smoke.mjs --keys=20 --profile=app "--out=$env:TEMP\typing short name"
+      - name: Keep the engine output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: typing
+          path: |
+            ${{ runner.temp }}/poppler-closure.json
+            ${{ runner.temp }}/typing*/*.log
+            ${{ runner.temp }}/typing*/*.tex
+            ${{ runner.temp }}/typing*/*.txt
+            ${{ runner.temp }}/typing*/work/*.log
+          if-no-files-found: ignore
+
+  # The same typing run on Linux: what the unchanged fork path answers on the
+  # same class of machine.
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: texlive/texlive:latest
+    env:
+      TDOM_MAX_CHECKPOINTS: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: System deps
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq nodejs npm poppler-utils build-essential >/dev/null
+          node --version
+      - name: Glyph outlines and fidelity
+        run: node --test --test-concurrency=1 tests/font-outlines.test.js tests/fidelity.test.js
+      - name: Typing through the resident engine
+        run: node tools/typing-smoke.mjs --keys=40 --out=/tmp/typing
+      - name: Typing with the TeX64 app's settings
+        if: always()
+        run: node tools/typing-smoke.mjs --keys=40 --profile=app --out=/tmp/typing-app
+      - name: How LuaTeX receives non-ASCII paths
+        if: always()
+        run: node tools/windows/env-probe.mjs
+      - name: Typing under a folder named with TeX's special characters
+        if: always()
+        run: |
+          node tools/typing-smoke.mjs --keys=20 --profile=app "--out=/tmp/typing #1 &2 %3 ~4 {5} \$6 ^7 _8 'q' 日本語  two"
+
+  probe:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          packages: >-
+            scheme-basic
+            lm
+            lm-math
+            luaotfload
+            lualibs
+            fontspec
+      - name: What the TeX Live binaries are
+        shell: pwsh
+        run: |
+          $bin = Split-Path (Get-Command luahbtex).Source
+          "bin: $bin"
+          Get-ChildItem $bin | Where-Object { $_.Name -match '^(lua|kpathsea|libkpathsea|texlua|pdftex\.)' } | Format-Table Name, Length
+          luahbtex --version | Select-Object -First 3
+          gcc --version | Select-Object -First 1
+      - name: What the TeX Live libraries import
+        shell: bash
+        run: |
+          bin="$(dirname "$(command -v luahbtex)")"
+          for f in luahbtex.exe luahbtex.dll lua53w64.dll kpathsealibw64.dll; do
+            echo "== $f"
+            objdump -p "$bin/$f" | grep 'DLL Name' | sort -u | tr '\n' ' '
+            echo
+          done
+          objdump -p "$bin/lua53w64.dll" | grep -c ' lua_' || true
+      - name: Build the clone library
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          gcc -O2 -Wall -shared -o build/tdomfork.dll tools/windows/clone-probe/tdomclone.c
+          objdump -p build/tdomfork.dll | Select-String 'DLL Name'
+      - name: Clone probe
+        shell: pwsh
+        run: node tools/windows/clone-probe/run.mjs build/tdomfork.dll "$env:RUNNER_TEMP/probe-out"
+      - name: Keep the probe output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clone-probe
+          path: ${{ runner.temp }}/probe-out
+          if-no-files-found: ignore

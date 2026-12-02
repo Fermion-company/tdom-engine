@@ -14,9 +14,6 @@ export function makeChunkMap() {
   m.furnitureRev = 0;
   m.furnitureGenerations = new Map();
   m.furnitureRenderRevs = new Map();
-  // the outline of every formula glyph seen in a checked picture, by font
-  // and slot (exact-synth.js): not a chunk, and not counted in `rev`
-  m.outlines = new Map();
   const set = m.set.bind(m);
   const del = m.delete.bind(m);
   const indexFurniture = (chunk, delta) => {
@@ -127,6 +124,7 @@ export function initializeEngineState(
   engine.checkpointKeepCache = null;
   engine.checkpointHotFloorMs = 1;
   engine.confirmedLiveHeapKb = 0;
+  engine.cloneChargeKb = 0;
   engine.budgetedHeapKb = 0;
   engine.calibrateInitialHeap = false;
 

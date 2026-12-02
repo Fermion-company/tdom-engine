@@ -13,7 +13,7 @@ import { provisionalViewer, pageList } from './helpers/provisional-viewer.js';
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
 // nearSight, stageDeferredNearSight and the real renderPage (the helper's stand-in builds every page at once)
-const STAGING = span('const NEAR_SIGHT_PAGES', '// The text of a line whose exact picture is shown only where it has to be');
+const STAGING = span('const NEAR_SIGHT_PAGES', '/** Unified SVG page:');
 
 const PAGE_PITCH = 820; // (the helper's shells: page n stands at (n - 1) * 820, 800 high)
 

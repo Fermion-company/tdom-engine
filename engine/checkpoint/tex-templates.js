@@ -131,6 +131,32 @@ const MARK_EVENT_SHIMS = [
     "\\directlua{tdom_event('markr','\\luaescapestring{\\detokenize\\expandafter{\\TDOM@mka}}','')}}}",
 ];
 
+// The file a driver boots from, beside it in the work directory.
+export const DRIVER_BOOT_FILE = 'tdom-boot.lua';
+
+/** A Lua string literal for any text. Paths are the user's (a home folder
+ * with a space, a quote, `%`, `#`, a Japanese name): they go to Lua in a
+ * Lua file, never through TeX source, where each of those characters means
+ * something else. On Windows a path is written with forward slashes: the
+ * daemon hands it on to TeX in file names. */
+export function luaLiteral(text, { slashes = process.platform === 'win32' } = {}) {
+  const value = slashes ? String(text).replace(/\\/g, '/') : String(text);
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
+}
+
+/** What DRIVER_BOOT_FILE holds: the daemon, and the boot call with the
+ * paths and the endpoint (a port, or on Windows the pipe's name, already a
+ * Lua literal). The driver reads it by its bare name: TeX starts in the work
+ * directory. */
+export function buildDriverBoot({ daemonPath, port, workDir, counters }) {
+  return [
+    '-- Written by the engine next to driver.tex; read once at boot.',
+    `dofile(${luaLiteral(daemonPath)})`,
+    `function tdom_boot_here() tdom_boot(${port}, ${luaLiteral(workDir)}, {${counters.map((c) => luaLiteral(c, { slashes: false })).join(',')}}) end`,
+    '',
+  ].join('\n');
+}
+
 export function buildDriverSource({
   preamble,
   daemonPath,
@@ -152,24 +178,18 @@ export function buildDriverSource({
     'luatexbase.add_to_callback = function(name, func, description, ...) ' +
     'table.insert(TDOM_CALLBACK_LOG, { name, description }) return add(name, func, description, ...) end end}');
   L.push(preamble.trimEnd());
-  // hyperref writes PDF catalog/anchor objects from its begin-document
-  // hook, opening driver.pdf in checkpoint 0. Every fork then inherits the
-  // same output descriptor and can no longer ship its own tight render — a
-  // basic `hyperref + includegraphics` paper waited for the cold canonical
-  // compile before showing any image. The resident document is a layout and
-  // chunk producer, not the exported PDF: run hyperref in draft mode here so
-  // it keeps identical text/boxes without opening the shared PDF. Canonical
-  // compiles the untouched source and therefore retains the real links.
-  L.push('\\makeatletter\\@ifpackageloaded{hyperref}{\\Hy@drafttrue}{}\\makeatother');
+  // (hyperref is not put in draft mode: its begin-document objects open
+  // driver.pdf in checkpoint 0, and tdom_boot gives every fork a private
+  // copy of that descriptor (daemon.lua prepare_pdf, docs/10 §10.10), so
+  // forks still ship their own renders; links keep their colour, which the
+  // colour stack hands the runs like any other.)
   L.push(IMAKEIDX_READ_ONLY);
   L.push('\\begin{document}');
-  L.push(`\\directlua{dofile('${luaStr(daemonPath)}')}`);
+  // (the daemon's path and the work directory are in DRIVER_BOOT_FILE, not
+  // here: buildDriverBoot)
+  L.push(`\\directlua{dofile('${DRIVER_BOOT_FILE}')}`);
   L.push('\\makeatletter');
-  L.push(
-    `\\directlua{tdom_boot(${port}, '${luaStr(workDir)}', {${counters
-      .map((c) => `'${c}'`)
-      .join(',')}})}`
-  );
+  L.push('\\directlua{tdom_boot_here()}');
   // label / ref recording shims (typesetting behavior unchanged).
   // cleveref resolves \cref through a SECOND aux macro (r@<key>@cref,
   // written next to every \newlabel) — capture its value at \label time
@@ -199,10 +219,26 @@ export function buildDriverSource({
     capture: (key) => `\\directlua{tdom_label('\\luaescapestring{${key}}','\\luaescapestring{\\@currentlabel}')}`,
     after: (key) => crefCapture.replaceAll('#1', key),
   }));
-  L.push('\\let\\TDOMref\\ref');
-  L.push("\\renewcommand\\ref[1]{\\directlua{tdom_ref('\\luaescapestring{#1}')}\\TDOMref{#1}}");
-  L.push('\\let\\TDOMpageref\\pageref');
-  L.push("\\renewcommand\\pageref[1]{\\directlua{tdom_ref('\\luaescapestring{#1}')}\\TDOMpageref{#1}}");
+  // (the starred forms too: hyperref's \ref* and \pageref*, which
+  // subcaption's \subref uses; a one-argument wrapper took the star for the
+  // key and printed "??" and the key. A robust \ref is copied whole: \let
+  // would keep a pointer to the inner macro the redefinition replaces.
+  // The star is looked for with a token of their own, not \@ifstar, and the
+  // wrappers are \protected, not declared with \DeclareRobustCommand: both
+  // of those leave LaTeX's scratch macros (\reserved@a, \reserved@b) set to
+  // what the wrapper is, and a running head that reads them (fancyhdr with
+  // TikZ, LaTeX 2025) saw a value the canonical compile, which has none of
+  // this, does not have: canonical-arrival.js canonicalAgrees hid its band.)
+  L.push('\\let\\TDOM@reserveda\\reserved@a\\let\\TDOM@reservedb\\reserved@b');
+  L.push('\\ifdefined\\NewCommandCopy\\NewCommandCopy\\TDOMref\\ref\\NewCommandCopy\\TDOMpageref\\pageref' +
+    '\\else\\let\\TDOMref\\ref\\let\\TDOMpageref\\pageref\\fi');
+  L.push('\\let\\reserved@a\\TDOM@reserveda\\let\\reserved@b\\TDOM@reservedb');
+  for (const name of ['ref', 'pageref']) {
+    L.push(`\\protected\\def\\${name}{\\futurelet\\TDOM@startok\\TDOM@${name}star}`);
+    L.push(`\\def\\TDOM@${name}star{\\ifx*\\TDOM@startok\\expandafter\\TDOM@${name}S\\else\\expandafter\\TDOM${name}With\\expandafter{\\expandafter}\\fi}`);
+    L.push(`\\def\\TDOM@${name}S*{\\TDOM${name}With*}`);
+    L.push(`\\def\\TDOM${name}With#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOM${name}#1{#2}}`);
+  }
   L.push('\\ifdefined\\eqref\\let\\TDOMeqref\\eqref');
   L.push("\\renewcommand\\eqref[1]{\\directlua{tdom_ref('\\luaescapestring{#1}')}\\TDOMeqref{#1}}\\fi");
   // \cref/\Cref read r@<key>@cref — record the dependency under that key
@@ -225,7 +261,10 @@ export function buildDriverSource({
       '{\\let\\label\\@gobble\\let\\index\\@gobble\\let\\glossary\\@gobble' +
       '\\protected@edef\\TDOM@tocentry{#3}' +
       "\\directlua{tdom_tocline('\\luaescapestring{#1}','\\luaescapestring{#2}'," +
-      "'\\luaescapestring{\\detokenize\\expandafter{\\TDOM@tocentry}}')}}}"
+      "'\\luaescapestring{\\detokenize\\expandafter{\\TDOM@tocentry}}'," +
+      // the entry's destination, as hyperref writes it into the .toc
+      // (\contentsline's 4th argument): without it the entry is no link
+      "'\\luaescapestring{\\ifdefined\\@currentHref\\@currentHref\\fi}')}}}"
   );
   // \addtocontents carries the NON-entry contents material (\chapter's
   // \addvspace{10pt} between groups in lof/lot/toc, tocloft adjustments…)
@@ -337,6 +376,13 @@ export function buildDriverSource({
   // keeps it \relax — the page builder needs to know which world it's in
   L.push('\\ifx\\@textbottom\\relax\\directlua{tdom_num(\'raggedbottom\',0)}' +
     '\\else\\directlua{tdom_num(\'raggedbottom\',1)}\\fi');
+  // LuaTeX-ja's \\fnfixbottom (the jsclasses set it): footnotes stand at
+  // the foot of the text area, the raggedbottom fill above them (lltjcore.sty
+  // patches \\@makecol)
+  // (in a group: \\csname leaves an undefined name \\relax, which the
+  // group's end takes back)
+  L.push("\\begingroup\\expandafter\\expandafter\\expandafter\\endgroup\\expandafter\\ifx\\csname iffnfixbottom\\endcsname\\iftrue" +
+    "\\directlua{tdom_num('fnfixbottom',1)}\\else\\directlua{tdom_num('fnfixbottom',0)}\\fi");
   L.push("\\if@twoside\\directlua{tdom_num('twoside',1)}\\else\\directlua{tdom_num('twoside',0)}\\fi");
   L.push("\\if@twocolumn\\directlua{tdom_num('twocolumn',1)}\\else\\directlua{tdom_num('twocolumn',0)}\\fi");
   // hyperref changes the \r@… label format to five groups — the injection
@@ -451,7 +497,6 @@ export function buildVolatilePrelude({ stateVecJson, counters, hyperref }) {
 export function buildIsoCompileSource({
   ck0,
   preamble,
-  jobdirForBody,
   labelTable,
   entry,
   counters,
@@ -518,9 +563,10 @@ export function buildIsoCompileSource({
     // block body can wander the process cwd, and the PDF output file
     // opens wherever the FIRST \shipout finds it (observed: child PDFs
     // landing in the root's workDir instead of the jobdir)
-    L.push(
-      `\\AddToHook{shipout/before}{\\directlua{pcall(function() lfs.chdir('${jobdirForBody}') end)}}`
-    );
+    // (the directory is the one the daemon entered for this job, TDOM_JOBDIR
+    // in iso_fork: a path written here would pass through TeX, where a `%`,
+    // a `#` or a brace in it means something else)
+    L.push('\\AddToHook{shipout/before}{\\directlua{pcall(function() lfs.chdir(TDOM_JOBDIR) end)}}');
   }
   for (const [key, val] of labelTable) {
     if (key.startsWith('cite:')) L.push(`\\global\\@namedef{b@${key.slice(5)}}{${val}}`);
@@ -571,7 +617,8 @@ export function buildIsoCompileSource({
       '{\\let\\label\\@gobble\\let\\index\\@gobble\\let\\glossary\\@gobble' +
       '\\protected@edef\\TDOM@tocentry{#3}' +
       "\\directlua{tdom_iso_tocline('\\luaescapestring{#1}','\\luaescapestring{#2}'," +
-      "'\\luaescapestring{\\detokenize\\expandafter{\\TDOM@tocentry}}')}}}"
+      "'\\luaescapestring{\\detokenize\\expandafter{\\TDOM@tocentry}}'," +
+      "'\\luaescapestring{\\ifdefined\\@currentHref\\@currentHref\\fi}')}}}"
   );
   L.push('\\let\\TDOMisoatc\\addtocontents');
   L.push(
@@ -610,9 +657,9 @@ export function buildIsoCompileSource({
       // tocline capture mirrors the resident daemon: record the expanded
       // entry AND drop a stream marker so multi-page rescues anchor each
       // entry to its true page (inline Lua: no '#'/'%', hence ntl counter)
-      'function tdom_iso_tocline(e, l, t) ' +
+      'function tdom_iso_tocline(e, l, t, a) ' +
       'if l == "@raw" and tdom_iso_in_acl then return end ' +
-      'table.insert(tdom_iso.toclines, { e, l, t }) ' +
+      'table.insert(tdom_iso.toclines, { e, l, t, (a ~= nil and a ~= "") and a or nil }) ' +
       'tdom_iso.ntl = tdom_iso.ntl + 1 ' +
       'pcall(function() ' +
       'local m = node.new("whatsit", node.subtype("special")) ' +

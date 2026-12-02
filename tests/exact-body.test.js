@@ -289,7 +289,7 @@ function viewerOf(pageCount, geometry) {
   });
   viewer.pageDivs.clear();
   for (let n = 1; n <= pageCount; n++) viewer.pageDivs.set(n, fakePage(n));
-  vm.runInContext(`${span('const listOwesExactInk', '// The text of a line whose exact picture is shown only where it has to be')}\n` +
+  vm.runInContext(`${span('const listOwesExactInk', '/** Unified SVG page:')}\n` +
     `${span('function updateCanonState', 'function updateBadge')}\n` +
     'this.renderPage = renderPage; this.updateCanonState = updateCanonState; this.noteListContent = noteListContent;', viewer);
   viewer.canonicalAt = (rev, id = rev) => { viewer.canonical = { id, rev, pageCount }; };

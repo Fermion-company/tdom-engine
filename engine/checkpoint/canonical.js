@@ -21,11 +21,11 @@
 
 import { paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
-import { execFile } from 'node:child_process';
+import { execFile, texMainFile, resolveTexPath } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { copyFile, readFile, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream } from '../fs.js';
 import { createInterface } from 'node:readline';
 import { createGunzip } from 'node:zlib';
 import {
@@ -40,7 +40,7 @@ import {
   renameSync,
   realpathSync,
   statSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -98,7 +98,7 @@ export async function readJumpRecordsOf(synctexFile, baseDir, wanted) {
   const read = await eachSyncTeXLine(synctexFile, row => {
     const declared = /^Input:(\d+):(.+)$/.exec(row);
     if (declared) {
-      if (wanted(path.resolve(baseDir, declared[2]))) tags.add(declared[1]);
+      if (wanted(resolveTexPath(baseDir, declared[2]))) tags.add(declared[1]);
     } else if (/^[xgk$r]/.test(row) && !tags.has(/^.(\d+),/.exec(row)?.[1])) {
       return; // another input's record
     }
@@ -464,7 +464,7 @@ export class CanonicalRenderer {
           if (!row.startsWith('Input:')) return;
           const separator = row.indexOf(':', 6);
           if (separator < 0) return;
-          const recorded = path.resolve(this.docDir, row.slice(separator + 1));
+          const recorded = resolveTexPath(this.docDir, row.slice(separator + 1));
           const file = this.#inputIdentity(this.#logicalInputPath(generation, recorded));
           if (manifest.has(file)) candidates.add(file);
         });
@@ -2162,7 +2162,7 @@ export class CanonicalRenderer {
         this.workDir,
         furnitureWatchFile
           ? String.raw`\directlua{local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
-          : tex,
+          : texMainFile(tex, this.workDir),
       ];
       const command = background ? 'nice' : 'lualatex';
       const requestedNice = Number(process.env.TDOM_CANON_NICE ?? 10);
@@ -2184,7 +2184,8 @@ export class CanonicalRenderer {
           env: withProjectInputs({
             ...process.env,
             TDOM_FURNITURE_MODULE: fileURLToPath(new URL('./furniture-state.lua', import.meta.url)),
-            TDOM_FURNITURE_INPUT: tex,
+            // (the bare name, found in the output directory: texMainFile)
+            TDOM_FURNITURE_INPUT: texMainFile(tex, this.workDir),
             TDOM_FURNITURE_WATCH: furnitureWatchFile ?? '',
           }, {
             docDir: this.docDir,
@@ -3167,7 +3168,7 @@ export function parseSynctexEditOutput(output, cwd = process.cwd()) {
   const flush = () => {
     if (input && Number.isFinite(line) && line >= 1) {
       results.push({
-        file: path.isAbsolute(input) ? path.resolve(input) : path.resolve(cwd, input),
+        file: path.isAbsolute(input) ? resolveTexPath(input) : resolveTexPath(cwd, input),
         line,
         column: Number.isFinite(column) && column >= 1 ? column : 1,
       });

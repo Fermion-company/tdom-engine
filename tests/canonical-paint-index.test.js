@@ -253,19 +253,21 @@ const Util = {
   },
 };
 
-test('only certified LuaTeX empty_rule is omitted from the paint witness', () => {
+test('a rule that paints nothing is omitted from the paint witness: empty_rule, and any rule without area', () => {
   const empty = ruleRun();
   const positiveAreaEmpty = ruleRun({ widthSp: 65_782 });
   const normalZeroWidth = ruleRun({ subtype: 0 });
+  const normalPositive = ruleRun({ subtype: 0, widthSp: 65_782 });
   assert.equal(classifyResidentRun(empty, certifiedBackend).tag, 'LayoutOnly');
   assert.equal(classifyResidentRun(empty, { ...certifiedBackend, engine: 'luahbtex' }).tag, 'LayoutOnly',
     'LaTeX production uses LuaHBTeX with the same certified PDF rule backend');
   assert.equal(classifyResidentRun(positiveAreaEmpty, certifiedBackend).tag, 'LayoutOnly',
     'backend subtype, not zero-area geometry, proves no paint');
-  assert.deepEqual(classifyResidentRun(normalZeroWidth, certifiedBackend), {
-    tag: 'OtherPaint',
-    reason: 'NORMAL_ZERO_AREA_RULE',
-  });
+  assert.equal(classifyResidentRun(normalZeroWidth, certifiedBackend).tag, 'LayoutOnly',
+    'LuaTeX writes no operator for a rule of no width (tex.web §624, "we don\'t output empty rules")');
+  assert.deepEqual(classifyResidentRun(normalPositive, certifiedBackend), { tag: 'OtherPaint', reason: 'RECTANGLE' });
+  assert.equal(classifyResidentRun(ruleRun({ subtype: 1, widthSp: 65_782 }), certifiedBackend).reason, 'RULE_PAINT_UNSUPPORTED',
+    'a box rule draws what the run does not describe');
   assert.equal(classifyResidentRun(empty, { ...certifiedBackend, version: 84 }).reason, 'PROFILE_MISMATCH');
   assert.equal(classifyResidentRun({ ...empty, rv: 1 }, certifiedBackend).reason, 'RULE_SCHEMA_UNKNOWN');
 
@@ -273,10 +275,14 @@ test('only certified LuaTeX empty_rule is omitted from the paint witness', () =>
   glyph.runs.unshift(empty);
   const witnesses = galleyLineWitnesses({ backend: certifiedBackend, items: [glyph] });
   assert.equal(witnesses?.[0].paintText, '日本語');
+  const strut = structuredClone(glyph);
+  strut.runs[0] = normalZeroWidth;
+  assert.equal(galleyLineWitnesses({ backend: certifiedBackend, items: [strut] })?.[0].paintText, '日本語',
+    'a strut paints nothing');
   const unsafe = structuredClone(glyph);
-  unsafe.runs[0] = normalZeroWidth;
+  unsafe.runs[0] = normalPositive;
   assert.equal(galleyLineWitnesses({ backend: certifiedBackend, items: [unsafe] }), null,
-    'a normal zero-width rule can paint a PDF hairline and fails closed');
+    'a painted rule is not text and fails closed');
 });
 
 test('layout-only rule structure remains in the ordered layout witness', () => {
@@ -291,11 +297,11 @@ test('layout-only rule structure remains in the ordered layout witness', () => {
     'a no-paint rule is omitted only from paint matching, never from layout identity');
 });
 
-test('negative dimensions and unknown rule schemas never enter the glyph-only path', () => {
+test('a rule of negative size paints nothing; unknown rule schemas never enter the glyph-only path', () => {
+  for (const run of [ruleRun({ subtype: 0, widthSp: -1 }), ruleRun({ subtype: 0, widthSp: 65_782, heightSp: -1 })]) {
+    assert.equal(classifyResidentRun(run, certifiedBackend).tag, 'LayoutOnly');
+  }
   for (const run of [
-    ruleRun({ widthSp: -1 }),
-    ruleRun({ heightSp: -1 }),
-    ruleRun({ depthSp: -1 }),
     { ...ruleRun(), rs: Number.NaN },
     { rule: true, x: 0, dy: 0, w: 0, h: 8 },
   ]) {

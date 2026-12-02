@@ -1,7 +1,7 @@
 import { supersededLanding } from './resident-render.js';
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { promisify } from 'node:util';
-import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { withProjectInputs } from '../project-inputs.js';

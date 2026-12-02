@@ -756,29 +756,36 @@ export function planTerminalCanonicalAnchor({
     });
     if (owners.length > 1 || !owners.length && !canUseGalley) return reject('line-owner');
     const owner = owners[0];
+    // (a line with glyphs drawn from outlines is not repainted over the canonical page)
+    const outlined = (commands) => (commands ?? []).some((command) => command.op === 'outline');
     const painted = (commands) => (commands ?? []).filter((command) => command.op === 'glyphs' || command.op === 'rule');
+    if (outlined(owner?.commands)) return reject('line-paint');
     let paint = painted(owner?.commands);
     const partial = textSpan?.index === lineIndex;
     if (partial || !owner) {
       const item = block.galley.items.filter(entry => entry.k === 'box')[lineIndex];
-      paint = sourceBoxLineCommands({ x: currentLines[lineIndex].contentLeft, y: -item.h },
+      const fresh = sourceBoxLineCommands({ x: currentLines[lineIndex].contentLeft, y: -item.h },
         partial ? { ...item, runs: textSpan.runs } : item, { src: blockId, line: lineIndex,
           fonts: paintContext.fonts, twinMetrics: paintContext.twinMetrics, backend: block.galley.backend });
+      if (outlined(fresh)) return reject('line-paint');
+      paint = fresh;
     } else if (!paint.length && mixed) {
       // A block with graphics routes every line to its exact chunk, so the
       // page carries only the line's source hit box. Paint the safe line's
       // own runs from that position, as the display list would have.
       const hits = owner.commands.filter((command) => command.op === 'sourcebox');
       const item = (block.galley?.items ?? []).filter((entry) => entry?.k === 'box')[lineIndex];
-      paint = hits.length === 1 && paintContext
-        ? painted(sourceBoxLineCommands(hits[0], item, {
+      const fresh = hits.length === 1 && paintContext
+        ? sourceBoxLineCommands(hits[0], item, {
             src: blockId,
             line: lineIndex,
             fonts: paintContext.fonts ?? new Map(),
             twinMetrics: paintContext.twinMetrics,
             backend: block.galley?.backend ?? null,
-          }))
+          })
         : [];
+      if (outlined(fresh)) return reject('line-paint');
+      paint = painted(fresh);
     }
     if (!paint?.length || paint.some((command) => command.math)) return reject('line-paint');
     const bounds = commandBounds(paint);

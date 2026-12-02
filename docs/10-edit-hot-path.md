@@ -208,37 +208,6 @@ LuaTeX-ja は和文の文字と文字の間に空の罫（`empty_rule`、幅 0�
 
 72 ページの本の 4 行の段落で、送る bytes は 44.6 → 22.9 KB、2 行の地の文で 34.3 → 16.1 KB。子の中の時間は encode で約 0.2 ms、harvest で 0.5〜0.8 ms 減る。罫そのものを daemon で捨てれば約 3 ms 減るが、`stableRunLayoutRecord` が layout witness に空の罫を含めている（`run-semantics.js`）ので捨てない。
 
-## 10.4f 打鍵が続く間は編集 block の RENDER を出さない
-
-組み合わせ表示（docs/09 §9.5a）のできる block を続けて打つと、これまでは打鍵ごとに RENDER を 1 本、JOB と一緒に送っていた（#103 の held。前の 1 本が飛んでいる間は送らない）。絵 1 枚には約 110 ms かかる（子が段落を組んで PDF を出すまで約 70 ms。うち約 50 ms は本文の和文 font を含む 5 書体の埋め込み。pdftocairo と切り出しに 32〜38 ms）。150 ms 間隔の打鍵では次のことが起きていた。
-
-- 絵が次の打鍵に間に合わなくなると（72 ページの本の 4 行の段落で約 2 秒後から）、遅れて届いた絵のためにページが 1 打鍵に 2 回届き、子の仕事が次の打鍵の JOB と重なる（組版 16 → 21〜31 ms）。
-- 他の仕事で CPU が埋まっていると、この重なりで打鍵が 2〜3 倍遅くなる。
-
-一方、組み合わせ表示の行は、block 自身の絵が届く前と後で見た目が変わらない（docs/09 §9.5b。本文は glyph、数式は照合済みの絵か字形）。打鍵ごとの絵は、読む人には見えない差し替えのために作っていた。
-
-そこで、次の 2 つを満たす打鍵では、JOB と一緒の RENDER を送らない（`render-pump.js` の `typedInBurst`、`block.renderDeferred`）。
-
-1. 前の打鍵からの間隔が `BURST_GAP_MS`（400 ms。`#jobBlock` が「打鍵が続いている」とみなす境と同じ）以下である。
-2. block の直前の galley が組み合わせ表示で見せられていた（`block.composedFor === block.galleyHash`。`stream.js` が行を組み合わせたときに記す）。
-
-- 絵は pump が作る。block の今の galley が組み合わせ表示で見せられている間は、最後の打鍵から `BURST_PAUSE_MS`（450 ms）待つ。打鍵が止まると RENDER が 1 本だけ出て、block 自身の絵が届く。
-- 組み合わせられなかった galley（一度も描いていない glyph を数式に打った、など。ページは前の galley を見せていて、打った文字は出ていない）は、update が終わりしだい待たずに描く（`deferredRenderQuietMs` が 0）。次の打鍵は 2 を満たさないので、従来どおり JOB と一緒に RENDER を送る。
-- 止まった後の最初の 1 打、間隔が 400 ms を超える打鍵、組み合わせ表示のできない block（図・box・float・脚注・rescue）は、従来どおりである。
-- 紙面の上で editor が開いている間も従来どおりである。その editor（`web/app.js` の `provisionalStageKeepsEditor`）は、数式の位置を block 自身の絵で確かめるので、前の絵からの切り出しを見せるページを commit しない。表示側が絵の glyph の位置（`/chunk-glyphs`）を読むのは、この editor が開いているときと、それを開く click のときだけなので、server はその読み出しを engine に伝える（`notePaperEditor`）。そこから `PAPER_EDITOR_MS`（30 秒）の間は、どの打鍵も RENDER を送り、待たせてあった絵もすぐ描く。
-- `composedFor` は、block がその場で編集されたときだけ次の block object へ引き継ぐ（`segmenter.js` の `diffBlocks`。`exactHistory` と同じ条件）。
-- 手元の絵の galley は `exactHistory` に残り続ける（`holdExactGalley` は描かれた galley を捨てない）。打鍵が続く間、切り出しの元は打ち始めの絵のままである。
-- `TDOM_RENDER_EVERY_KEY=1` で従来の動作に戻る。`TDOM_BURST_GAP_MS` と `TDOM_BURST_PAUSE_MS` で境と待ち時間を変えられる。`renderStats.burstSkipped`（RENDER を送らなかった打鍵）と `renderStats.afterBurst`（pump が後から作った絵）で数えられる。
-
-実機（packaged beta、72 ページの本、150 ms 間隔で 30 打鍵、打った文字が紙面に出るまでの中央値。同じ build で `TDOM_RENDER_EVERY_KEY=1` と交互に 2 往復）:
-
-- 4 行の段落の行末: 従来 45 ms（28/30 打鍵）と 53 ms（30/30） → 27 ms と 28 ms（どちらも 30/30）。16 打鍵目からの遅れが無くなった。
-- 数式の中: 従来 45 ms（30/30）と 69 ms（28/30） → 31 ms と 31 ms（どちらも 30/30）。
-- 章ウィンドウ（389 ページの本）の数式の中: 従来 31 ms と 29 ms → 26 ms と 28 ms（どれも 30/30）。
-- 30 打鍵の間に送る RENDER は 30 本 → 1〜2 本、止まった後に 1 本。
-- 紙面の上の editor を開いたまま、その数式へ 150 ms 間隔で 12 打鍵（1 ページの文書。打鍵は source の側から入れた）: RENDER を送らなかった打鍵は 0 で、`TDOM_RENDER_EVERY_KEY=1` のときと同じく 1 打鍵に 1 本。editor を開かずに同じ打鍵をすると、字形の揃った 9 打鍵目から送らない。
-- 30 打鍵目の画面（組み合わせ表示）と、止まって block 自身の絵が届いた後の画面の差は、段落の範囲で 91 画素（40/255 以上。2560×1640 の画面）。
-
 ## 10.4g 打鍵のたびに文書やページの全体へ触れていた処理
 
 1 文字の打鍵でも、文書の長さやページの文字数に比例する仕事が 2 つ残っていた。どちらも 1 ファイル 30 ページの文書（和文の地の文。1 ページ 1,470 command、195 KB）で見つけた。
@@ -370,7 +339,7 @@ engine だけの計測（上の文書、行が増える打鍵）: 223 ms → 39�
 `current page` に描く絵（表紙など。docs/08 §8.5a）は、前にページを足すと canonical に無いページへ移り、exact render の tight picture では正しく描けない。その block は紙面の大きさで組み直す（`page-art.js`）。
 
 - **いつ。** その block の tight picture が着地したとき（`notePageArtLanding`）と、そのページの display list が、行の位置・folio・galley に合う紙面の絵を持たない窓を作ったとき（`pageArtWanted`）。表示側からの要求なので、位置が変わったページの display list が作り直されたときにだけ起き、変わらないページは何もしない。
-- **打鍵に譲る。** 1 本ずつ。update 中と、今の編集の exact render（cohort）が動いている間は待ち、最後の update の終わりから 450 ms（`TDOM_COVER_QUIET_MS`。§10.4f の `BURST_PAUSE_MS` と同じ）静かになってから始める。待つ起点を update の終わりにするのは、`lastEditAt` が update の始まりなので、150 ms 間隔で 50 ms かかる打鍵では隙間が 100 ms になり、120 ms の quiet では打鍵の合間に lualatex を fork しては次の打鍵で kill していたため。子は `rr@` の request なので、それでも走っていれば次の編集の preempt が kill し、block は次の静寂で組み直す。他の block の render の backlog は待たない。Build lease の間は `withReplaceablePreviewJob` で待つ。
+- **打鍵に譲る。** 1 本ずつ。update 中と、今の編集の exact render（cohort）が動いている間は待ち、最後の update の終わりから 450 ms（`TDOM_COVER_QUIET_MS`）静かになってから始める。待つ起点を update の終わりにするのは、`lastEditAt` が update の始まりなので、150 ms 間隔で 50 ms かかる打鍵では隙間が 100 ms になり、120 ms の quiet では打鍵の合間に lualatex を fork しては次の打鍵で kill していたため。子は `rr@` の request なので、それでも走っていれば次の編集の preempt が kill し、block は次の静寂で組み直す。他の block の render の backlog は待たない。Build lease の間は `withReplaceablePreviewJob` で待つ。
 - **費用。** 1 回は RENDER 1〜3 本（位置が前の pass と同じになるまで。remember picture の無い絵は 1 本）と、block のページ数だけの pdftocairo。preamble は読み直さない。
 - **失敗。** 他の block の絵の位置・running mark・`\pageref` を読む絵、行が galley と合わない組版、3 pass で止まらない位置は失敗で、そのページは A（`pending-exact`）のまま canonical を待つ。同じ位置の計画は 2 回まで（2 回目は 1 s 後）、編集に追い越された分は 20 回まで。それ以上は位置か galley が変わるまで組まない。loop の各周は timer を経る。
 
@@ -418,7 +387,7 @@ label が動いた伝播中に CAPTURE 可能な block の exact chunk が古い
 
 label が動いたとき、後方で定義された label を前方 block が参照していることがある。foreground 中に `pendingChain` が無ければ、ref index から候補 block を取り、必要なものだけ再組版する。
 
-`toc` は provisional pagination から `.toc` 内容を合成し、hash が動けば toc consumer block を再組版する。最大 3 pass である。chain work が pending のときは、`#chainAfterPass()` 側で同じ処理を行う。編集（boot・reboot・retry 以外）で目次が動いたときは、編集した block の載るページに目次が無ければ、この場で組み直さず `engine.tocOwed` を立てる（`deferToc`）。scheduler は打鍵が止まって quiet gate を過ぎてから目次の block から settle を積み、`#chainAfterPass()` が同じ固定点を回して公開する。すぐ積まないのは、編集 block より前から始まる chain work が pending だと、以後の打鍵が prose keystroke として扱われず、後ろの block の検証を待ってから見せることになるため。非同期の再ページ割りが見つけた目次のずれも同じく owed にする。`#chainAfterPass()` は目次の block を組み直し終えてから `tocHash` を更新する（途中で打鍵に止められたら、次の pass がもう一度組む）。打鍵が止まって積まれた目次だけの settle（`tocOnly`）は、終わる前に打鍵が来れば owed に戻す（積まれたままだと、以後の打鍵はまた後ろの段落の検証を待つ）。打鍵が続いている間（最後の打鍵から 300 ms 以内）に期限切れで始まった pass も、目次は組まずに owed にして残す（目次の組み直しは本で 0.5 s かかり、打鍵の合間ごとに始まっては次の打鍵に止められていた）。prose keystroke の判定は、labels の無い after 段の settle（残りは目次だけで、`plainBlockId` が残っていれば後ろの段落は変わらなかった）を妨げにしない。72 ページの本で行が 1 行増える打鍵は、見出しが次のページへ移って目次の組み直しに 0.5〜3.7 s かかり、後ろの打鍵もそれを待っていた。
+`toc` は provisional pagination から `.toc` 内容を合成し、hash が動けば toc consumer block を再組版する。最大 3 pass である。chain work が pending のときは、`#chainAfterPass()` 側で同じ処理を行う。編集（boot・reboot・retry 以外）で目次が動いたときは、編集した block が目次そのものでなければ、この場で組み直さず `engine.tocOwed` を立てる（`deferToc`）。見出しの打鍵はその場で出し、目次のページは後から追いつく（目次と同じページの見出しの打鍵が、目次の組み直し 74〜128 ms を毎回待っていた）。scheduler は打鍵が止まって quiet gate を過ぎてから目次の block から settle を積み、`#chainAfterPass()` が同じ固定点を回して公開する。すぐ積まないのは、編集 block より前から始まる chain work が pending だと、以後の打鍵が prose keystroke として扱われず、後ろの block の検証を待ってから見せることになるため。非同期の再ページ割りが見つけた目次のずれも同じく owed にする。`#chainAfterPass()` は目次の block を組み直し終えてから `tocHash` を更新する（途中で打鍵に止められたら、次の pass がもう一度組む）。打鍵が止まって積まれた目次だけの settle（`tocOnly`）は、終わる前に打鍵が来れば owed に戻す（積まれたままだと、以後の打鍵はまた後ろの段落の検証を待つ）。打鍵が続いている間（最後の打鍵から 300 ms 以内）に期限切れで始まった pass も、目次は組まずに owed にして残す（目次の組み直しは本で 0.5 s かかり、打鍵の合間ごとに始まっては次の打鍵に止められていた）。prose keystroke の判定は、labels の無い after 段の settle（残りは目次だけで、`plainBlockId` が残っていれば後ろの段落は変わらなかった）を妨げにしない。72 ページの本で行が 1 行増える打鍵は、見出しが次のページへ移って目次の組み直しに 0.5〜3.7 s かかり、後ろの打鍵もそれを待っていた。
 
 ## 10.7a 柱とノンブル
 
@@ -435,6 +404,8 @@ label が動いたとき、後方で定義された label を前方 block が参
 mark と LastPage の probe の値（空、番兵）は代わりの値で、変わった先の値ではない。特定の値でだけ枝が変わる柱（mark が AFTER のときだけ「Solutions」）では、二つの代わりの値がどちらも同じ枝を通り、敏感でないと見えた（audit/scratch r11 conditional）。そこで job は各ページの頭と脚を、もう一度、`\leftmark`・`\rightmark` と LastPage の値が展開されたら報告するようにして組み（daemon.lua の `tdom_hf_trace`）、枠ごとに読んだものを `hr`/`fr` に持つ（1 が mark、2 が LastPage）。
 
 **測る組版はページの組版に何も残さない。** job はまず全ページの頭と脚を、ページ順に、それだけで組む（v0.1.32 と同じ。group の中で、floatpag の大域の `\at@float@page` も戻す）。測る組版（上の trace と probe）はその後で、定義の連なりを始めから再生しながら行い、その中では `\immediate` を無効にし（`\write` は捨てられる box の中に残るだけ）、`\label`・`\index`・`\addtocontents`・`\addcontentsline` を捨て、測るたびに LaTeX のすべての counter（`\cl@@ckpt`）と pgf の picture の番号と LastPage を戻す。probe はその状態で組み直したページ自身（`q<i>.base`）と比べる。以前は測る組版がページの組版の間に入り、counter を進める柱（書式番号）がプレビューで 1, 9, 17, 19 と印字した（PDF と v0.1.32 は 1, 2, 3, 4。audit/scratch r12 value）。そのページの設定で一度も展開しなかった枠は、その値が何であっても同じに組まれる。mark と LastPage の変化は、probe で敏感でなく、かつ記録の spec で組んだときにその枠が読まなかった（`hr`/`fr` が分かっていて、そのビットが立っていない）ときだけ無視できる（`specInsensitive` の `reads`。帯は記録 `rec.reads`、残った entry はその map の entry）。`\ifx\rightmark\@empty` のように展開せずに比べる柱は、空と番兵の probe の違いで敏感と分かる。展開せずに特定の値の macro と `\ifx` で比べる柱は見分けられない（既知の限界）。float の probe は、変わる先の状態そのもの（上下の図の有無、float ページ）で組む。ただし測るのは文脈の代表のページの mark と LastPage のもとでである。
+
+**読んだものの判定（trace）。** 枠が読んだ定義は、`\tracingmacros` の展開記録と代入記録から決める（daemon.lua `hf_trace_end`）。展開された本体の中で、同じ本体が先に `\def`・`\let` した名前は読みに数えない。このとき、波括弧の中（定義の本文や group）にある条件分岐は、その後ろの代入を条件付きにしない。また `\let\expandafter\x\expandafter=\y`（LaTeX の `\t@st@ic`）では `\expandafter` を飛ばして代入先を `\x` とする。以前はこの二つを読みと誤り、`\small` が通る `\check@nocorr@` の `\reserved@b`・`\reserved@c` を「本文で変わった定義を読んだ」とみなしていた。その結果、`\ps@plain` を書き換えてノンブルを柱に置いた文書（ltjsbook）では、打っている間ずっと柱が確立しないまま、ノンブルが消えていた。
 
 **F3：記録。** canonical の generation が届き、resident の配置がその generation のソースのもの（同じ revision、同じページ数、ソースが一致）なら、各ページを物理ページに結びつける（`canonical-arrival.js` の `bindCanonicalFurniture`）：generation（revision、長さ、hash、root、配置の `sig`、本文のページ番号の代入）、ページ番号、版面、そのページの spec。指紋は、その generation のソース・配置・root の job から**一度だけ**入れる（結びつけたときにその job の map があればそこで、無ければその job が届いたときに。`furnitureLanded`）。preamble を直して root が立ち直っても、上書きしない。帯はこの記録（`rec`、小さな共有の `gen` を指す）を持つ。残った entry の spec は、その map の job の spec（`hfSpecs`）。同じソースのまま配置が変わったら（spec の `sig` か、各ページの最初と最後の行が変わったら）結びつけ直し（F6 の照合もやり直す）、切ってある同じ generation の帯は新しい記録に付け替える（同じ PDF の同じページの画素なので）。更新の途中で告げられた generation は、その更新が終わってから結びつける。着地のときに配置のページ数が違った generation は、配置が一致した最初のときに結びつける（`bindSettledFurniture`）。
 

@@ -59,7 +59,7 @@ function tdom_ship_boot(port, workdir, private_pdf)
   end
   fk = shim()
   fk.ignore_sigchld()
-  sock = require('socket')
+  sock = fk.transport or require('socket')
   if PRIVATE_PDF and not lfs.attributes(PDFPATH) then
     -- Give every lineage, including documents without hyperref, a concrete
     -- PDF descriptor before the first shipout. An unreferenced empty object
@@ -428,5 +428,21 @@ function tdom_ship_feed()
   -- fork/chdir. A relative `feed-uN.tex` can therefore resolve to the stale
   -- generation-0 file even though this branch just wrote a new one. Pin the
   -- exact generation-private source path into TeX's ordinary input scanner.
-  tex.sprint('\\input{\\detokenize{' .. ACTIVE_FEED .. '}}')
+  -- The name goes to TeX as tokens, each character one of category 12
+  -- ("other"), the space too: TeX's reader never sees it, so a `%`, a `#`,
+  -- a `~` or a brace in the user's directory means nothing, and two spaces
+  -- in a row stay two (catcode table -2 still reads the text and skips the
+  -- second). A name that is not UTF-8 has no characters to give and goes as
+  -- text.
+  tex.sprint('\\input{')
+  local tokens = {}
+  local ok = utf8.len(ACTIVE_FEED) and pcall(function()
+    for _, c in utf8.codes(ACTIVE_FEED) do tokens[#tokens + 1] = token.create(c, 12) end
+  end)
+  if ok then
+    for i = 1, #tokens do tex.sprint(tokens[i]) end
+  else
+    tex.sprint(-2, ACTIVE_FEED)
+  end
+  tex.sprint('}')
 end

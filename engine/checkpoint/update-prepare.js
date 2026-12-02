@@ -5,12 +5,11 @@ import { segmentBody, documentBounds, diffBlocks } from '../segmenter.js';
 import { classifyPreamble, classifyBodyBlock, bodyUsesColumnSwitch, usesVerticalWriting, TATE_PREVIEW_REASON } from './safety.js';
 import { classifyStructuralAliases, classifyStructuralAliasesOfBlocks } from './structural-aliases.js';
 import { firstDirtyIndex, nextEditHold, editPageRenderIds } from './update-helpers.js';
-import { checkpointBudgetFor } from './checkpoint-selection.js';
+import { checkpointBudgetFor, checkpointMemoryFloorKb } from './checkpoint-selection.js';
 import { preserveCheckpointSuffix } from './checkpoint-preservation.js';
 import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
-import { synthChunkKey } from './exact-synth.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
 
 // Asked of every block on every update; the answers belong to the text.
@@ -180,7 +179,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   engine.maxCheckpoints = checkpointBudgetFor(engine.blocks.length, {
     ceiling: engine.checkpointCeiling,
     pageCount: engine.canonicalPageCount,
-    heapFloorKb: engine.confirmedLiveHeapKb,
+    heapFloorKb: checkpointMemoryFloorKb(engine),
   });
   for (const id of diff.removed) {
     unindexBlock(id);
@@ -193,7 +192,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     engine.renderWant.delete(id);
     engine.rescueQueue.delete(id);
     for (const key of engine.chunks.keys()) {
-      if (key === id || key.startsWith(id + '#') || key.startsWith(id + '@') || key === synthChunkKey(id)) {
+      if (key === id || key.startsWith(id + '#') || key.startsWith(id + '@')) {
         engine.chunks.delete(key);
       }
     }

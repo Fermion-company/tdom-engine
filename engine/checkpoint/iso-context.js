@@ -90,9 +90,6 @@ export function prepareIsoCompileJob({
   const prevNobreak = idx > 0 && prevVec.length >= 2 ? prevVec[prevVec.length - 2] === 1 : false;
   const bounds = documentBounds(text);
   const jobdir = path.join(workDir, `rescue-${block.id}-${fnv1a(block.text)}`);
-  // absolute path injected into inline Lua (fork mode): single-quoted, so
-  // escape the characters that would break the literal
-  const jobdirForBody = jobdir.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   // page-context strut: reproduce the block's true on-page start position
   // so splitting environments (mdframed & co.) measure the same
   // \pagegoal-\pagetotal as in print. The iso page's own \topskip already
@@ -117,7 +114,6 @@ export function prepareIsoCompileJob({
   const isoTex = buildIsoCompileSource({
     ck0,
     preamble: text.slice(bounds.preamble.start, bounds.preamble.end),
-    jobdirForBody,
     labelTable,
     entry,
     counters,

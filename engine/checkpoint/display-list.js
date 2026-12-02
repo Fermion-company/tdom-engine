@@ -1,6 +1,7 @@
 import { fnv1a } from '../hash.js';
 import { remapText } from './mathmap.js';
 import { classifyResidentRun } from './run-semantics.js';
+import { glyphRunDrawable, runOutlinePieces } from './fidelity.js';
 import { r2 } from './util/svg.js';
 import { pageArtCommands, PAGE_ART_OFF } from './page-art.js';
 import { extractBraced } from './util/tex.js';
@@ -120,10 +121,6 @@ export function blockReadsPageState(block, preamble = '') {
 // so fractional CSS clipping could still shave antialiased math ink. Two bp
 // remains well inside ordinary TeX line spacing while surviving that rounding.
 const EXACT_CHUNK_BLEED_BP = 2;
-// A run cut out of an earlier picture (exact-parts.js) takes less to its
-// sides than above and below: what stands beside it in that picture is
-// other ink of that line, which may not be beside it any more.
-const EXACT_PART_SIDE_BLEED_BP = 0.75;
 
 // A page is built again with every keystroke on it, and all but a line or
 // two of it is what it was: the lines of the blocks that did not change, at
@@ -241,10 +238,6 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       cv: meta?.v ?? 0,
       st: gfxOpen.stale ? 1 : undefined, // stale-exact: previous pixels held
       held: gfxOpen.held ? 1 : undefined, // an earlier galley's own pixels: display only (#103)
-      // The picture is shown only through these openings, [x, y, w, h] on
-      // the page: the runs that need exact pixels. The rest of each line is
-      // drawn by the glyph layer (`ov` commands), under the picture's window.
-      show: gfxOpen.show && !gfxOpen.whole ? gfxOpen.show : undefined,
       line: gfxOpen.units === 1 ? gfxOpen.line : undefined,
       src: gfxOpen.blockId,
     });
@@ -266,7 +259,6 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       const unitRuns = u.ln.editRuns ?? u.ln.runs ?? [];
       const unitInk = unitRuns.some((run) => runPaintsInk(run, u.ln.backend));
       const unitExtent = Math.max(0, (u.h ?? 0) + (u.d ?? 0));
-      const reveal = u.ln.reveal ?? null;
       // (each line of the window, for a picture drawn against the page: page-art.js)
       const line = { li: u.li, top: unitTop, h: u.h ?? 0, d: u.d ?? 0, ink: unitInk, yOff: c.yOff };
       if (gfxOpen && gfxOpen.blockId === c.blockId && Math.abs(gfxOpen.top - chunkTop) < 0.05) {
@@ -295,26 +287,9 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
           list: [line],
         };
       }
-      if (reveal) {
-        // the same boxes a cut-out of this run would have (partCommands)
-        gfxOpen.show ??= [];
-        for (const part of reveal.parts) {
-          gfxOpen.show.push([
-            r2(L + part.x - EXACT_PART_SIDE_BLEED_BP), r2(baseline + part.top - EXACT_CHUNK_BLEED_BP),
-            r2(part.w + 2 * EXACT_PART_SIDE_BLEED_BP), r2(part.h + 2 * EXACT_CHUNK_BLEED_BP),
-          ]);
-        }
-      } else gfxOpen.whole = true; // a line of this window that is shown whole
       // Exact pixels cover this line; the unchanged TeX run extents provide
       // one transparent source-line hit surface underneath the chunk.
       sourceHitCommand(commands, L, baseline, u, u.blockId, 1, fonts);
-      if (reveal) {
-        // (drawn over the hit surface and marked `ov`: the viewer shows them
-        // and gives them no part in editing, which goes by the picture)
-        runCommands(commands, reveal.runs, L, baseline, u.blockId, {
-          fonts, twinMetrics, line: u.li, backend: u.ln.backend, over: true,
-        });
-      }
       continue;
     }
     flushGfx();
@@ -336,7 +311,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       sourceHitCommand(commands, L, baseline, u, u.blockId, geo.textwidth, fonts);
       continue;
     }
-    const kept = !NO_LINE_REUSE && !u.ln.parts ? LINE_COMMANDS.get(u) : null;
+    const kept = !NO_LINE_REUSE ? LINE_COMMANDS.get(u) : null;
     if (kept && kept.L === L && kept.baseline === baseline && kept.fonts === fonts && kept.twinMetrics === twinMetrics &&
         kept.runs === u.ln.runs && kept.src === u.blockId && kept.line === u.li && kept.backend === u.ln.backend) {
       for (const command of kept.commands) commands.push(command);
@@ -349,8 +324,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       line: u.li,
       backend: u.ln.backend,
     });
-    if (u.ln.parts) partCommands(commands, u, L, baseline, chunks.get(u.ln.partsChunk ?? u.blockId), fonts);
-    else if (!NO_LINE_REUSE) {
+    if (!NO_LINE_REUSE) {
       LINE_COMMANDS.set(u, {
         L, baseline, fonts, twinMetrics, runs: u.ln.runs, src: u.blockId, line: u.li, backend: u.ln.backend,
         commands: commands.slice(first),
@@ -440,6 +414,9 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
   if (hfUnknown) dl.hfUnknown = hfUnknown;
   // A change in the canonical body's identity must be published even when
   // the resident renderer still produces the same commands.
+  // (the outlines its commands draw, each once)
+  const outlines = outlinesOf(commands);
+  if (outlines) dl.outlines = outlines;
   const inkHash = hashCommands(commands);
   dl.hash = (dl.body ? `${inkHash}/${dl.body}` : inkHash) + (hfSince ? `@${hfSince}` : '') + (hfUnknown ? `?${hfUnknown}` : '');
   return dl;
@@ -507,57 +484,10 @@ function addBodyOverhang(out, unit, x, baseline, bodyTop, bodyBottom) {
   }
 }
 
-/** The exact runs of a composed line (stream.js `parts`): each a window on
- * the block's picture in hand, which was made for an earlier galley. `sx`
- * and `sy` say where in that picture the window looks, `cw` how wide the
- * whole picture is; `held` keeps every reader of exact pixels (editing
- * geometry, the publication referee) from taking them for the current
- * source's. Text between the windows is ordinary glyph commands. */
-function partCommands(commands, unit, X, baseline, meta, fonts) {
-  if (!meta) return;
-  const pad = -(meta.xBp ?? 0);
-  const width = meta.wBp ?? 0;
-  const height = meta.hBp ?? 0;
-  for (const part of unit.ln.parts) {
-    let sx = part.sx + pad - EXACT_PART_SIDE_BLEED_BP;
-    let x = X + part.x - EXACT_PART_SIDE_BLEED_BP;
-    let w = part.w + 2 * EXACT_PART_SIDE_BLEED_BP;
-    if (sx < 0) { x -= sx; w += sx; sx = 0; }
-    w = Math.min(w, width - sx);
-    let sy = part.sy - EXACT_CHUNK_BLEED_BP;
-    let y = baseline + part.top - EXACT_CHUNK_BLEED_BP;
-    let h = part.h + 2 * EXACT_CHUNK_BLEED_BP;
-    if (sy < 0) { y -= sy; h += sy; sy = 0; }
-    h = Math.min(h, height - sy);
-    if (!(w > 0) || !(h > 0)) continue;
-    const run = unit.ln.editRuns?.[part.runIndex];
-    commands.push({
-      op: 'chunk',
-      chunk: unit.ln.partsChunk ?? unit.blockId,
-      x: r2(x),
-      y: r2(y),
-      w: r2(w),
-      h: r2(h),
-      sx: r2(sx),
-      sy: r2(sy),
-      cw: r2(width),
-      ch: r2(height),
-      cv: meta.v ?? 0,
-      held: 1,
-      part: 1,
-      partGlyphs: partMathGlyphs(run, X, baseline, fonts),
-      partRule: run?.rule && run.w > 0 && run.h > 0
-        ? [r2(X + run.x), r2(baseline + run.dy), r2(run.w), r2(run.h)] : undefined,
-      line: unit.li,
-      src: unit.blockId,
-    });
-  }
-}
-
-// The picture can come from an earlier render, but these positions belong
-// to the current TeX run. They're also the hit geometry for its MathLive input.
-function partMathGlyphs(run, origin, lineBaseline, fonts) {
-  if (!run?.m || !run.t) return undefined;
+// Where each glyph of a run stands on the page, from the galley (TeX's
+// places, not a picture's): the hit geometry of an editor on the paper.
+function runGlyphBoxes(run, origin, lineBaseline, fonts) {
+  if (!run?.t) return undefined;
   const font = fonts.get(run.f);
   if (!font) return undefined;
   const chars = [...(font.remap ? remapText(run.t, font.remap) : run.t)];
@@ -578,13 +508,11 @@ function partMathGlyphs(run, origin, lineBaseline, fonts) {
 
 /** Paint one run list (glyphs + rules) at a baseline — shared by body
  * units and the TeX-typeset header/footer boxes. */
-function runCommands(commands, runs, X, baseline, src, { fonts, twinMetrics, line, backend = null, over = false }) {
+function runCommands(commands, runs, X, baseline, src, { fonts, twinMetrics, line, backend = null }) {
   for (const r of runs ?? []) {
     if (r.rule) {
-      // Geometry is not a paint oracle: a normal zero-area PDF rule may be a
-      // visible device hairline. Only a backend-certified empty_rule is
-      // omitted. Fidelity has already routed unknown or zero-area normal
-      // rules to an exact TeX chunk, so this renderer remains fail-closed.
+      // A rule paints the rectangle of its size or nothing (run-semantics.js);
+      // the subtypes that draw something else were routed to an exact chunk.
       if (classifyResidentRun(r, backend).tag === 'LayoutOnly') continue;
       if (!(r.w > 0) || !(r.h > 0)) continue;
       commands.push({
@@ -596,10 +524,18 @@ function runCommands(commands, runs, X, baseline, src, { fonts, twinMetrics, lin
         color: r.c && r.c !== '#000000' ? r.c : undefined,
         src,
         line,
-        ov: over ? 1 : undefined,
       });
     } else if (r.t) {
       const fmeta = fonts.get(r.f);
+      // A glyph the browser cannot draw from the font it is given is drawn
+      // from the font TeX used: the outline pdftocairo would write for it.
+      if (!glyphRunDrawable(r, fonts)) {
+        const outlined = outlineCommand(r, X, baseline, src, line, fmeta, fonts);
+        if (outlined) {
+          commands.push(outlined);
+          continue;
+        }
+      }
       const text = fmeta?.remap ? remapText(r.t, fmeta.remap) : r.t;
       // cmex (OMX) glyphs hang below their reference point in TeX's
       // metrics; the unicode twins sit on a normal baseline. Align the
@@ -617,6 +553,15 @@ function runCommands(commands, runs, X, baseline, src, { fonts, twinMetrics, lin
           dy = r.dy - gh + 0.78 * (gh + gd);
         }
       }
+      // A glyph set in math mode that the browser draws as TeX printed it
+      // (fidelity.js glyphRunDrawable) is ink like any text: `mtext`, each
+      // glyph at its own place (`xs`, from the run's `gp`), with the places
+      // a formula editor maps its source through (`partGlyphs`). Other
+      // math stays `math`: transparent, and owed by an exact picture.
+      const mathRun = !!(r.m || fmeta?.mth);
+      const drawnMath = mathRun && glyphRunDrawable(r, fonts);
+      const xs = drawnMath && Array.isArray(r.gp) && r.gp.length === [...text].length
+        ? r.gp.map((offset) => r2(X + r.x + offset)) : undefined;
       const command = {
         op: 'glyphs',
         fam: fmeta?.family ?? 'f-unknown',
@@ -630,32 +575,80 @@ function runCommands(commands, runs, X, baseline, src, { fonts, twinMetrics, lin
         color: r.c && r.c !== '#000000' ? r.c : undefined,
         src,
         line,
-        math: r.m || fmeta?.mth ? 1 : undefined,
-        ov: over ? 1 : undefined,
+        math: mathRun && !drawnMath ? 1 : undefined,
+        mtext: drawnMath ? 1 : undefined,
+        xs,
+        partGlyphs: drawnMath ? runGlyphBoxes(r, X, baseline, fonts) : undefined,
       };
-      if (over) {
-        // Ink only (the viewer gives it no part in editing): the runs of a
-        // line that share font, size, baseline and colour go as one command,
-        // each run's place and text in `runs`. A Japanese line is a run a
-        // character; one command a run made the page's patch half as large
-        // again, and the viewer build a node for every character of every
-        // such line on the page with every keystroke.
-        const last = commands[commands.length - 1];
-        if (last && last.ov && last.op === 'glyphs' && last.runs && last.fam === command.fam && last.size === command.size &&
-            last.y === command.y && last.color === command.color && last.math === command.math && last.src === src && last.line === line) {
-          last.runs.push([command.x, text]);
-          last.text += text;
-          last.w = r2(command.x + command.w - last.x);
-          last.gh = Math.max(last.gh, command.gh);
-          last.gd = Math.max(last.gd, command.gd);
-          continue;
-        }
-        command.runs = [[command.x, text]];
-      }
       commands.push(command);
     }
   }
 }
+
+// ---- outlines
+//
+// A run drawn from outlines is one command: its glyphs as references to the
+// outline of each (the path data pdftocairo writes for it, at its size, y
+// downwards from the origin), each at its place from the run's origin. The
+// page's list carries each outline it names once (`outlines`, by id), so the
+// viewer draws <path>s and fetches no picture. An id is the hash of the path
+// data: the same glyph at the same size is the same id on every page and in
+// every list.
+const OUTLINE_PATHS = new Map(); // id -> path data
+export function outlineId(d) {
+  const id = 'o' + fnv1a(d);
+  if (!OUTLINE_PATHS.has(id)) OUTLINE_PATHS.set(id, d);
+  return id;
+}
+/** The path data of every outline the commands name: { id: d }, or null. */
+export function outlinesOf(commands) {
+  let out = null;
+  for (const command of commands) {
+    if (command.op !== 'outline') continue;
+    for (const [id] of command.g) {
+      out ??= {};
+      if (!(id in out)) out[id] = OUTLINE_PATHS.get(id) ?? '';
+    }
+  }
+  return out;
+}
+
+function outlineCommand(r, X, baseline, src, line, fmeta, fonts) {
+  const placed = runOutlinePieces(r, fonts);
+  if (!placed) return null;
+  const g = [];
+  const rules = [];
+  for (const piece of placed) {
+    if (piece.rule) rules.push(piece.rule.map(r2));
+    else if (piece.d) g.push([outlineId(piece.d), r2(piece.x), r2(piece.y)]);
+  }
+  const text = fmeta?.remap ? remapText(r.t, fmeta.remap) : r.t;
+  const command = {
+    op: 'outline',
+    x: r2(X + r.x),
+    y: r2(baseline + (r.dy ?? 0)),
+    w: r2(r.w ?? 0),
+    gh: r2(r.gh ?? 0),
+    gd: r2(r.gd ?? 0),
+    g,
+    rules: rules.length ? rules : undefined,
+    // (a font drawn with its outline stroked: luaotfload's embolden)
+    stroke: fmeta?.md === 1 || fmeta?.md === 2 ? strokeWidth(fmeta) : undefined,
+    fill: fmeta?.md === 1 ? 'none' : undefined,
+    color: r.c && r.c !== '#000000' ? r.c : undefined,
+    text,
+    // (where each glyph stands, for an editor that maps source to the paper)
+    partGlyphs: runGlyphBoxes(r, X, baseline, fonts),
+    mtext: r.m || fmeta?.mth ? 1 : undefined,
+    src,
+    line,
+  };
+  return command;
+}
+
+// LuaTeX writes a stroked font's line width as its `width` / 1000, in
+// TeX points, to three decimals (lpdf's pdf_set_textrender).
+const strokeWidth = (fmeta) => Math.round((Number(fmeta.mw) || 0) / 1000 * 72.27 / 72 * 1000) / 1000;
 
 /** The commands a harvested line would paint at the position its source hit
  * box records (sourceHitCommand: x = origin + first ink run, y = baseline -

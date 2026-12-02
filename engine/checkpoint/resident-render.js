@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { waitForPdf } from './util/fs.js';
 import { cropRenderTargets } from './render-chunks.js';
@@ -225,7 +225,6 @@ export async function renderResidentBlock(
     await cropRenderTargets({
       jobdir: shippedEarly ? early.jobdir : jobdir, pdf, targets, chunks: staged, forGalley, prefix: 'chunk',
       anchor: drawnGalley ? { key: block.id, galley: drawnGalley } : null,
-      outlines: engine.chunks.outlines,
     });
     timing.cropMs = Date.now() - t0;
     const live = engine.blocks.find((b) => b.id === block.id);

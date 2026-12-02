@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, texMainFile } from './proc.js';
 import { promisify } from 'node:util';
 import {
   copyFileSync,
@@ -9,7 +9,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-} from 'node:fs';
+} from './fs.js';
 import path from 'node:path';
 import { fnv1a } from './hash.js';
 import { resolveProjectInput, withProjectInputs } from './project-inputs.js';
@@ -207,7 +207,7 @@ async function prepareBiblatex(source, descriptor, docDir, env, workDir, driverB
   try {
     await execFileP(
       'lualatex',
-      ['-interaction=nonstopmode', '-halt-on-error', '-draftmode', '-jobname=tdom-bib', `-output-directory=${stage}`, tex],
+      ['-interaction=nonstopmode', '-halt-on-error', '-draftmode', '-jobname=tdom-bib', `-output-directory=${stage}`, texMainFile(tex, stage)],
       common
     );
     const backend = descriptor.backend === 'bibtex' ? 'bibtex' : 'biber';

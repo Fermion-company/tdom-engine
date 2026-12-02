@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from '../fs.js';
 import { cropSvg, cropSvgAt } from './util/svg.js';
 import { renderIsoPages } from './iso-pages.js';
 import { IsoPageCache } from './iso-page-cache.js';
@@ -156,7 +156,7 @@ export async function readIsoCompileResult(
     d: st.d,
     items,
     labels: (st.labels ?? []).map(([k, v, h]) => (h != null ? { k, v, h } : { k, v })),
-    toclines: (st.toclines ?? []).map(([e, l, t]) => ({ e, l, t })),
+    toclines: (st.toclines ?? []).map(([e, l, t, a]) => (a ? { e, l, t, a } : { e, l, t })),
     events: (st.events ?? []).map(([k, a, b]) => ({ k, a, b })),
     refs: st.refs ?? [],
     refVals: Object.fromEntries((st.refs ?? []).map((k) => [k, labelSnap.get(k)])),

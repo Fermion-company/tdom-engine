@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -7,7 +7,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';

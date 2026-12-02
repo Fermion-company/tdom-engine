@@ -48,8 +48,8 @@ glyph layer は「速いから使う」のではなく「**速くて壊れない
 
 - **daemon.lua の行フラグ**（TeXのノードリスト自身から採取）
   - `it.x` — その行に math ノード・math フォント（`mathparameters` を持つ
-    OpenType MATH、または legacy CM 名）のグリフが含まれる
-    → その行は exact chunk 必須
+    OpenType MATH、または legacy CM 名）のグリフが含まれる。galley には
+    残るが判定には使わない（下の run ごとの判定と同じことを言っている）
   - `it.xb` — cmap 外グリフ（非legacyのPUA 0xE000–0xF8FF、plane 15/16 の
     0xF0000+、0x110000以上）を含む → glyph ブリッジも禁止。ビューアは次の完成した紙面を待つ
   - run の `m=1` — inline math の開始・終了ノード間から採取した数式由来
@@ -62,9 +62,49 @@ glyph layer は「速いから使う」のではなく「**速くて壊れない
   - `none` — 配信不能（双子の無いType1、実在しないファイル、ブラウザが
     ロード失敗を報告したファミリ）→ exact 必須＋ブリッジ禁止
 
-数式は**フォントが健全でも原則 exact-preview-required** です（math ノード
-/ math フォント検出が font 判定より優先）。未知の font id も `none` 扱い
-（判定不能は必ず下に倒す）。
+glyph run を glyph 層で描いてよいかは、数式かどうかではなく、その glyph を
+browser が TeX と同じに描けるかで決める（`glyphRunDrawable`）。
+
+- font が `native` で、slant・extend・squeeze・縁取り（`mode`）が無く、文字が PUA などの cmap 外でなく、`t` が slot をそのまま
+  表している（`gc` が無い、または同じ）こと。
+- 数式モードの run（`m=1`）と OpenType MATH の font の run は、さらに、TeX
+  がその slot に置いた glyph index（galley の font 表の `gi`、§9.5a）が、
+  その font の cmap がその文字に返す glyph と同じであること
+  （`font-outlines.js` `cmapAgrees`）。base mode の feature で同じ文字の下の
+  glyph が替わる場合（unicode-math の script style の `ssty` など）は描けない。
+  index が分からなければ描けないものとする。本文の run は index が分かって
+  いるときだけ照合する。
+- 描ける数式の run は、本文と同じく `<text>` で描く。display list の glyph
+  command は `math` ではなく `mtext` を持ち（`math` は透明で exact の絵を
+  待つ印のまま）、各 glyph を `gp` の位置に置き（`xs`、viewer は glyph ごとの
+  `<tspan x>`）、直接編集が数式を写すための glyph の位置（`partGlyphs`、
+  galley の `gp` と run の高さから）を持つ。viewer は `mtext` の `<text>` に
+  `data-math="1"` と `data-drawn="1"` を付け（数式の hit test はそのまま、
+  `data-drawn` の文字は透明にしない）、stage の glyph の一覧
+  （`provisionalChunkGlyphs`）に `partGlyphs` を足す。
+- 脚注の記号、`\url`、`\mathrm` の本文 font などはこれで glyph 層になる。
+  legacy CM（Type1）、MATH font の大きさ違いや伸びる部品（PUA）、
+  `ssty` の glyph は glyph 層では描かず、輪郭で描く（§9.5a）。
+
+罫は LuaTeX の backend が描くとおりに扱う（`run-semantics.js`）。
+
+- empty_rule（subtype 3）は何も描かない。
+- normal と数式の罫（over・under・fraction・radical、subtype 0・5〜8）は、
+  包む box で解決した幅と高さ＋深さ（daemon の `w`・`h`）が両方正のときだけ
+  その矩形を描き、そうでなければ何も描かない（layout には残る。tex.web
+  §624・§633「we don't output empty rules」。LuaTeX 1.18 の PDF で、高さ 0
+  の `\hrule`、幅 0 や負の `\vrule` は描画命令を書かず、細い罫は太さの線幅で
+  引く線＝同じ矩形であることを確かめた）。running の寸法は hlist_out・
+  vlist_out と同じく、hbox の中では box の高さ・深さ、vbox の中では box の幅に
+  解決する。`\leaders` の罫も同じ（hbox の中の running の高さ・深さは box の
+  もの。vbox の中の罫の leaders は glue の高さで、box の左端に描く）。
+- box・image・user・outline の罫は run の矩形と違うものを描くので exact。
+- box の leaders（`\dotfill`、目次の点線）は、box の写しを hlist_out と同じ位置
+  （tex.web §626。`\leaders` は box の左端からの幅の倍数、`\cleaders`・
+  `\xleaders` は余りを振り分ける）に置き、その中の run を galley に入れる
+  （daemon の `emit_leader_boxes`）。`\gleaders` はページに揃えるので置かない。
+
+未知の font id も `none` 扱い（判定不能は必ず下に倒す）。
 
 ## 9.4 行粒度の chunk banding
 
@@ -100,30 +140,30 @@ provisional ページ群を提示する。stale chunk（`st:1`）・未取得の
 
 provisional の素材には、現 galley の fresh chunk と安全な本文 glyph を使う。
 非数式の exact-required 行も、全グリフを写像できる場合だけ glyph を使える。
-数式 run 自体のブラウザ描画は透明に保ち、実PDFの chunk を待つ。
+描けない数式 run（`math`）のブラウザ描画は透明に保ち、実PDFの chunk を待つ。
+描ける数式 run（`mtext`）は本文と同じく描く（§9.3）。
 chunk の鮮度は `unitsSig` の版数と fresh/stale ビットで追跡し、URL の版が
 変わった応答は採用しない。到着した素材は画面外で組み立て、フォント・文字座標・
 ソース範囲まで揃えてから、影響する全ページを同じ処理内で切り替える。
 
-### 9.5a 新しい画素が届く前の数式行（組み合わせ表示）
+### 9.5a フォントファイルの輪郭で描く run（`outline`）
 
-数式のある段落を打鍵すると、その段落の exact 画素は新しい galley 用に作り直しになる（100〜160 ms）。その間、段落を前の galley のまま見せる（#103 の held）代わりに、現在の galley の行を次のように組む（`stream.js`）。
+glyph 層で描けない glyph run（§9.3 の `glyphRunDrawable` が偽）は、TeX が使ったフォントファイルの輪郭で描く。描ける run だけの行は exact ではなく（`lineFidelity`）、block は RENDER を出さない（`needsRender` が偽）。最初の組版の結果から、絵を待たずにそのまま紙面に出る。
 
-- **手元の絵から切り出す**（`exact-parts.js`）: 打鍵が数式の外なら、数式の各 run は手元の絵（前の galley 用、glyph の位置を galley と照合済み `chunk.anchored`）に同じ run（同じ文字・font・大きさ・上下位置）としてある。本文は glyph で描き、各数式 run はその絵から窓として切り出して、今の位置に置く。
-- **字形から組み立てる**（`exact-synth.js`）: 打鍵が数式の中で、手元の絵に無い run ができたとき。照合済みの絵からは、数式 glyph の輪郭を font（`stableFontKey`: file・name・size）と slot ごとに覚えておく（`learnOutlines`、`engine.chunks.outlines`）。daemon は exact 画素の要る run について、各 glyph の run 内の位置（`gp`）と、`t` で表せない slot（`gc`）を送る。新しい galley の数式 run を、その輪郭で galley の位置に置いた SVG を組み立て（`synthesizeExactPicture`、block の chunk `<id>~s`）、そこから切り出す。罫（分数の線・根号の上線）は galley の幅・高さの塗りの矩形にする。
-- 組み立てた絵は、その galley の実際の絵とピクセル単位で同じであることを確かめた（照合済みの絵から作った 16 窓、数式内への打鍵 2 種のそれぞれ 16〜18 窓で、差は最大 4/255 のアンチエイリアス）。それでも検証済みの画素ではないので、切り出しの窓は `held` 付きで、本物の絵が届けば置き換わり、組み立てた絵は捨てる。
-- 組み立てない場合: 一度も描いていない glyph（その font のその大きさで未見の文字）、数式でない exact run（legacy font の本文など）、位置の無い run、`#rrggbb` でない色、図・float・脚注・rescue のある block。どれか一つでもあれば従来どおり前の galley のまま見せる。`TDOM_NO_EXACT_SYNTH=1` で組み立てを止められる。
-- 打鍵が続く間（間隔 400 ms 以下）は、この表示のまま block 自身の絵を作らない。打鍵が止まってから 1 枚作る。組み合わせられなかった打鍵の絵はすぐ作る（docs/10 §10.4f）。
+- **輪郭**（`font-outlines.js` `glyphPieces`）: TeX が使ったフォントファイルから glyph を読み、pdftocairo と同じ計算で輪郭（path data）にする。FreeType が hint なしで読む 26.6 の大きさ（cairo が font 行列の二つの尺度をそれぞれ 1/64 pt に丸める）、CFF・Type 1 は整数の font 単位へ切り捨ててから `FT_MulFix`、TrueType は点ごとに `FT_MulFix` と合成 glyph の行列・ずらし、cairo の 24.8 固定小数点、二次曲線から三次曲線への変換（arm64 macOS の cairo は積和を一度に丸める）、cairo が落とす線分（長さ 0、同じ向きの続き、閉じる線）、cairo の数の書き方（小数 6 桁、0.1 未満は有効 6 桁、偶数への丸め）まで同じにしてある。
+  - 読めるもの: Type 1（TFM の font は `pdftex.map` の行から .pfb と .enc、`SlantFont`・`ExtendFont`）、OpenType の CFF（CID-keyed を含む）、TrueType の glyf（simple と composite）、.ttc/.otc の 1 face（`sub`）、font expansion で広げた glyph（`ge`）、luaotfload の slant・extend・squeeze（`sl`・`xt`・`sq`）、仮想フォント（.vf。各文字を DVI のとおり実 font の glyph と罫に展開する。位置は実 font の TFM の幅と vf の移動量から。`pdf:`・`color` などの special を含む文字は読まない。fontinst の「missing glyph」の special は LuaTeX と同じく描かない）。
+  - 読まないもの: `mode` が 3 以上の font、CFF2 と可変フォント、文書が自分で足した map 行、`\gleaders`。
+  - 照合: pdftocairo 26.04（cairo 1.18.6、FreeType 2.14.3）で、CM・AMS・EC・`ptmr8t`（仮想）の全 slot、Latin Modern Math、HaranoAji、DejaVu、Helvetica.ttc、Hiragino Sans GB.ttc、microtype の expansion、`ptmro8r`・`pplr8rn`、mathptmx・newtx の数式と本文、luaotfload の squeeze・slant・extend で、pdftocairo の `<g id="glyph-…">` とバイト単位で一致した（2,337 piece、仮想フォントの文字の中の位置は 0.01 bp 以内。`tests/font-outlines.test.js` がその一部を毎回照合する）。
+  - font は登録時（`font-registry.js` `registerFont`）に `noteFontOutlines` へ渡る。browser に原本を渡せない font と数式 font はその場で読み（kpsewhich と `pdftex.map` は font ごとに一度、同期で）、それ以外は glyph が初めて要ったときに読む。
+- **daemon が送るもの**: 輪郭で描く候補の run（数式、数式 font、TFM の font、PUA の glyph、slant・extend・squeeze・mode のある font）について、各 glyph の run 内の位置（`gp`）と、`t` で表せない slot（`gc`）、expansion（`ge`、0 でない glyph があるときだけ）。OpenType の font では slot と glyph が一対一でない（ssty、大きさ違い、PUA）ので、その run の slot ごとの glyph index を galley の font 表の `gi`（slot, index, … の並び）で送る（`tdom_font_report`）。縁取りの font は線幅のもとになる `mw`（font の `width`）も送る。font 表は galley の identity（`galleyIdentityHash`）に入らない。`gp`・`gc`・`ge` は run に入るので identity に入る（同じ TeX の出力からは同じ値）。
+- **display list**（`display-list.js` `outlineCommand`）: run 1 つが command 1 つ。`{op: 'outline', x, y（基線）, w, gh, gd, g: [[id, dx, dy], …], rules?: [[x, top, w, h], …], color?, stroke?（縁取りの線幅）, fill?: 'none'（縁取りだけ）, text, partGlyphs, mtext?（数式）, src, line}`。`g` の各要素は輪郭の id と、run の原点からの位置（仮想フォントの文字は実 glyph ごと）。ページの list は、command が名指す輪郭を `outlines: {id: d}` に一つずつ持つ。id は path data の hash で、同じ glyph・同じ大きさならどのページ・どの list でも同じ。線幅は LuaTeX が書くとおり `width / 1000` を TeX の pt から bp にして小数 3 桁（`0.200 w`）。
+- **viewer に届く形**（`server.js` `streamOutlinesJson`）: 切り出しを受ける stream には、各ページの list の `outlines` のうちその stream にまだ送っていない id だけを載せる。それ以外の受け手には list の `outlines` を全部載せる。viewer（`web/app.js` `rememberOutlines`）は届いた輪郭を id で持ち続け、`outline` を 1 つの `<g class="tdom-outline">` として描く（glyph ごとに `<path transform="translate(dx dy)" d>`、罫は `<rect>`、縁取りは `stroke`）。数式の run は `data-math="1"` を持ち、直接編集が数式の範囲を探すときに `text[data-math]` と同じに扱う（`MATH_GLYPH_NODE`）。glyph の位置は `partGlyphs`（galley の `gp` と run の高さから）で、stage の glyph の一覧（`provisionalChunkGlyphs`）に入る。
+- 直接編集（`web/app.js`）: 数式でない `outline` の `<g>` は `data-text`（run の文字）を持ち、本文の領域探し（`textRegionNodes`）とクリックの判定はそれを文字として読む。紙面の数式の位置は、canonical の紙面ではその PDF の glyph（`/canonical/glyphs`）から、仮の紙面では `outline` と `mtext` の `partGlyphs`（`chunkGlyphsOnPage`）から取る。別行立ての数式の範囲（SyncTeX の source の外枠）は、前の地の文の行と式番号も含む。そのため、一度目の対応付けが失敗したときは、和文だけの行と、行末に離れて立つ `(数字)` を除いてもう一度対応させる（`formulaInkOnly`）。開いたばかりの数式欄が位置の対応を待つのは 1.5 秒まで（`DIRECT_MATH_GEOMETRY_WAIT_MS`）で、それを過ぎたら MathLive の既定の位置に打鍵を渡す。以前は対応が取れない数式を無期限に待ち、以後のクリック編集もすべて止まっていた。
+- canonical-anchor は `outline` を含む行を描き直さない（`line-paint`）。
 
-### 9.5b block 自身の絵が届いたあとの数式行（文字は glyph のまま）
+### 9.5b exact のまま残る行
 
-block 自身の galley の絵が届いたあとも、組み合わせ表示のできる block（§9.5a と同じ条件: 図・float・脚注・rescue が無く、絵の glyph の位置が galley と照合済み `chunk.anchored`）の exact 行は、**文字を glyph layer で描いたまま**にする。絵から見せるのは exact 画素の要る run（数式など）だけである。
-
-- 以前は絵が届くと行全体を絵に替えていた。絵は PDF の輪郭、glyph layer は browser の文字なので、打鍵のたびに約 0.1 秒後、行の文字の濃さが変わっていた（72 ページの本の 4 行の段落で 74,800 画素中 2,944 画素が 40/255 以上変わる。この表示では 80 画素）。owner の選択（2026-11-19）。
-- `stream.js`: 自分の絵が現行のとき、`composeExactLines(galley, galley)` で各 exact 行の「glyph で描く run」と「絵から見せる run の箱」を出し、行の unit に `reveal` として付ける。行は従来どおり block の絵の chunk 行のままである（`gfxChunk`）。
-- `display-list.js`: chunk command に `show`（ページ上の箱 `[x, y, w, h]` の一覧。切り出しの窓と同じ余白）を付け、行の文字は `ov: 1` の glyph command として source hit box の後ろ（上）に出す。 `ov` の文字は編集に使わない ink なので、同じ行で font・大きさ・baseline・色が同じ run を 1 つの command にまとめ、各 run の位置と文字を `runs: [[x, text], …]` で送る（viewer は 1 つの `<text>` の中の `<tspan x>` として描く。描画は run ごとの要素と 1 画素も違わない）。和文の行は 1 文字 1 run なので、まとめないと数式の多いページの patch が 37 → 52 KB になり、1 打鍵が 12〜16 ms 遅くなった（章ウィンドウ・数式の中: 36〜38 → 49〜54 ms。まとめた後は 31〜33 ms）。
-- viewer（`web/app.js`）: `show` のある絵の窓は、その箱だけを `clip-path` の polygon で見せる。`ov` の文字は `data-src` を持たず `pointer-events: none` で描く。この行の編集・hit test・glyph の幾何は、行全体を絵で見せていたときと同じく、絵と source hit box で行う（文字の node は ink だけ）。
-- 合成できない block（図、照合できなかった絵、rescue）は従来どおり行全体を絵で見せる。`TDOM_EXACT_WHOLE_LINES=1` で以前の表示に戻す。
+glyph 層でも輪郭でも描けない run、または矩形でない罫のある行だけが exact になり、block の絵（RENDER・CAPTURE）を待つ。図（pdf literal、取り込み画像）のある block、float と脚注の中の同じもの、rescue の block（galley が font 表を持たない）も同じである。絵が届くまでは、前の galley の絵（`exactHistory`、#103）か、写像できる glyph のブリッジか、何も描かない（`noBridge`）。絵が届いた行は絵で見せる。
 
 ## 9.6 レンダーポンプと3つの chunk ソース
 
@@ -189,7 +229,7 @@ canonical 着地時の一致検証（第8章 §8.4）が fidelity にも接続�
 |---|---|
 | display math がTeX品質 | math 行は exact chunk |
 | inline math 段落の編集中に本文が古い chunk に隠れない | 全数式の exact chunk とフォントが揃うまで完成済みページを保持（§9.4） |
-| 数式のある行・数式の中への打鍵がすぐ見える | 手元の絵からの切り出し、または照合済みの字形から組み立てた絵（§9.5a） |
+| 数式のある行・数式の中への打鍵がすぐ見える | フォントファイルの輪郭を display list の `outline` で描く（§9.5a） |
 | 隣接する `\texttt` / `\textit` が遅れて差し替わらない | safe 行を構造化 glyph のまま維持＋font manifest を同時配送 |
 | CM / LM / unicode-math / CJK が fallback しない | フォントティア＋`xb` 検出＋font-fail 降格 |
 | TikZ / PDF literal は常にTeX由来 | 従来の `blk_gfx`（変更なし） |

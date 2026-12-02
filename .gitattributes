@@ -1,0 +1,4 @@
+# Text is LF in every checkout. Git for Windows otherwise writes CRLF, and
+# the engine reads its own sources as data: the daemon, the driver templates,
+# the samples and the hashes that stamp the built fork library.
+* text=auto eol=lf

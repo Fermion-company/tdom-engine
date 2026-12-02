@@ -11,6 +11,17 @@ for _, name in ipairs({
 }) do
   assert(type(shim[name]) == 'function', 'tdomfork.so missing function: ' .. name)
 end
+if os.type == 'windows' then
+  -- what the Windows library adds: the pipe to the engine and the calls
+  -- that stand in for programs a clone cannot start
+  for _, name in ipairs({
+    'pipe_connect', 'pipe_send', 'pipe_line', 'pipe_read', 'pipe_close', 'pipe_buffered',
+    'lower_priority', 'sleep', 'commit', 'last_error',
+  }) do
+    assert(type(shim[name]) == 'function', 'tdomfork.so missing function: ' .. name)
+  end
+  assert(type(shim.transport) == 'table' and type(shim.transport.connect) == 'function', 'tdomfork.so has no transport')
+end
 assert(shim.getpid() > 0)
 assert(shim.flush(), 'tdomfork.so flush failed')
 assert(type(shim.usage()) == 'number', 'tdomfork.so usage failed')

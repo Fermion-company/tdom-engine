@@ -1,0 +1,63 @@
+# The existing test suite on Windows. It was written on macOS and Linux;
+# this run shows which of it holds here. Separate from windows.yml so that a
+# slow or stuck run never delays the engine checks. (Tests that fake a POSIX
+# file system, tests/forkshim.test.js for one, cannot hold here as written.)
+name: windows-suite
+
+on:
+  push:
+    branches: ['main', 'claude/windows-engine', 'claude/instant-preview']
+    paths: ['.github/workflows/windows-suite.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: windows-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TeX Live
+        uses: TeX-Live/setup-texlive-action@v3
+        with:
+          # (the Linux audit runs in a full TeX Live; this is the part of it
+          # the suite's documents load)
+          packages: >-
+            scheme-medium
+            collection-latexextra
+            collection-luatex
+            collection-langjapanese
+            collection-pictures
+            collection-mathscience
+            collection-fontsrecommended
+            collection-bibtexextra
+            synctex
+      - name: Poppler (conda-forge)
+        shell: pwsh
+        run: |
+          & "$env:CONDA\Scripts\conda.exe" create -y -q -p C:\tdom-poppler -c conda-forge --override-channels poppler qpdf
+          if ($LASTEXITCODE -ne 0) { throw "conda could not install Poppler" }
+          "C:\tdom-poppler\Library\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build the packaged clone library
+        shell: pwsh
+        run: node -e "import('./engine/checkpoint/forkshim.js').then(m => m.buildPrebuiltShim()).then(f => console.log('built', f))"
+      - name: Hot path and server
+        shell: pwsh
+        run: node --test --test-concurrency=1 tests/hot-path.test.js tests/server-api.test.js
+        env:
+          TDOM_MAX_CHECKPOINTS: 8
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests
+          TDOM_TEST_WAVE_CUTOFF: 3000
+      - name: Full suite
+        if: always()
+        shell: pwsh
+        run: npm test
+        env:
+          TDOM_TEST_WORK_ROOT: ${{ runner.temp }}/tdom-tests-full
+          TDOM_TEST_WAVE_CUTOFF: 3000

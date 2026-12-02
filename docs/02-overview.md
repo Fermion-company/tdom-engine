@@ -15,7 +15,8 @@
 | 分割 | `engine/segmenter.js` | LaTeX ソースを編集単位 block に分割 |
 | チェックポイントエンジン | `engine/checkpoint/engine-v3.js` | resident TeX、差分投入、checkpoint 再利用、表示 state |
 | Lua daemon | `engine/checkpoint/daemon.lua` | TeX 内で JOB/RENDER を処理し、MVL・refs・labels・events を返す |
-| fork shim | `engine/checkpoint/tdomfork.c`, `engine/checkpoint/forkshim.js` | LuaTeX から POSIX `fork()` を呼ぶ C shim と build helper |
+| fork shim | `engine/checkpoint/tdomfork.c`, `engine/checkpoint/tdomfork-win.c`, `engine/checkpoint/forkshim.js` | LuaTeX から POSIX `fork()` を呼ぶ C shim、同じ API を Windows のプロセス複製で実装した shim、build helper |
+| OS 差 | `engine/proc.js`, `engine/fs.js` | 子プロセスの起動と常駐 daemon の接続先（Windows は名前付きパイプ）、Windows で開いたままのファイルの削除・改名の待機 |
 | page builder | `engine/checkpoint/pagebuilder.js` | TeX page builder / LaTeX output routine 相当の再構成 |
 | canonical | `engine/checkpoint/canonical.js` | full `lualatex` による PDF/SVG/text/paper 情報の正本 |
 | shipping | `engine/checkpoint/shipping.js`, `engine/checkpoint/shipd.lua` | `TDOM_SHIP=1` で動くページ境界 checkpoint 付き実ラン |

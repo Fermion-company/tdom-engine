@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { writeFileSync, existsSync, rmSync } from 'node:fs';
+import { spawn } from '../proc.js';
+import { writeFileSync, existsSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { fnv1a } from '../hash.js';
@@ -31,6 +31,7 @@ export async function bootRoot(
   engine.checkpoints.clear();
   engine.realRoot = null;
   engine.confirmedLiveHeapKb = 0;
+  engine.cloneChargeKb = 0;
   engine.budgetedHeapKb = 0;
   engine.calibrateInitialHeap = true;
   if (engine.root) {

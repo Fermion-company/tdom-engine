@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import { resolveTexPath } from '../proc.js';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -43,7 +44,7 @@ function collectSourcePage(page, dvi, visitSheet, cwd, large) {
       const input = /^Input:(\d+):(.+)$/.exec(line);
       if (input) {
         // Detach the path from its gzip output chunk.
-        inputs.set(Number(input[1]), path.resolve(cwd, Buffer.from(input[2]).toString()));
+        inputs.set(Number(input[1]), resolveTexPath(cwd, Buffer.from(input[2]).toString()));
         bytes += Buffer.byteLength(line);
       }
     } else if (initial === 'P' && line === 'Post scriptum:') post = true;

@@ -9,6 +9,7 @@
 | `engine/checkpoint/engine-v3.js` | Node.js 側の orchestration。差分 block、checkpoint、page build、exact chunk、opaque/canonical 連携を扱う |
 | `engine/checkpoint/daemon.lua` | resident `lualatex` 内で動く Lua daemon。JOB/RENDER を受け、real MVL と metadata を返す |
 | `engine/checkpoint/tdomfork.c` | LuaTeX から POSIX `fork()` / `_exit()` / `waitpid()` などを呼ぶ C shim |
+| `engine/checkpoint/tdomfork-win.c` | 同じ Lua API を Windows のプロセス複製（`RtlCloneUserProcess`）で実装した shim（3.2a） |
 | `engine/checkpoint/forkshim.js` / `forkshim-probe.lua` | 同梱・キャッシュ shim の検査と、必要時の build |
 | `engine/checkpoint/pagebuilder.js` | 収穫した node stream からページを組む JavaScript page builder |
 | `engine/checkpoint/canonical.js` | full `lualatex` の正本 compile と PDF/SVG/text 取得 |
@@ -38,6 +39,8 @@ SDK探索1回2秒、ロード検査1回5秒を上限とし、各試行をログ�
 `buildPrebuiltShim` は配布ビルド用の入口で、指定された platform/arch のバイナリと source stamp を作る。
 macOS 配布用の deployment target は既定11.0（明示指定を優先）とし、runner の OS バージョンに依存させない。
 ビルド環境には TeX を要求せず、利用前のロード検査は実際に使う LuaTeX で行う。
+
+Windows の source は `tdomfork-win.c` で、ライブラリの名前は同じ `tdomfork.so`（中身は DLL。`LoadLibrary` は拡張子を指定した絶対パスをそのまま読むので、daemon と各ファイル一覧は全 OS で同じ名前を使う）、同梱版は `prebuilt/tdomfork-win32-x64.so` である。利用者の Windows には C コンパイラが無いので同梱版が通常の経路で、runtime build（`gcc`、`clang`、`cc` の順。MinGW を想定）は配布ビルドと開発機のためにある。Windows の同梱版は置き場所では読み込まず、stamp だけをそこで確かめ、workDir へ写した物を検査して使う（Store の package は `WindowsApps` の下にあり、TeX Live の LuaTeX はそこの file を読めるが library としては読み込めない。「Access is denied」になり、利用者の機械には代わりの compiler が無い）。Windows は実行中の process が読み込んだライブラリを置き換えられないので、workDir の検査済みキャッシュが現在の source と一致すればそれを先に使う（root の再起動時、終了させる前の tree がまだ読み込んでいる）。
 
 shim 取得失敗は `TDOM_SHIM_UNAVAILABLE` と試行結果を持つ例外になる。
 `GET /status` の `structuredBootError` は成功時・文書再オープン時に `null`、boot 失敗時に
@@ -75,13 +78,42 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 
 未作成の保存先を既存 checkpoint で代替する際、edit/render 用に別枠で保持する checkpoint は後回しにする。編集中の局所的な保存状態が文書全体の到達性を奪わない。page warming の完了地点も既存の editHold 上限内に残す。既に費用を計測した block の warming は配置費用を更新しないため、古い snapshot からの一時的な font 再読込で大域的な配置が変わらない。
 
+## 3.2a Windows のプロセス複製
+
+Windows には `fork()` が無い。`tdomfork-win.c` は ntdll の `RtlCloneUserProcess` で process のアドレス空間を copy-on-write で複製し、`tdomfork.c` と同じ Lua API（`fork`、`fork_pdf`、`publish_pdf`、descriptor の付け替え一式）をその上に作る。daemon.lua と shipd.lua は OS を区別せず同じ protocol で動く。TeX Live 2026 の Windows 版（`lualatex.exe` は起動用で、本体は同じ process の `luahbtex.dll`、Lua は `lua53w64.dll`、C runtime は UCRT）で確認した。Lua の API と、LuaTeX の FILE と descriptor を持つ C runtime は、ライブラリの読み込み時に host process の module から探す（特定の DLL 名に link しない）。
+
+POSIX の子と違う点と、その扱いは次のとおりである。
+
+- **handle**: 複製先は inheritable な handle だけを受け取る。複製の直前に process の handle を列挙し、File・Directory・Key・Section を inheritable にする。Event、thread pool、ALPC port は親の thread が使うものなので渡さない。
+- **引き継がれない共有 view**: Windows は process の起動時に共有 section（subsystem server の静的データ、win32k の共有情報など。Windows 11 24H2 で 5 個、計 1.8 MB）を map するが、これらは複製先に写らない。複製先の kernel32 / user32 はそこへの pointer を持ったままなので、kpathsea が呼ぶ `GetWindowsDirectory` や `GetSystemMetrics` が未 map の番地を読んで落ちる。最初の複製の前に一度だけ「偵察」の複製を作り、親の mapped region のうち自分に無いものを pipe で報告させる。親はそれぞれの写しを持つ。複製先は生まれた直後にその番地を予約し、初めて読まれたときに vectored exception handler が写しを置く。module が増えたときだけ偵察をやり直す。
+- **通信**: 複製先では Winsock が使えない（新しい socket も引き継いだ socket も `WSAENOTSOCK`）。daemon と engine は名前付きパイプで話す。`engine/proc.js` の `daemonListenArgs()` が pipe 名を作り、driver には `daemonEndpointLua()` が `'//./pipe/tdom-…'` を渡す。Lua 側は shim の `transport`（LuaSocket の connection のうち daemon が使う `send`・`receive`・`close`・`getfd`・`dirty` を pipe の同期 `ReadFile` / `WriteFile` で実装したもの）を `require('socket')` の代わりに使う。
+- **PDF の私有化**: `fork_pdf` は PDF の内容を削除予約付きの一時ファイルへ写し、複製先で `_dup2` して同じ descriptor に付ける。descriptor の探索は host の C runtime の descriptor を走査し、file の同一性（volume と file index）で照合する。
+- **終了**: Windows には signal を送れる process group が無い。shim を読み込んだ process（resident root、shipping root）は最初の複製の前に、engine の pid と起動時刻から名前を付けた job（`KILL_ON_JOB_CLOSE`）に入る。最初の root が job を作り、残り続ける唯一の handle を自分を起動した process（engine）へ `DuplicateHandle` で渡す。同じ engine の後の root は名前で開いて入る。複製先は親の job に属するので、engine がどう終わっても tree 全体が終わる。root 自身は handle を持たない（shipping root は文書を組み終えて exit するが、その page checkpoint は生き続ける。root が handle を持つと exit の瞬間に checkpoint が全部終わり、打鍵のたびに baseline からやり直していた）。engine が動いている間に root を作り直すときは、engine が知っている pid を個別に終わらせる。engine は root を detached にしない（libuv が engine と一緒に root を終わらせる）。
+- **memory**: Windows は overcommit しない。複製のたびに親の private bytes がそのまま commit に計上される（429 MB の process を 12 個複製して system commit が 5.1 GB 増えた）。daemon は `CKPT` に自分の private bytes を添え、`checkpointMemoryFloorKb()` が live Lua heap とその値の大きい方を checkpoint の予算に使う（予算だけ。shipping chain を止める判定 `#memoryBound()` は全 OS で live heap だけを見る）。
+- **できないこと**: 複製先は Windows の subsystem server に登録されていないので、別の program を起動できない（`CreateProcess` が ntdll の中で落ちる）。shell escape で外部 command を呼ぶ block は複製先で組めない。daemon 自身の `renice` と `sleep` は shim の `lower_priority`・`sleep` に置き換えてある。spare continuation と page hint（macOS の page table 問い合わせに依る）は Linux と同じく使わない。
+
+実測（GitHub Actions の `windows-2025`、Windows Server 2025 build 26100、`tools/typing-smoke.mjs`）: 複製 1 回は約 10 MB の process で平均 0.8 ms、110〜140 MB の LuaLaTeX で 6〜8 ms、440 MB で平均 7〜10 ms。2 ページ・16 block の文書で打鍵 1 回の HTTP 往復は中央値 14〜19 ms（engine 内の組版 8〜11 ms）、同じ文書の全文 LuaLaTeX は 470〜650 ms（runner の個体差で実行ごとに動く）。同じ実行の Linux runner では 9〜17 ms と 470〜680 ms。`TDOM_SHIP=1` ほか TeX64 の設定でも、日本語と空白を含む directory の下でも同じ範囲で、shipping chain は打鍵を page checkpoint から再開する。
+
+path の扱い（全 OS 共通）: engine の work directory は利用者の folder の下にあり、空白、和文、`~`（Windows の短い名前）、`%`、`#`、`{`、`}`、連続した空白を含みうる。TeX の source に書いた path は TeX が字句として読むので、これらの文字で壊れる。engine は path を TeX の source に書かない。
+
+- driver の起動: daemon の path と work directory は Lua の file（resident は `tdom-boot.lua`、shipping は `tdom-ship-boot.lua`。`buildDriverBoot`・`luaLiteral`）に Lua の文字列として書き、driver は bare name で `dofile` する（TeX は work directory で起動する）。
+- TeX に読ませる file 名: 本文の `tdom-body-<pid>.tex` は process が動いている folder（`lfs.currentdir()`）に書き、相対名 `./tdom-body-<pid>.tex` で読ませる。利用者の folder 名は TeX にも kpathsea にも渡らない。shipping の `feed-uN.tex` は絶対 path のまま渡す（SyncTeX の入力名を work directory からの相対位置で feed に対応付けているため。`shipping.js`）。どちらの名前も 1 文字ずつ category 12 の token にして `tex.sprint` する（`token.create(c, 12)`。空白も 12。`tdom_sprint_name`）。TeX の字句解析を通らないので、どの文字も意味を持たず、連続した空白も減らない。catcode table -2 で文字列として渡すと字句解析は通るため、連続した空白が 1 つになり file が見つからなかった。UTF-8 でない名前だけは -2 の文字列で渡す。絶対 path で渡す feed に残る制約は TeX と kpathsea のもの: `"` は `\input` の名前に入れられない（Windows の file 名には使えない文字）。`$` の後ろが定義済みの環境変数・texmf 変数の名前だと kpathsea が展開する（未定義なら文字のまま）。
+- 隔離組版の shipout hook が戻る directory: daemon が入った directory を Lua の変数 `TDOM_JOBDIR` で持つ。
+- TeX の主 file（canonical の `canon.tex`、bibliography、style preview）: `-output-directory` の中にあるので bare name で渡す（`texMainFile()`）。LuaTeX は入力 file をまず output directory から探し、directory は option として渡るので字句解析を通らない。log・recorder・SyncTeX に出る名前は従来と同じ full path になる。
+
+Windows 固有: Lua に渡す path は forward slash にする。Poppler の道具は出力 file を ANSI code page で開くので、path に ASCII 以外があるときは最初の file の directory を cwd にして相対 path で渡す（`popplerPaths`。work directory の中の名前は ASCII）。
+
+`closeEngine` と `ShippingChain.close()` は Windows でだけ、tree の全 process が root の log を手放すまで待ってから返る（`releasedByProcesses`。log を rename して戻せるかで確かめる。終わらせた process は数 ms のあいだ file と cwd を持ち続け、その間は呼び出し側が work directory を消せない）。
+
+`engine/fs.js` は Windows でだけ `rmSync`・`unlinkSync`・`renameSync`・`rmdirSync` を「開いている process が居なくなるまで最大 2 s 待つ」ものに差し替える。Windows は開いている file を消せず、終わらせた直後の TeX process は数 ms のあいだ file を持ち続ける（root の再起動が `driver.aux` を消せずに structured boot を落としていた）。`engine/proc.js` は Windows でだけ、子に console window を出させず、`nice -n N cmd` を通常以下の優先度の `cmd` として起動し、`pdftotext` と `pdfinfo` を `pdftocairo` と同じ directory から取る（TeX Live の Windows 版は同名の xpdf の道具を PATH に置く）。
+
 ## 3.3 driver.tex の注入内容
 
 `engine-v3.js` の `#driverSource()` は、ユーザーの preamble の後に制御コードを注入する。主な内容は次である。
 
 - `daemon.lua` の読み込みと `tdom_boot()`。
 - galley 収穫用 box と geometry 送信。
-- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。
+- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。`\ref`・`\pageref` の shim は robust で、hyperref の星付き（`\ref*`。subcaption の `\subref` が使う）も通す。hyperref は draft にしない（リンクの色が colour stack として run に載る。begin-document で開く PDF は boot が fork ごとに複製する）。
 - `\cleardoublepage` や jsclasses parity clear の扱い。
 - `\@starttoc`、`\bibitem`、`\lbibitem`、`addcontentsline` / `addtocontents` の捕捉。
 - geometry、float spacing、footnote rule、header/footer job に必要な値の測定。
@@ -93,7 +125,7 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 
 ## 3.4 daemon protocol
 
-通信は localhost TCP 上の行指向 protocol である。JSON payload は長さ付きで送られる。
+通信は localhost TCP（Windows は名前付きパイプ、3.2a）上の行指向 protocol である。JSON payload は長さ付きで送られる。
 
 **Node -> daemon**
 
@@ -115,13 +147,13 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 | `GEO` | paper/text/float/footnote などの geometry |
 | `TWIN` | twin math font の glyph metrics |
 | `GALLEY` | block の node-list 抽出結果 |
-| `CKPT` | checkpoint 昇格通知と、その lineage が最後の回収で測った live heap・回収にかかった時間 |
+| `CKPT` | checkpoint 昇格通知と、その lineage が最後の回収で測った live heap・回収にかかった時間。Windows ではその process の private bytes も添える |
 | `FORKED` | 子 process pid 通知 |
 | `DONE` | RENDER PDF 完了通知 |
 | `CAPTUREMISS` | capture が無い、または編集世代が一致しないため fallback を要求 |
 | `PONG` | 生存応答 |
 
-JOB の子だけが `tdom_wait()` から抜け、`tex.print()` で挿入された block source を TeX に読ませる。親 checkpoint は待機 loop に残る。
+JOB の子だけが `tdom_wait()` から抜け、block source を TeX に読ませる。block source は process が動いている folder（通常は作業ディレクトリ）の子プロセスごとのファイル（`tdom-body-<pid>.tex`）に書き、相対名 `./tdom-body-<pid>.tex` を `\@@input` で読ませる（`tdom_body_input`）。本文を読み終える前に終わった process（新しい編集で止められた、退役した）のファイルは peer の後始末で消す（`peer-accept.js`）。各行は文書を読むときと同じく、読まれる時点で `process_input_buffer` を通るので、本文の命令が途中で登録する callback も後ろの行に効く（LuaTeX-ja の listings は lstlisting の始まりで登録し、和文の字間と色をそこで付ける）。相対名なので作業ディレクトリの path の文字（Windows の短い名前の `~`、`%`、`#`、`$NAME`、`"`、連続した空白）は TeX に渡らない（絶対 path で渡していたときは、名前が変わって file が見つからず、全 block が組めなくて opaque に落ちた）。名前は 1 文字ずつ category 12 の token にして渡す（`tdom_sprint_name`）。読み終えたファイルは消す。書けないときと隔離組版（`inject_raw`）は、従来どおり各行を前もって callback に通して `tex.print()` する。親 checkpoint は待機 loop に残る。
 
 ## 3.5 galley
 
@@ -196,7 +228,7 @@ foreground verification の現在の初期 budget は、galley divergence 用が
 - `\topskip`、`\maxdepth`、`\skip\footins`、footnote rule。脚注区切りの幅・伸縮は各ページの最初の脚注で一度だけ改ページ判断へ計上する。
 - LaTeX float placement の主要経路。
 - `\newpage` / `\clearpage` などの eject marker。
-- raggedbottom / flushbottom の glue distribution。
+- raggedbottom / flushbottom の glue distribution。LuaTeX-ja の `\fnfixbottom`（jsclasses が立てる）が真なら、脚注のある頁は `\skip\footins` の前に `\vskip\z@\@plus.0001fil` を置き、`\@textbottom` を置かない（lltjcore.sty の `\@makecol` の patch と同じ。脚注は本文の直後ではなく版面の下端に来る）。driver が `fnfixbottom` を測る。
 - `\enlargethispage` の本文組版高とstar版の縮小。計測driverはmarkerを記録し、実際に出力するisolated childではLaTeXの元命令を使う。通常ページの紙面高・フッター位置は維持する。
 - page boundary snapshot による incremental rebuild と page reuse。
 

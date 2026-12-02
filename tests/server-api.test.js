@@ -282,7 +282,9 @@ test('a stream that takes cuts gets each page\'s list as its change from the one
   // the viewer's own way of putting the lists in place
   const APP = (await import('node:fs')).readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   const from = APP.indexOf('const streamLists = new Map();');
-  const resolveStreamLists = Function(`${APP.slice(from, APP.indexOf('\n}\n', APP.indexOf('function resolveStreamLists(')) + 3)}; return resolveStreamLists;`)();
+  // (with the store of the outlines a list carries, which it fills as it goes)
+  const outlines = APP.slice(APP.indexOf('const outlinePaths = new Map();'), APP.indexOf('\n}\n', APP.indexOf('function rememberOutlines(')) + 3);
+  const { resolveStreamLists, outlinePaths } = Function(`${outlines}\n${APP.slice(from, APP.indexOf('\n}\n', APP.indexOf('function resolveStreamLists(')) + 3)}; return { resolveStreamLists, outlinePaths };`)();
   const post = (body) => fetch(`${base}/edit`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }).then((res) => res.json());
@@ -296,6 +298,11 @@ test('a stream that takes cuts gets each page\'s list as its change from the one
   const forms = [];
   const bytes = [];
   let previous = null;
+  const cutForm = new WeakMap(); // a list -> whether it came as its change
+  const held = new Map(); // page -> the list the stream last carried for it
+  const heldBefore = new WeakMap(); // a keystroke's list -> the page's list before it
+  let keptChecks = 0;
+  let lastCutBytes = null;
   for (let key = 0; key < 4; key++) {
     const answer = await post({ start: at + key, end: at + key, text: 'x' });
     assert.ok(Array.isArray(answer.patches), 'the answer of an edit is the report with plain lists');
@@ -306,17 +313,35 @@ test('a stream that takes cuts gets each page\'s list as its change from the one
     for (let i = seenCuts; i <= c; i++) {
       const sent = lists(cuts.events[i].msg).map((list) => list.commands);
       for (const value of sent) forms.push(Array.isArray(value) ? 'plain' : Array.isArray(value.all) ? 'all' : 'cut');
+      for (const list of lists(cuts.events[i].msg)) {
+        cutForm.set(list, !Array.isArray(list.commands) && !Array.isArray(list.commands?.all));
+        // (what the stream held for the page when this list came: async repaints between two keys included)
+        if (i === c) heldBefore.set(list, held.get(list.page) ?? null);
+      }
       assert.equal(resolveStreamLists(cuts.events[i].msg), true, `event ${i} of the stream could be put together`);
+      for (const list of lists(cuts.events[i].msg)) held.set(list.page, list);
     }
     for (let i = seenPlain; i <= p; i++) for (const list of lists(plain.events[i].msg)) assert.ok(Array.isArray(list.commands), 'a stream that did not ask gets plain lists');
+    // (an outline travels once on a stream that takes cuts: the list names it, the viewer holds it)
+    const plainLists = lists(plain.events[p].msg);
+    lists(cuts.events[c].msg).forEach((list, i) => {
+      if (!plainLists[i]?.outlines) return;
+      list.outlines = Object.fromEntries(Object.keys(plainLists[i].outlines).map((id) => [id, outlinePaths.get(id)]));
+    });
     assert.deepEqual(cuts.events[c].msg, plain.events[p].msg, 'put together, the event is the plain one');
     assert.deepEqual(lists(plain.events[p].msg), answer.patches.filter((patch) => patch.type === 'replace-page').map((patch) => patch.displayList));
     bytes.push([plain.events[p].text.length, cuts.events[c].text.length]);
-    // the commands a keystroke did not change are the objects held from the event before
+    // the commands a keystroke did not change are the objects held from the
+    // event before, where the list came as its change (a page whose foot
+    // turns into the provisional folio while its header job is pending
+    // changes at both ends and travels whole: server.js streamListJson)
     const now = lists(cuts.events[c].msg)[0];
-    if (previous && now && previous.page === now.page) {
-      const kept = now.commands.filter((command) => previous.commands.includes(command)).length;
+    const before = now && heldBefore.get(now);
+    if (before && cutForm.get(now)) {
+      const kept = now.commands.filter((command) => before.commands.includes(command)).length;
       assert.ok(kept > now.commands.length / 2, `${kept} of ${now.commands.length} commands are the ones held`);
+      keptChecks++;
+      lastCutBytes = [plain.events[p].text.length, cuts.events[c].text.length];
     }
     previous = now ?? previous;
     seenPlain = p + 1;
@@ -325,8 +350,8 @@ test('a stream that takes cuts gets each page\'s list as its change from the one
   assert.ok(forms.includes('all'), 'the first list of a page travels whole');
   assert.ok(forms.includes('cut'), `later ones as cuts: ${forms.join(' ')}`);
   assert.ok(!forms.includes('plain'), 'a stream that asked gets no plain list');
-  const last = bytes.at(-1);
-  assert.ok(last[1] < last[0] / 2, `a later keystroke's event is much smaller as a cut: ${JSON.stringify(bytes)}`);
+  assert.ok(keptChecks >= 1, 'a keystroke after the first came as its change');
+  assert.ok(lastCutBytes[1] < lastCutBytes[0] / 2, `a later keystroke's event is much smaller as a cut: ${JSON.stringify(bytes)}`);
   // a list that does not continue what is held is refused (the viewer then takes a new stream)
   const forged = { kind: 'patches', patches: [{ type: 'replace-page', displayList: { page: previous.page, commands: { n: 999999, base: 123456, of: 1, head: 0, tail: 0, mid: [] } } }] };
   assert.equal(resolveStreamLists(forged), false);

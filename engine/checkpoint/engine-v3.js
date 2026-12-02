@@ -44,10 +44,11 @@
 // into an SVG chunk, swapped in asynchronously.
 
 import net from 'node:net';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureShim } from './forkshim.js';
+import { daemonListenArgs, daemonEndpointLua } from '../proc.js';
 import { bootRoot as bootRootHelper } from './boot-root.js';
 import { acceptPeer } from './peer-accept.js';
 import { handlePeerMessage } from './peer-message.js';
@@ -84,7 +85,7 @@ import { sourceClosure } from './closure.js';
 import { mayCaptureNativeBlock, mayNeedRender, releaseRenderHold } from './render-hold.js';
 import { collectFrozenBlockIds, collectFrozenBlocks } from './frozen-blocks.js';
 import { queueIsolatedRender, renderIsolatedBlock } from './isolated-render.js';
-import { PAPER_EDITOR_MS, preemptResidentRenders, queueRender as queueRenderHelper, typedInBurst } from './render-pump.js';
+import { preemptResidentRenders, queueRender as queueRenderHelper } from './render-pump.js';
 import { startResidentRender, supersededLanding } from './resident-render.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
@@ -117,7 +118,7 @@ import { pageHfSig } from './header-footer.js';
 import { buildPagePatches } from './page-patches.js';
 import { adoptGalleyBlock, exactFallbackEligible, exitStateVec, galleyIdentityHash } from './galley-adoption.js';
 import { cropRenderTargets } from './render-chunks.js';
-import { checkpointBudgetFor, checkpointKeepSet, memoryCheckpointCeiling, nearestCheckpoint,
+import { checkpointBudgetFor, checkpointKeepSet, checkpointMemoryFloorKb, memoryCheckpointCeiling, nearestCheckpoint,
   nextTypesetCost,
   gridMissingBoundaries,
 } from './checkpoint-selection.js';
@@ -150,6 +151,8 @@ import {
 import { scheduleStructuredReprobe as scheduleStructuredReprobeHelper } from './structured-reprobe.js';
 import { teardownResidentTree } from './teardown-tree.js';
 import {
+  DRIVER_BOOT_FILE,
+  buildDriverBoot,
   buildDriverSource,
   buildStateJobBody,
   buildVolatilePrelude,
@@ -866,8 +869,8 @@ export class CheckpointEngine {
   async #ensureServer() {
     if (this.server) return;
     this.server = net.createServer((sock) => this.#accept(sock));
-    await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    this.port = this.server.address().port;
+    await new Promise((resolve) => this.server.listen(...daemonListenArgs(), resolve));
+    this.port = daemonEndpointLua(this.server);
   }
 
   #accept(sock) {
@@ -909,6 +912,13 @@ export class CheckpointEngine {
     // offsets so the glyphs emitted by that later block remain editable.
     const edit = instrumentEditRegions(preamble, { baseId: 1_000_000 });
     this.preambleEditRegions = edit.regions;
+    // (the paths travel in a Lua file beside the driver, not in TeX source)
+    writeFileSync(path.join(this.workDir, DRIVER_BOOT_FILE), buildDriverBoot({
+      daemonPath: path.join(DIR, 'daemon.lua'),
+      port: this.port,
+      workDir: this.workDir,
+      counters: this.counters,
+    }));
     return buildDriverSource({
       preamble: edit.text,
       daemonPath: path.join(DIR, 'daemon.lua'),
@@ -1054,22 +1064,13 @@ export class CheckpointEngine {
       // CAPTURE; the pump holds that one the same way, render-pump.js.)
       const pause = (this.editGapMs ?? 0) > 400 && !(this.keystrokePending > 0);
       const holdable = this.#holdableRender(block);
-      // Keys closer together than the picture takes, in a block the page
-      // shows composed: no RENDER beside this JOB, the pump makes the
-      // picture when the typing pauses (render-pump.js typedInBurst).
-      const ownKeystroke = !override && !advance && block.sourceChanged && this.updating && !this.bgActive;
-      const burst = ownKeystroke && holdable && typedInBurst(this, block);
-      if (ownKeystroke) {
-        block.renderDeferred = burst;
-        if (burst && this.renderStats) this.renderStats.burstSkipped = (this.renderStats.burstSkipped ?? 0) + 1;
-      }
-      const hold = holdable && !burst && !this.heldRenders?.has(block.id);
+      const hold = holdable && !this.heldRenders?.has(block.id);
       // TDOM_TRACE_RENDER=1: whether the edited block's exact RENDER left with its JOB, and why not
       if (process.env.TDOM_TRACE_RENDER && block.sourceChanged && block.needsRender && this.updating) {
         console.error('[early-render]', block.id, JSON.stringify({
           override: !!override, advance, capture: capture !== '-', mayCapture: mayCaptureNativeBlock(block),
           vstale: !!ck.vstale, bgActive: !!this.bgActive, already: this.earlyRenderUpdate === this.updateSeq,
-          holdable, heldInFlight: !!this.heldRenders?.has(block.id), pause, gap: this.editGapMs, burst,
+          holdable, heldInFlight: !!this.heldRenders?.has(block.id), pause, gap: this.editGapMs,
         }));
       }
       if (!override && !advance && !(capture !== '-' && mayCaptureNativeBlock(block)) &&
@@ -1109,14 +1110,16 @@ export class CheckpointEngine {
         this.walkRetainedAt += galley.furnitureMs ?? 0;
       }
       this.confirmedLiveHeapKb = Math.max(this.confirmedLiveHeapKb || 0, nextCheckpoint.gcFloorKb || 0);
+      // (Windows: every clone is charged its parent's whole private memory)
+      this.cloneChargeKb = Math.max(this.cloneChargeKb || 0, nextCheckpoint.chargeKb || 0);
       // the live heap is first known here, during the boot walk, and it
       // grows with the document: keep the checkpoint budget inside memory
-      if (this.confirmedLiveHeapKb > (this.budgetedHeapKb || 0) * 1.1) {
-        this.budgetedHeapKb = this.confirmedLiveHeapKb;
+      if (this.#memoryFloorKb() > (this.budgetedHeapKb || 0) * 1.1) {
+        this.budgetedHeapKb = this.#memoryFloorKb();
         const bounded = checkpointBudgetFor(this.blocks.length, {
           ceiling: this.checkpointCeiling,
           pageCount: this.canonicalPageCount,
-          heapFloorKb: this.confirmedLiveHeapKb,
+          heapFloorKb: this.#memoryFloorKb(),
         });
         if (bounded < this.maxCheckpoints) {
           this.maxCheckpoints = bounded;
@@ -2869,7 +2872,16 @@ export class CheckpointEngine {
   /** True while memory, not the document, bounds the checkpoint budget (a
    * preamble holding more than a gigabyte live on a 16 GB machine). */
   #memoryBound() {
+    // (the live heap alone, on every platform: the Windows clone charge only
+    // lowers the checkpoint budget. Counting it here kept the shipping chain
+    // from ever starting under a ceiling of 64 on a 16 GB machine.)
     return memoryCheckpointCeiling(this.confirmedLiveHeapKb) < this.checkpointCeiling;
+  }
+
+  /** What one more checkpoint may cost: the live Lua heap a fork comes to
+   * own, or on Windows the private memory every clone is charged at once. */
+  #memoryFloorKb() {
+    return checkpointMemoryFloorKb(this);
   }
 
   /** The shipping chain is a second lineage of forks with heaps of its own,
@@ -2906,16 +2918,6 @@ export class CheckpointEngine {
   /** The viewer asked for canonical pixels of the current revision. */
   noteDisplayDemand() {
     return noteDisplayDemandHelper(this, (t, c) => this.#shipUpdate(t, c));
-  }
-
-  /**
-   * A viewer read the glyph places of a block's picture (/chunk-glyphs): an
-   * editor is open on the paper, or a click is opening one. For a while the
-   * block typed into gets its picture beside every keystroke again
-   * (render-pump.js typedInBurst).
-   */
-  notePaperEditor() {
-    this.paperEditorUntil = Date.now() + PAPER_EDITOR_MS;
   }
 
   #noteShipActivity() {
@@ -2989,7 +2991,7 @@ export class CheckpointEngine {
       this.maxCheckpoints = checkpointBudgetFor(this.blocks.length, {
         ceiling: this.checkpointCeiling,
         pageCount: this.canonicalPageCount,
-        heapFloorKb: this.confirmedLiveHeapKb,
+        heapFloorKb: this.#memoryFloorKb(),
       });
       if (this.maxCheckpoints !== prior) {
         this.checkpointKeepCache = null;
