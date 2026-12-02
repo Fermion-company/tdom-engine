@@ -90,7 +90,10 @@ function parseOps(ops, pageH) {
       // TJ array: count glyphs across hex/literal strings
       let n = 0;
       for (const h of m[1].matchAll(/<([0-9a-fA-F\s]*)>/g)) {
-        n += Math.floor(h[1].replace(/\s/g, '').length / 4);
+        // (two hex digits a glyph in a one-byte font: a lone math symbol of
+        // a Type 1 font, `[<19>]TJ`, is one glyph, not none)
+        const digits = h[1].replace(/\s/g, '').length;
+        n += digits ? Math.max(1, Math.floor(digits / 4)) : 0;
       }
       for (const l of m[1].matchAll(/\(((?:[^()\\]|\\.)*)\)/g)) n += l[1].length;
       if (n > 0) runs.push({ x: tmX, y: pageH - tmY, n });
