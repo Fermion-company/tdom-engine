@@ -97,7 +97,7 @@ POSIX の子と違う点と、その扱いは次のとおりである。
 path の扱い（全 OS 共通）: engine の work directory は利用者の folder の下にあり、空白、和文、`~`（Windows の短い名前）、`%`、`#`、`{`、`}`、連続した空白を含みうる。TeX の source に書いた path は TeX が字句として読むので、これらの文字で壊れる。engine は path を TeX の source に書かない。
 
 - driver の起動: daemon の path と work directory は Lua の file（resident は `tdom-boot.lua`、shipping は `tdom-ship-boot.lua`。`buildDriverBoot`・`luaLiteral`）に Lua の文字列として書き、driver は bare name で `dofile` する（TeX は work directory で起動する）。
-- TeX に読ませる file 名（本文の `tdom-body-<pid>.tex`、shipping の `feed-uN.tex`）: 名前を 1 文字ずつ category 12 の token にして `tex.sprint` する（`token.create(c, 12)`。空白も 12。`tdom_sprint_name`）。TeX の字句解析を通らないので、どの文字も意味を持たず、連続した空白も減らない。catcode table -2 で文字列として渡すと字句解析は通るため、連続した空白が 1 つになり file が見つからなかった。UTF-8 でない名前だけは -2 の文字列で渡す。残る制約は TeX と kpathsea のもの: `"` は `\input` の名前に入れられない（Windows の file 名には使えない文字）。`$` の後ろが定義済みの環境変数・texmf 変数の名前だと kpathsea が展開する（未定義なら文字のまま）。
+- TeX に読ませる file 名: 本文の `tdom-body-<pid>.tex` は process が動いている folder（`lfs.currentdir()`）に書き、相対名 `./tdom-body-<pid>.tex` で読ませる。利用者の folder 名は TeX にも kpathsea にも渡らない。shipping の `feed-uN.tex` は絶対 path のまま渡す（SyncTeX の入力名を work directory からの相対位置で feed に対応付けているため。`shipping.js`）。どちらの名前も 1 文字ずつ category 12 の token にして `tex.sprint` する（`token.create(c, 12)`。空白も 12。`tdom_sprint_name`）。TeX の字句解析を通らないので、どの文字も意味を持たず、連続した空白も減らない。catcode table -2 で文字列として渡すと字句解析は通るため、連続した空白が 1 つになり file が見つからなかった。UTF-8 でない名前だけは -2 の文字列で渡す。絶対 path で渡す feed に残る制約は TeX と kpathsea のもの: `"` は `\input` の名前に入れられない（Windows の file 名には使えない文字）。`$` の後ろが定義済みの環境変数・texmf 変数の名前だと kpathsea が展開する（未定義なら文字のまま）。
 - 隔離組版の shipout hook が戻る directory: daemon が入った directory を Lua の変数 `TDOM_JOBDIR` で持つ。
 - TeX の主 file（canonical の `canon.tex`、bibliography、style preview）: `-output-directory` の中にあるので bare name で渡す（`texMainFile()`）。LuaTeX は入力 file をまず output directory から探し、directory は option として渡るので字句解析を通らない。log・recorder・SyncTeX に出る名前は従来と同じ full path になる。
 
@@ -153,7 +153,7 @@ Windows 固有: Lua に渡す path は forward slash にする。Poppler の道�
 | `CAPTUREMISS` | capture が無い、または編集世代が一致しないため fallback を要求 |
 | `PONG` | 生存応答 |
 
-JOB の子だけが `tdom_wait()` から抜け、block source を TeX に読ませる。block source は作業ディレクトリの子プロセスごとのファイル（`tdom-body-<pid>.tex`）に書き、`\@@input` で読ませる（`tdom_body_input`）。各行は文書を読むときと同じく、読まれる時点で `process_input_buffer` を通るので、本文の命令が途中で登録する callback も後ろの行に効く（LuaTeX-ja の listings は lstlisting の始まりで登録し、和文の字間と色をそこで付ける）。ファイル名は 1 文字ずつ category 12 の token にして渡すので（`tdom_sprint_name`）、作業ディレクトリの path に TeX の特殊文字（Windows の短い名前の `~`、`%`、`#`）や連続した空白があっても文字のまま読まれる（名前が変わると file が見つからず、全 block が組めなくて opaque に落ちる）。読み終えたファイルは消す。書けないときと隔離組版（`inject_raw`）は、従来どおり各行を前もって callback に通して `tex.print()` する。親 checkpoint は待機 loop に残る。
+JOB の子だけが `tdom_wait()` から抜け、block source を TeX に読ませる。block source は process が動いている folder（通常は作業ディレクトリ）の子プロセスごとのファイル（`tdom-body-<pid>.tex`）に書き、相対名 `./tdom-body-<pid>.tex` を `\@@input` で読ませる（`tdom_body_input`）。本文を読み終える前に終わった process（新しい編集で止められた、退役した）のファイルは peer の後始末で消す（`peer-accept.js`）。各行は文書を読むときと同じく、読まれる時点で `process_input_buffer` を通るので、本文の命令が途中で登録する callback も後ろの行に効く（LuaTeX-ja の listings は lstlisting の始まりで登録し、和文の字間と色をそこで付ける）。相対名なので作業ディレクトリの path の文字（Windows の短い名前の `~`、`%`、`#`、`$NAME`、`"`、連続した空白）は TeX に渡らない（絶対 path で渡していたときは、名前が変わって file が見つからず、全 block が組めなくて opaque に落ちた）。名前は 1 文字ずつ category 12 の token にして渡す（`tdom_sprint_name`）。読み終えたファイルは消す。書けないときと隔離組版（`inject_raw`）は、従来どおり各行を前もって callback に通して `tex.print()` する。親 checkpoint は待機 loop に残る。
 
 ## 3.5 galley
 
