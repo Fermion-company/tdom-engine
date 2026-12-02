@@ -59,7 +59,7 @@ function tdom_ship_boot(port, workdir, private_pdf)
   end
   fk = shim()
   fk.ignore_sigchld()
-  sock = require('socket')
+  sock = fk.transport or require('socket')
   if PRIVATE_PDF and not lfs.attributes(PDFPATH) then
     -- Give every lineage, including documents without hyperref, a concrete
     -- PDF descriptor before the first shipout. An unreferenced empty object

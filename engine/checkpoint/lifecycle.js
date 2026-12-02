@@ -3,6 +3,8 @@ import { clearShipPacing } from './ship-pacing.js';
 import { wakeRescues } from './rescue-scheduling.js';
 import { releaseFurniture } from './canonical-arrival.js';
 import { wakeFurnitureUpdates } from './header-scheduler.js';
+import path from 'node:path';
+import { releasedByProcesses } from '../proc.js';
 
 export async function closeEngine(engine) {
   engine.closed = true;
@@ -66,5 +68,6 @@ export async function closeEngine(engine) {
   // once its preview claim is released, at most 1 s)
   if (engine.hfTask) {
     await Promise.race([Promise.resolve(engine.hfTask).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1000).unref?.())]);
-  }
+  }  // (Windows: the caller may remove the work directory as soon as this returns)
+  await releasedByProcesses(path.join(engine.workDir, 'driver.log'), 3000, path.join(engine.workDir, 'tdomfork.so'));
 }

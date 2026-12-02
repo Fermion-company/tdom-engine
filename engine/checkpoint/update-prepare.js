@@ -5,7 +5,7 @@ import { segmentBody, documentBounds, diffBlocks } from '../segmenter.js';
 import { classifyPreamble, classifyBodyBlock, bodyUsesColumnSwitch, usesVerticalWriting, TATE_PREVIEW_REASON } from './safety.js';
 import { classifyStructuralAliases, classifyStructuralAliasesOfBlocks } from './structural-aliases.js';
 import { firstDirtyIndex, nextEditHold, editPageRenderIds } from './update-helpers.js';
-import { checkpointBudgetFor } from './checkpoint-selection.js';
+import { checkpointBudgetFor, checkpointMemoryFloorKb } from './checkpoint-selection.js';
 import { preserveCheckpointSuffix } from './checkpoint-preservation.js';
 import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
@@ -179,7 +179,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   engine.maxCheckpoints = checkpointBudgetFor(engine.blocks.length, {
     ceiling: engine.checkpointCeiling,
     pageCount: engine.canonicalPageCount,
-    heapFloorKb: engine.confirmedLiveHeapKb,
+    heapFloorKb: checkpointMemoryFloorKb(engine),
   });
   for (const id of diff.removed) {
     unindexBlock(id);

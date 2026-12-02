@@ -1,5 +1,5 @@
 // The checkpoint and shipping trees share one verified LuaTeX fork shim.
-import { execFile } from 'node:child_process';
+import { execFile } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs';
@@ -29,7 +29,11 @@ function context(options) {
     sourceDir: DIR, log: (line) => console.error(`[tdom-shim] ${line}`), now: Date.now,
     ...options, attempts: [],
   };
-  ctx.src = path.join(ctx.sourceDir, 'tdomfork.c');
+  // Windows clones the process with ntdll instead of fork(): another source,
+  // the same Lua API. The library keeps the name tdomfork.so there as well
+  // (LoadLibrary takes a full path with any extension), so the daemons and
+  // the file lists that name it are the same on every platform.
+  ctx.src = path.join(ctx.sourceDir, ctx.platform === 'win32' ? 'tdomfork-win.c' : 'tdomfork.c');
   ctx.sourceHash = createHash('sha256').update(ctx.fs.readFileSync(ctx.src)).digest('hex');
   ctx.deadline = ctx.now() + 60_000;
   return ctx;
@@ -111,7 +115,28 @@ async function* sdkCandidates(ctx) {
   }
 }
 
+// A Windows user has no C compiler: the packaged library is the normal case
+// there, and this build serves packaging and development machines (MinGW).
+async function compileWindows(ctx, pending, validate) {
+  for (const compiler of ['gcc', 'clang', 'cc']) {
+    try {
+      await attempt(ctx, 'compile', compiler, async () => {
+        await ctx.exec(compiler, ['-O2', '-shared', '-static-libgcc', '-o', pending, ctx.src], {
+          env: ctx.env, timeout: timeout(ctx, 30_000), killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
+        });
+        if (validate) await verify(ctx, pending);
+      });
+      return;
+    } catch {
+      ctx.fs.rmSync(pending, { force: true });
+      if (ctx.now() >= ctx.deadline) break;
+    }
+  }
+  throw new ShimUnavailableError(ctx);
+}
+
 async function compile(ctx, pending, validate) {
+  if (ctx.platform === 'win32') return compileWindows(ctx, pending, validate);
   for await (const sdk of sdkCandidates(ctx)) {
     try {
       await attempt(ctx, 'compile', sdk || 'default', async () => {
@@ -147,6 +172,10 @@ async function obtainShim(workDir, options) {
   const prebuilt = path.join(ctx.sourceDir, 'prebuilt', `tdomfork-${ctx.platform}-${ctx.arch}.so`);
   const pending = `${so}.tmp-${process.pid}-${randomUUID()}`;
   try {
+    // Windows cannot replace a library a running process has loaded (the
+    // tree a reboot is about to end still holds it): a checked cache of the
+    // current source is used as it is.
+    if (ctx.platform === 'win32' && await stamped(ctx, so, 'cache')) return so;
     if (await stamped(ctx, prebuilt, 'prebuilt')) {
       try {
         await attempt(ctx, 'install', prebuilt, async () => {

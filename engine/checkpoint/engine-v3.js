@@ -44,10 +44,11 @@
 // into an SVG chunk, swapped in asynchronously.
 
 import net from 'node:net';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from '../fs.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureShim } from './forkshim.js';
+import { daemonListenArgs, daemonEndpointLua } from '../proc.js';
 import { bootRoot as bootRootHelper } from './boot-root.js';
 import { acceptPeer } from './peer-accept.js';
 import { handlePeerMessage } from './peer-message.js';
@@ -117,7 +118,7 @@ import { pageHfSig } from './header-footer.js';
 import { buildPagePatches } from './page-patches.js';
 import { adoptGalleyBlock, exactFallbackEligible, exitStateVec, galleyIdentityHash } from './galley-adoption.js';
 import { cropRenderTargets } from './render-chunks.js';
-import { checkpointBudgetFor, checkpointKeepSet, memoryCheckpointCeiling, nearestCheckpoint,
+import { checkpointBudgetFor, checkpointKeepSet, checkpointMemoryFloorKb, memoryCheckpointCeiling, nearestCheckpoint,
   nextTypesetCost,
   gridMissingBoundaries,
 } from './checkpoint-selection.js';
@@ -866,8 +867,8 @@ export class CheckpointEngine {
   async #ensureServer() {
     if (this.server) return;
     this.server = net.createServer((sock) => this.#accept(sock));
-    await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    this.port = this.server.address().port;
+    await new Promise((resolve) => this.server.listen(...daemonListenArgs(), resolve));
+    this.port = daemonEndpointLua(this.server);
   }
 
   #accept(sock) {
@@ -1100,14 +1101,16 @@ export class CheckpointEngine {
         this.walkRetainedAt += galley.furnitureMs ?? 0;
       }
       this.confirmedLiveHeapKb = Math.max(this.confirmedLiveHeapKb || 0, nextCheckpoint.gcFloorKb || 0);
+      // (Windows: every clone is charged its parent's whole private memory)
+      this.cloneChargeKb = Math.max(this.cloneChargeKb || 0, nextCheckpoint.chargeKb || 0);
       // the live heap is first known here, during the boot walk, and it
       // grows with the document: keep the checkpoint budget inside memory
-      if (this.confirmedLiveHeapKb > (this.budgetedHeapKb || 0) * 1.1) {
-        this.budgetedHeapKb = this.confirmedLiveHeapKb;
+      if (this.#memoryFloorKb() > (this.budgetedHeapKb || 0) * 1.1) {
+        this.budgetedHeapKb = this.#memoryFloorKb();
         const bounded = checkpointBudgetFor(this.blocks.length, {
           ceiling: this.checkpointCeiling,
           pageCount: this.canonicalPageCount,
-          heapFloorKb: this.confirmedLiveHeapKb,
+          heapFloorKb: this.#memoryFloorKb(),
         });
         if (bounded < this.maxCheckpoints) {
           this.maxCheckpoints = bounded;
@@ -2860,7 +2863,16 @@ export class CheckpointEngine {
   /** True while memory, not the document, bounds the checkpoint budget (a
    * preamble holding more than a gigabyte live on a 16 GB machine). */
   #memoryBound() {
+    // (the live heap alone, on every platform: the Windows clone charge only
+    // lowers the checkpoint budget. Counting it here kept the shipping chain
+    // from ever starting under a ceiling of 64 on a 16 GB machine.)
     return memoryCheckpointCeiling(this.confirmedLiveHeapKb) < this.checkpointCeiling;
+  }
+
+  /** What one more checkpoint may cost: the live Lua heap a fork comes to
+   * own, or on Windows the private memory every clone is charged at once. */
+  #memoryFloorKb() {
+    return checkpointMemoryFloorKb(this);
   }
 
   /** The shipping chain is a second lineage of forks with heaps of its own,
@@ -2970,7 +2982,7 @@ export class CheckpointEngine {
       this.maxCheckpoints = checkpointBudgetFor(this.blocks.length, {
         ceiling: this.checkpointCeiling,
         pageCount: this.canonicalPageCount,
-        heapFloorKb: this.confirmedLiveHeapKb,
+        heapFloorKb: this.#memoryFloorKb(),
       });
       if (this.maxCheckpoints !== prior) {
         this.checkpointKeepCache = null;

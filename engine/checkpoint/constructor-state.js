@@ -124,6 +124,7 @@ export function initializeEngineState(
   engine.checkpointKeepCache = null;
   engine.checkpointHotFloorMs = 1;
   engine.confirmedLiveHeapKb = 0;
+  engine.cloneChargeKb = 0;
   engine.budgetedHeapKb = 0;
   engine.calibrateInitialHeap = false;
 

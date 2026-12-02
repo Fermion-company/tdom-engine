@@ -15,8 +15,8 @@
 // engine can promise.
 
 import http from 'node:http';
-import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFile, texMainFile } from './engine/proc.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from './engine/fs.js';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -316,7 +316,7 @@ async function compilePreviewPdf(source) {
     const tex = path.join(work, 'preview.tex');
     writeFileSync(tex, body.replace(/\r\n?/g, '\n'), 'utf8');
     try {
-      await execFileP('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-output-directory', work, tex], {
+      await execFileP('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-output-directory', work, texMainFile(tex)], {
         cwd: path.join(ROOT, 'samples'),
         timeout: 60_000,
         env: {

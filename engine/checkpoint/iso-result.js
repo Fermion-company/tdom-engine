@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from '../fs.js';
 import { cropSvg, cropSvgAt } from './util/svg.js';
 import { renderIsoPages } from './iso-pages.js';
 import { IsoPageCache } from './iso-page-cache.js';

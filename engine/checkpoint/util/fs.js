@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../proc.js';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
 function resolveFont(name) {

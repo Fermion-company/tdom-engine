@@ -64,7 +64,7 @@ page count mismatch は report されるが、それだけで即座に文書全�
 | footnote splitting | page builder は footnote を扱うが、TeX と同じ分割を完全再現する実装ではない |
 | float placement | 代表的な placement は扱うが、package が output routine を置き換える場合は rescue/opaque 側 |
 | shell escape | resident root は `tdomfork.c` の読み込みに `--shell-escape` を使う。canonical/isolated compile は shell-escape flag を渡さない |
-| POSIX fork | resident daemon は `tdomfork.c` に依存するため、ネイティブ Windows 実行は現在の対象外 |
+| Windows | resident daemon は `tdomfork-win.c` のプロセス複製で動く（docs/03 §3.2a）。複製先は別の program を起動できないので、shell escape で外部 command を呼ぶ block は resident で組めない |
 | external tools | `lualatex`、`pdftocairo`、`pdftotext`、`pdfinfo` の有無で canonical 取得範囲が変わる |
 | shipping chain | `TDOM_SHIP=1` のときだけ動く。hyperref 系のように root が ship 前に PDF を開く文書では無効化され、cold canonical が表示を持つ |
 

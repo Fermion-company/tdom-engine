@@ -14,12 +14,12 @@
 // consumed by EARLIER pages).
 
 import net from 'node:net';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcesses, WINDOWS } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync,
-} from 'node:fs';
+} from '../fs.js';
 import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -38,7 +38,9 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 // (.ind, made by canonical's makeindex) keeps \printindex pages identical to
 // canonical; without it the baseline would end short of the index.
 const SHIP_SEED_EXTENSIONS = ['aux', 'toc', 'lof', 'lot', 'out', 'ind'];
-const luaStr = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+// (a Windows path goes into the driver with forward slashes: the daemon hands
+// the work directory back to TeX in \input, where a backslash starts a command)
+const luaStr = (s) => (WINDOWS ? s.replace(/\\/g, '/') : s.replace(/\\/g, '\\\\')).replace(/'/g, "\\'");
 const PLAIN_EDIT_UNSAFE = /[\\{}$%&#^_\r\n]/;
 const DOCUMENT_EFFECT_UNSAFE = /\\(?:catcode|every(?:par|job|cr|math|display)|output|directlua|latelua|newwrite|openout|write|immediate|special|pdfextension|shipout)\b/;
 const INPUT_IDENTITY_UNSAFE = /\\(?:jobname|inputlineno|everyeof|endinput|CurrentFile|currfilename)\b/;
@@ -338,8 +340,8 @@ export class ShippingChain {
     if (this.server) return;
     await new Promise((resolve) => {
       this.server = net.createServer((sock) => this.#accept(sock));
-      this.server.listen(0, '127.0.0.1', () => {
-        this.port = this.server.address().port;
+      this.server.listen(...daemonListenArgs(), () => {
+        this.port = daemonEndpointLua(this.server);
         resolve();
       });
     });
@@ -1460,5 +1462,7 @@ export class ShippingChain {
       this.server = null;
       await new Promise((resolve) => server.close(resolve));
     }
+    // (Windows: the chain's directory can be removed once this returns)
+    await releasedByProcesses(path.join(this.workDir, 'driver-ship.log'), 3000, path.join(this.workDir, 'tdomfork.so'));
   }
 }
