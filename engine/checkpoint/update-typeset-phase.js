@@ -1,11 +1,10 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { hasDefinitionEdit, editPageRenderIds } from './update-helpers.js';
+import { hasDefinitionEdit } from './update-helpers.js';
 import { flushVanishedLabels, labelReferenceCandidates, pushLabelDependencies } from './reference-deps.js';
 import { push2, resolvedInGalley, vecLocalsEqual } from './util/galley.js';
 import { canDeferPlainVerification, sameClearpageContinuation } from './plain-preview.js';
-import { prepareUnpaintedFormula } from './stream.js';
 import { chunkTargets } from './chunk-targets.js';
 
 export async function runUpdateTypesetPhase(engine, {
@@ -87,13 +86,9 @@ export async function runUpdateTypesetPhase(engine, {
   let lastDisplay = lastDirty;
   const displayReplay = new Set();
   if (engine.previewPolicy === 'structured' && engine.foregroundRenderIds) {
-    const canCompose = !defEdit && engine.chunks.outlines?.size > 0;
-    const mathNeighbours = canCompose
-      ? new Set(editPageRenderIds(engine.blocks, engine.pages, dirtySource, { includeAdjacent: true })) : null;
     for (let k = 0; k < engine.blocks.length; k++) {
       const block = engine.blocks[k];
       if (!block.needsRender) continue;
-      if (mathNeighbours?.has(block.id) && !dirtySource.has(block.id) && prepareUnpaintedFormula(block, engine.chunks)) continue;
       if (!engine.foregroundRenderIds.has(block.id)) continue;
       if (!chunkTargets(block).some(target => engine.chunks.get(target.key)?.forGalley !== block.galleyHash)) continue;
       // RENDER can use a retained input directly; it needs no foreground
@@ -521,17 +516,18 @@ export async function runUpdateTypesetPhase(engine, {
     const prov = paginateNow();
     const toc = computeToc(prov);
     if (toc.hash === engine.tocHash) break;
-    // An edit whose own pages show no table of contents (a line added in
-    // chapter five moves the headings after it to other pages) leaves it
-    // owed: once the typing is quiet the scheduler queues the settle pass
-    // that runs this same fixed point (background-scheduler.js,
-    // chain-pass.js chainAfterPass). On a 72-page book with a table of
-    // contents it took 0.5 to 3.7 s of the keystroke that added a line, and
-    // every keystroke behind it waited. (Not queued now: chain work pending
-    // in front of the paragraph typed in sends every later keystroke back to
-    // verifying the paragraph after it before it is shown.)
+    // An edit of anything but the table of contents itself (a heading typed
+    // into, a line that moves the headings after it to other pages) is shown
+    // at once and leaves the table owed: once the typing is quiet the
+    // scheduler queues the settle pass that runs this same fixed point
+    // (background-scheduler.js, chain-pass.js chainAfterPass). On a 72-page
+    // book it took 0.5 to 3.7 s of the keystroke that added a line, and a
+    // heading typed into on the page of the table waited 74 to 128 ms of it
+    // with every key. (Not queued now: chain work pending in front of the
+    // paragraph typed in sends every later keystroke back to verifying the
+    // paragraph after it before it is shown.)
     if (pass === 0 && deferToc && engine.blocks.some((block) => block.consumesToc) &&
-        !tocShownWithEdit(prov, engine.blocks, dirtySource)) {
+        !engine.blocks.some((block) => block.consumesToc && dirtySource.has(block.id))) {
       engine.tocOwed = true;
       tocDeferred = true;
       break;
@@ -574,18 +570,3 @@ export async function runUpdateTypesetPhase(engine, {
   engine._typesetResult = { dirtyBlocks, depDirty, changedLabels, typesetCount, forkMs, fgStop, verdict, cold };
 }
 
-/** Whether a page that shows a block of `dirtySource` also shows a block that prints the table of contents. */
-function tocShownWithEdit(pages, blocks, dirtySource) {
-  const consumers = new Set(blocks.filter((block) => block.consumesToc).map((block) => block.id));
-  for (const page of pages) {
-    const ids = new Set((page.draw ?? []).map((draw) => draw.u?.blockId).filter(Boolean));
-    let edited = false;
-    let toc = false;
-    for (const id of ids) {
-      edited ||= dirtySource.has(id);
-      toc ||= consumers.has(id);
-    }
-    if (edited && toc) return true;
-  }
-  return false;
-}

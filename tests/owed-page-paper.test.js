@@ -20,7 +20,7 @@ import { provisionalViewer, pageList } from './helpers/provisional-viewer.js';
 
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
-const STAGING = span('const listOwesExactInk', '// The text of a line whose exact picture is shown only where it has to be');
+const STAGING = span('const listOwesExactInk', '/** Unified SVG page:');
 const CANON_STATE = span('function updateCanonState', 'function updateBadge');
 
 function fakePage(n) {
@@ -235,7 +235,6 @@ test('only ink can corroborate a disjoint crop on the same sheet', () => {
     { op: 'editbox' },
     { op: 'glyphs', text: 'invisible math', math: 1 },
     { op: 'rule', h: 0 },
-    { op: 'chunk', chunk: 'clipped-out', sy: 0, show: [[500, 500, 10, 10]] },
     { op: 'pending-exact' },
   ]) {
     const viewer = viewerOf(2);
@@ -400,19 +399,6 @@ test('exact paper with a picture-only body is retired when its source block chan
   viewer.updateCanonState(2);
   assert.equal(page.querySelector('img.canon'), null);
   assert.ok(page.classes().includes('awaiting-canonical'));
-});
-
-test('two full-size chunk windows with disjoint visible openings share no paper', () => {
-  const viewer = viewerOf(3);
-  const page = viewer.pageDivs.get(2);
-  const clipped = y => pageList(2, [
-    { ...fragment(0), show: [[72, y, 400, 40]] },
-    { op: 'pending-exact', src: 'b2' },
-  ]);
-  paint(page, clipped(100), 2);
-  viewer.appliedSrcRev = 3;
-  viewer.renderPage(clipped(600));
-  assert.deepEqual(page.children, []);
 });
 
 test('an exact image mounted from the initial snapshot remembers its accepted body list', () => {

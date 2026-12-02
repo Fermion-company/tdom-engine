@@ -5,6 +5,7 @@ import { mapLegacyFont } from './mathmap.js';
 import { walkItemRuns, stableFontKey } from './util/galley.js';
 import { resolveFont } from './util/fs.js';
 import { findCollectionFace } from './font-collection.js';
+import { noteFontOutlines, noteGlyphIndices } from './font-outlines.js';
 
 /**
  * Rewrite the galley's numeric daemon font ids to stable keys BEFORE
@@ -41,7 +42,11 @@ export function normalizeGalleyFonts(galley, { registerFont, diagnostics }) {
 }
 
 export function registerFont(key, meta, { fonts, fontFiles, demotedFamilies }) {
+  // (each galley names the glyph index of the slots its exact runs set)
+  if (meta?.gi) noteGlyphIndices(key, meta.gi);
   if (fonts.has(key)) return;
+  const { gi, ...entry } = meta;
+  meta = entry;
   const base = path.basename(meta.file || meta.name || '');
   const browserLoadable = /\.(otf|ttf)$/i.test(base);
   const legacy = !browserLoadable ? mapLegacyFont(meta.name) : null;
@@ -75,6 +80,11 @@ export function registerFont(key, meta, { fonts, fontFiles, demotedFamilies }) {
     tier = 'none';
   }
   if (demotedFamilies.has(familyKey)) tier = 'none';
+  // Glyphs that only exact pixels may show are drawn from the font file
+  // itself when they can be (exact-synth.js, font-outlines.js): a font
+  // that is never native text is read now, in the background, and any
+  // other the first time one of its glyphs is wanted that way.
+  noteFontOutlines(key, meta, tier !== 'native' || !!meta.mth);
   fonts.set(key, {
     ...meta,
     family: familyKey,

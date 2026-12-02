@@ -170,8 +170,9 @@ export function computeToc(pages, blocks, initialStyle) {
         tlPage.get(`${block.id}:${idx}`) ??
         blockPage.get(block.id) ??
         1;
-      // 4th (destination) argument required by LaTeX 2020-10 and later
-      files[ext].push(`\\contentsline {${tl.l}}{${tl.t}}{${folioText.get(page) ?? page}}{}%`);
+      // 4th argument (LaTeX 2020-10 and later): the destination hyperref
+      // links the entry to, as it wrote it, so the entry is the same link
+      files[ext].push(`\\contentsline {${tl.l}}{${tl.t}}{${folioText.get(page) ?? page}}{${tl.a ?? ''}}%`);
     });
   }
   const contents = {};

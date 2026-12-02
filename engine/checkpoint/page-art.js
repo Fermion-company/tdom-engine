@@ -55,7 +55,7 @@ const MAX_FAILURES = 2;
 const RETRY_MS = 1000;
 const MAX_SUPERSEDED = 20;
 // the pause after the last update (or exact render) before a page-art render
-// starts: render-pump.js BURST_PAUSE_MS, the pause a deferred render waits for
+// starts, longer than the gap between two keys of a burst
 const QUIET_MS = envNum('TDOM_COVER_QUIET_MS', 450);
 const BLEED = 2; // display-list.js EXACT_CHUNK_BLEED_BP
 const SP_PER_BP = 65781.76;

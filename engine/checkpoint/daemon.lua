@@ -852,9 +852,9 @@ end
 -- flag lets the @raw capture skip what the entry capture already recorded.
 tdom_in_acl = false
 
-function tdom_tocline(ext, level, text)
+function tdom_tocline(ext, level, text, anchor)
   if level == '@raw' and tdom_in_acl then return end
-  blk_toclines[#blk_toclines + 1] = { e = ext, l = level, t = text }
+  blk_toclines[#blk_toclines + 1] = { e = ext, l = level, t = text, a = anchor ~= '' and anchor or nil }
   -- stream marker: a tocline's PAGE must come from where it sits in the
   -- node stream, not from its block (one block can span many pages)
   pcall(function()
@@ -1066,9 +1066,12 @@ end
 
 local function note_font(fid)
   if not fid or fid <= 0 then return end
-  blk_fonts[fid] = true
+  -- (the glyph index of each slot an exact run of this block set, for a
+  -- font that has one: encode_runs, tdom_font_report)
+  blk_fonts[fid] = blk_fonts[fid] or {}
   if not seen_fonts[fid] then
     local f = font.getfont(fid) or {}
+    local nz = function(v, plain) if v ~= nil and v ~= plain then return v end end
     seen_fonts[fid] = {
       file = f.filename or '',
       name = f.name or f.fullname or ('font' .. fid),
@@ -1078,8 +1081,31 @@ local function note_font(fid)
       -- OpenType MATH fonts (unicode-math &c.): their glyphs ARE math even
       -- when individually cmap-clean — the fidelity gate keys off this
       mth = (f.mathparameters or f.MathConstants) and 1 or nil,
+      -- what the backend draws a glyph of this font with besides its outline
+      -- (font-outlines.js): the face of a collection, slant and extend in
+      -- the text matrix, a stroked render mode and its line width, characters
+      -- drawn by commands
+      sub = nz(f.subfont, 1) and f.subfont > 1 and f.subfont or nil,
+      sl = nz(f.slant, 0), xt = nz(f.extend, 1000), sq = nz(f.squeeze, 1000),
+      md = nz(f.mode, 0), vf = f.type == 'virtual' and 1 or nil,
+      mw = nz(f.mode, 0) and f.width or nil,
     }
   end
+end
+
+-- A galley's entry for one font: what the engine registers it by, and what
+-- drawing its glyphs from the font file needs. Not part of the galley's
+-- identity (galleyIdentityHash hashes the items, not this table).
+function tdom_font_report(f, slots)
+  local gi, chars = nil, {}
+  for c in pairs(slots or {}) do chars[#chars + 1] = c end
+  if #chars > 0 then
+    table.sort(chars)
+    gi = {}
+    for i, c in ipairs(chars) do gi[2 * i - 1] = c; gi[2 * i] = slots[c] end
+  end
+  return { file = f.file, name = f.name, size = f.size, fmt = f.fmt, mth = f.mth,
+    sub = f.sub, sl = f.sl, xt = f.xt, sq = f.sq, md = f.md, mw = f.mw, vf = f.vf, gi = gi }
 end
 
 local function hex2(v)
@@ -1241,10 +1267,11 @@ local function emit_leader_rule(n, parent, x, dy0, out)
   if not lead or lead.id ~= RULE then return false end
   local w = node.effective_glue(n, parent) or n.width or 0
   if w <= 0 then return false end
+  -- (a running height or depth is the box's, as hlist_out resolves it)
   local h = lead.height or 0
   local d = lead.depth or 0
-  if h < -1073741823 then h = 26214 end
-  if d < -1073741823 then d = 0 end
+  if h < -1073741823 then h = parent and parent.height or 0 end
+  if d < -1073741823 then d = parent and parent.depth or 0 end
   out[#out + 1] = rule_run(lead, x, dy0 - bp(h), w, h, d, node_color(lead))
   return true
 end
@@ -1266,6 +1293,45 @@ local function punctuation_ink(f, ch, cp, n)
   if not box or not ch.index or desc.index ~= ch.index or not factor or factor <= 0 or
       type(box[1]) ~= 'number' or type(box[3]) ~= 'number' or box[1] >= box[3] then return nil end
   return {bp(box[1] * factor), bp(box[3] * factor)}
+end
+
+-- Box leaders (\dotfill, the dots of a table of contents): copies of the
+-- box, placed as hlist_out places them (tex.web §626), in sp from the left
+-- edge of the box around them. Aligned leaders stand on multiples of their
+-- width from that edge; \cleaders and \xleaders share out what is left.
+-- (\gleaders align to the page, which a galley does not know: not drawn.)
+local function emit_leader_boxes(n, parent, x, x0, dy0, out, in_math)
+  local box = leader_rule(n)
+  if not box or (box.id ~= HLIST and box.id ~= VLIST) or n.subtype == 103 then return end
+  local rule_wd = node.effective_glue(n, parent) or 0
+  local leader_wd = box.width or 0
+  if leader_wd <= 0 or rule_wd <= 0 then return end
+  local cur = math.floor((x - x0) * SP2BP + 0.5)
+  rule_wd = rule_wd + 10 -- (compensates for floating-point rounding, as TeX does)
+  local edge = cur + rule_wd
+  local lx = 0
+  if n.subtype == 100 then
+    local save = cur
+    cur = leader_wd * (cur // leader_wd)
+    if cur < save then cur = cur + leader_wd end
+  else
+    local lq, lr = rule_wd // leader_wd, rule_wd % leader_wd
+    if n.subtype == 101 then
+      cur = cur + lr // 2
+    else
+      lx = lr // (lq + 1)
+      cur = cur + (lr - (lq - 1) * lx) // 2
+    end
+  end
+  while cur + leader_wd <= edge do
+    local bx = x0 + bp(cur)
+    if box.id == HLIST then
+      walk_h(box.list, box, bx, dy0 + bp(box.shift or 0), out, in_math)
+    else
+      walk_v(box, bx, dy0 + bp(box.shift or 0), out, in_math)
+    end
+    cur = cur + leader_wd + lx
+  end
 end
 
 walk_h = function(head, parent, x0, dy0, out, math_mode, continued_math)
@@ -1318,7 +1384,10 @@ walk_h = function(head, parent, x0, dy0, out, math_mode, continued_math)
       end
       -- (a run that is shown as exact pixels says where each of its glyphs
       -- stands and which slot of the font it is: encode_runs)
-      if in_math or legacy or (fi and fi.mth) then run.ex = true end
+      -- So does every glyph of a font the browser is not given as it is
+      -- (a TFM font: Type 1 behind pdftex.map; one slanted, extended,
+      -- squeezed or stroked by the text matrix) and one parked in the PUA.
+      if in_math or legacy or (fi and (fi.mth or fi.encb ~= 2 or fi.sl or fi.xt or fi.sq or fi.md)) then run.ex = true end
       -- Glyphs outside cmap reach: luaotfload parks unencoded glyphs
       -- (math size variants, extensible pieces) in the PUA planes, and
       -- anything ≥ 0x110000 is not even valid UTF-8 for the payload.
@@ -1330,9 +1399,10 @@ walk_h = function(head, parent, x0, dy0, out, math_mode, continued_math)
       elseif (c >= 0xE000 and c <= 0xF8FF and not legacy) or c >= 0xF0000 then
         line_x = true
         line_xb = true
+        run.ex = true
       end
       if c < 32 then c = 0xE000 + c end
-      run.g[#run.g + 1] = { c, gx, n.char or 63 }
+      run.g[#run.g + 1] = { c, gx, n.char or 63, n.expansion_factor or 0 }
       -- actual glyph extents from TeX's font tables (needed for the OMX
       -- vertical correction when substituting unicode twins client-side)
       local fdata = font.getfont(n.font)
@@ -1361,7 +1431,7 @@ walk_h = function(head, parent, x0, dy0, out, math_mode, continued_math)
       x = x + bp(n.width or 0)
     elseif id == GLUE then
       flush()
-      emit_leader_rule(n, parent, x, dy0, out)
+      if not emit_leader_rule(n, parent, x, dy0, out) then emit_leader_boxes(n, parent, x, x0, dy0, out, in_math) end
       x = x + bp(node.effective_glue(n, parent) or 0)
     elseif id == HLIST then
       flush()
@@ -1461,7 +1531,17 @@ walk_v = function(box, x0, baseline_dy, out, math_mode)
       out[#out + 1] = rule_run(n, x0, y, w, h, d, node_color(n))
       y = y + bp(h) + bp(d)
     elseif id == GLUE then
-      y = y + bp(node.effective_glue(n, box) or 0)
+      local gh = node.effective_glue(n, box) or 0
+      -- rule leaders in a vlist (vlist_out): as tall as the glue, as wide
+      -- as the rule or, running, as the box, at the box's left edge
+      local lead = leader_rule(n)
+      if lead and lead.id == RULE and gh > 0 then
+        note_shipout_color(lead)
+        local w = lead.width or 0
+        if w < -1073741823 then w = box.width or 0 end
+        out[#out + 1] = rule_run(lead, x0, y, w, gh, 0, node_color(lead))
+      end
+      y = y + bp(gh)
     elseif id == KERN then
       y = y + bp(n.kern or 0)
     elseif id == WHATSIT then
@@ -2029,11 +2109,27 @@ local function encode_runs(items)
               r.gp = gp
             end
             local gc, differs = {}, false
+            local ge, expanded = {}, false
             for i, pair in ipairs(r.g) do
               gc[i] = pair[3]
               if pair[3] ~= pair[1] then differs = true end
+              -- (font expansion: the backend draws the glyph that much wider)
+              ge[i] = pair[4]
+              if pair[4] ~= 0 then expanded = true end
             end
             if differs then r.gc = gc end
+            if expanded then r.ge = ge end
+            -- an OpenType font's slot is not its glyph (variants, ssty, PUA):
+            -- the index each slot set comes with the font (tdom_font_report)
+            local fi, chars = seen_fonts[r.f], blk_fonts[r.f]
+            local cs = fi and fi.encb == 2 and chars and font.getfont(r.f)
+            cs = cs and cs.characters
+            if cs then
+              for _, pair in ipairs(r.g) do
+                local ch = cs[pair[3]]
+                if ch and ch.index and not ch.commands then chars[pair[3]] = ch.index end
+              end
+            end
           end
           r.g = nil
         end
@@ -2273,6 +2369,9 @@ local function hf_trace_end(names, initialized)
         planned = nil
       end
       if term[4] then remaining, previous, destination = 0, nil, nil end
+      -- \let\expandafter\x\expandafter=\y (LaTeX's \t@st@ic): the
+      -- \expandafters run first; the \let still assigns \x from \y
+      if name == 'expandafter' and (previous == 'let' or destination) then goto next_term end
       if destination then
         pending[destination] = name
         if depth == 0 and not conditional then writes[destination] = true end
@@ -2295,10 +2394,13 @@ local function hf_trace_end(names, initialized)
               (register_prefix[cmd] and (numeric[previous] or not term[5]))) then
           read(name)
         end
-        if cmd == 'if_test' then conditional = true end
+        -- (a conditional inside braces is a definition's text or a group's:
+        -- it does not make the assignments after the group conditional)
+        if cmd == 'if_test' and depth == 0 then conditional = true end
       end
       remaining = operand_count[name] or remaining
       previous = name
+      ::next_term::
     end
   end
   local function record(line)
@@ -2501,7 +2603,7 @@ function tdom_hf_flush()
   for fid in pairs(blk_fonts) do
     local f = seen_fonts[fid]
     if f then
-      fonts[tostring(fid)] = { file = f.file, name = f.name, size = f.size, fmt = f.fmt, mth = f.mth }
+      fonts[tostring(fid)] = tdom_font_report(f, blk_fonts[fid])
     end
   end
   -- answered under the job's own request id: a reply that outlived its
@@ -2605,7 +2707,7 @@ function tdom_report()
   for fid in pairs(blk_fonts) do
     local f = seen_fonts[fid]
     if f then
-      fonts[tostring(fid)] = { file = f.file, name = f.name, size = f.size, fmt = f.fmt, mth = f.mth }
+      fonts[tostring(fid)] = tdom_font_report(f, blk_fonts[fid])
     end
   end
   local TR1 = os.gettimeofday and os.gettimeofday() or os.clock()
@@ -3882,7 +3984,12 @@ end
 local math_macro_templates = (function()
 local math_template_commands = { frac=true, dfrac=true, tfrac=true, sqrt=true, alpha=true, beta=true, gamma=true,
   delta=true, theta=true, lambda=true, mu=true, pi=true, sigma=true, phi=true, omega=true, infty=true,
-  times=true, pm=true, partial=true, le=true, ge=true, ne=true, int=true, sum=true, prod=true }
+  times=true, pm=true, partial=true, le=true, ge=true, ne=true, int=true, sum=true, prod=true,
+  -- delimiters and alphabets the formula editor reads and writes back as
+  -- they are (\abs, \norm, \R in a preamble: \left\lvert #1 \right\rvert)
+  left=true, right=true, lvert=true, rvert=true, lVert=true, rVert=true, vert=true, Vert=true,
+  langle=true, rangle=true, mathbb=true, mathrm=true, mathbf=true, mathcal=true,
+  cdot=true, ldots=true, cdots=true, quad=true, qquad=true, mid=true }
 local math_template_scope = { def=true, gdef=true, edef=true, xdef=true, let=true, futurelet=true, catcode=true,
   newcommand=true, renewcommand=true, providecommand=true, DeclareRobustCommand=true,
   NewDocumentCommand=true, RenewDocumentCommand=true, csname=true }

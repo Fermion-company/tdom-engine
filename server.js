@@ -844,6 +844,706 @@ function withEngine(fn) {
   return run;
 }
 
+// One /edit: the range against the engine's source (or a stream batch,
+// which names its range when its turn comes) and the overlays with it.
+async function runEdit(body, receivedAt = performance.now()) {
+  const editTrace = process.env.TDOM_TRACE_HTTP ? [['start', receivedAt]] : null;
+  editTrace?.push(['body', performance.now()]);
+  // a stream batch names its range when its turn comes (seal)
+  let { start, end, text } = body;
+  if (!body.seal && (typeof start !== 'number' || typeof end !== 'number' || typeof text !== 'string')) {
+    return { status: 400, json: { error: 'edit requires {start, end, text}' } };
+  }
+  let anchorEpoch = null;
+  let resetEpoch = null;
+  let anchorInputSafe = false;
+  let anchorBaseSnapshot = null;
+  let anchorBaseCertificate = null;
+  let anchorLedger = null;
+  let anchorEdit = null;
+  let anchorMutation = false;
+  let anchorPriorLineage = null;
+  let inputUnchanged = false;
+  let anchorProofPrefetch = null;
+  const anchorDiagnostics = {};
+  let anchorAcceptedAt = performance.now();
+  let nowEpoch = Date.now();
+  let domPush = '';
+  // One snapshot of the engine's blocks before the edit and one after,
+  // for everything in this request that reads them.
+  let domBefore = null;
+  let domAfter = null;
+  const blocksBefore = () => (domBefore ??= engine.getDOM()).blocks;
+  let anchorClientEditAt = canonicalAnchorClientEditTimestamp(
+    body.clientEditAtEpochMs,
+    nowEpoch
+  );
+  try {
+    const editInQueue = async () => {
+      if (body.seal) {
+        const sealed = body.seal();
+        if (!sealed) {
+          inputUnchanged = true;
+          return lastReport;
+        }
+        ({ start, end, text } = sealed);
+        Object.assign(body, sealed);
+        anchorAcceptedAt = performance.now();
+        nowEpoch = Date.now();
+        anchorClientEditAt = canonicalAnchorClientEditTimestamp(body.clientEditAtEpochMs, nowEpoch);
+      }
+      // optional optimistic-concurrency guard: a client that states the
+      // source revision its offsets were computed against gets a 409
+      // instead of a silent mis-application when it fell behind
+      // (editor integrations with retries/multiple sources of edits)
+      if (typeof body.rev === 'number' && body.rev !== engine.srcRev) {
+        const err = new Error('revision mismatch');
+        err.status = 409;
+        err.srcRev = engine.srcRev;
+        throw err;
+      }
+      const current = engine.getSource();
+      const next = current.slice(0, start) + text + current.slice(end);
+      const rootChanged = next !== current;
+      const childAnchorEdit = ENABLE_CANONICAL_ANCHOR && !rootChanged
+        ? childAnchorEditBeforeOverlay(
+            activeProject,
+            body,
+            current,
+            rootChanged,
+            anchorClientEditAt,
+            anchorDiagnostics
+          )
+        : null;
+      anchorEdit = rootChanged ? { start, end, text } : childAnchorEdit;
+      editTrace?.push(['childAnchor', performance.now()]);
+      if (ENABLE_CANONICAL_ANCHOR && anchorEdit) {
+        const certificate = engine.canonical.generationCertificate();
+        if (certificate && certificate.rev === engine.srcRev &&
+            certificate.inputEpoch === engine.canonical.inputEpoch &&
+            engine.canonical.sourceMatches(current, certificate.id)) {
+          anchorBaseSnapshot = captureCanonicalAnchorBase({
+            blocks: engine.blocks,
+            domBlocks: blocksBefore(),
+            edit: anchorEdit,
+            certificate,
+            diagnostics: anchorDiagnostics,
+          });
+          // The generation is the exact compile of every block right now:
+          // remember each block's identity so a later edit in another
+          // block can prove it still is what this generation typeset.
+          if (anchorBaseSnapshot) {
+            anchorLedger = anchorLedgerFor(certificate);
+            anchorBaseCertificate = { id: certificate.id, rev: certificate.rev };
+          }
+        } else if (certificate && terminalAnchorLineage &&
+            terminalAnchorLineage.baseGeneration === certificate.id &&
+            terminalAnchorLineage.baseRev === certificate.rev &&
+            terminalAnchorLineage.lastSrcRev === engine.srcRev &&
+            terminalAnchorLineage.ledger instanceof Map) {
+          // Another block joins an unbroken anchored lineage on the same
+          // base: admissible only while that block is byte-for-byte what
+          // the base generation typeset (source, galley and exit state),
+          // so its resident witness is the base witness for its lines.
+          const joinDiagnostics = {};
+          const candidate = captureCanonicalAnchorBase({
+            blocks: engine.blocks,
+            domBlocks: blocksBefore(),
+            edit: anchorEdit,
+            certificate,
+            diagnostics: joinDiagnostics,
+          });
+          const block = candidate ? engine.blocks.find((item) => item.id === candidate.blockId) : null;
+          if (candidate && ledgerAdmitsBlock(terminalAnchorLineage.ledger, block)) {
+            anchorBaseSnapshot = candidate;
+            anchorLedger = terminalAnchorLineage.ledger;
+            anchorBaseCertificate = { id: certificate.id, rev: certificate.rev };
+          } else {
+            anchorDiagnostics.reason = candidate ? 'ledger-mismatch' : joinDiagnostics.reason ?? 'canonical-behind';
+          }
+        } else {
+          anchorDiagnostics.reason = 'canonical-behind';
+        }
+      }
+      editTrace?.push(['anchorBase', performance.now()]);
+      const overlayDelta = applyProjectOverlays(activeProject, body);
+      editTrace?.push(['overlay', performance.now()]);
+      // The autosave of this keystroke can reach the engine first, through
+      // the watcher, while this request waits behind an earlier edit: an
+      // overlay of the bytes the engine already read is no input change
+      // (measured: a second 4 s update behind a jump in the 316-page book).
+      overlayDelta.changed = overlayDelta.changed.filter((file) => {
+        const bytes = activeProject.overlays.get(file);
+        if (activeProject.preambleInputs?.holdsOverlay(file, bytes)) return false;
+        if (!includeHoldsText(engine.includes, file, bytes)) return true;
+        rebindIncludeRead(engine.includes, file,
+          path.join(activeProject.overlayDir, path.relative(activeProject.docDir, file)));
+        return false;
+      });
+      const changedInputs = [...overlayDelta.changed, ...overlayDelta.removed];
+      const preambleInputs = preambleInputsFor(activeProject);
+      const preambleInputChanged = changedInputs.some(file => styleInput(file) || preambleInputs.inputs.has(file));
+      if (preambleInputChanged || (rootChanged && start < preambleInputs.bodyStart)) {
+        preambleInputs.scan(next, preambleInputChanged);
+      }
+      if (!rootChanged && !changedInputs.length) {
+        // Saving an overlay's bytes leaves every TeX input as it was: no
+        // new source revision, anchor epoch or canonical input epoch.
+        inputUnchanged = true;
+        return lastReport;
+      }
+      anchorMutation = rootChanged || changedInputs.length > 0;
+      if (anchorMutation) {
+        anchorEpoch = ++terminalAnchorEpoch;
+        anchorPriorLineage = terminalAnchorLineage;
+        terminalAnchorLineage = null;
+      }
+      let removalInputMatches = false;
+      if (anchorEdit?.inputTransition === 'remove-overlay') {
+        try { removalInputMatches = readFileSync(anchorEdit.file, 'utf8') === anchorEdit.inputText; }
+        catch { removalInputMatches = false; }
+      }
+      const childInputMatches = Boolean(anchorEdit?.file) && (
+        anchorEdit.inputTransition === 'overlay'
+          ? overlayDelta.changed.length === 1 && overlayDelta.removed.length === 0 &&
+            path.resolve(overlayDelta.changed[0]) === anchorEdit.file
+          : anchorEdit.inputTransition === 'remove-overlay'
+            ? overlayDelta.changed.length === 0 && overlayDelta.removed.length === 1 &&
+              path.resolve(overlayDelta.removed[0]) === anchorEdit.file && removalInputMatches
+            : false
+      );
+      if (anchorEdit?.inputTransition === 'remove-overlay' && !removalInputMatches) {
+        anchorDiagnostics.reason = 'child-removal-effective-input-changed';
+      } else if (anchorEdit?.file && !childInputMatches) {
+        anchorDiagnostics.reason = 'child-input-apply-mismatch';
+      }
+      anchorInputSafe = Boolean(anchorEdit) && (
+        rootChanged
+          ? changedInputs.length === 0 && !anchorEdit.file
+          : childInputMatches
+      );
+      // Start locating the printed expression while TeX updates the
+      // block. This names an offset in the last accepted source; it
+      // contains no new pixels or speculative revision.
+      if (anchorInputSafe && sseClients.size && engine.canonical.generationCertificate()?.rev === engine.srcRev) {
+        broadcast({ kind: 'source-edit-location', srcRev: engine.srcRev,
+          file: anchorEdit.file ?? activeProject.filePath, offset: anchorEdit.start });
+      }
+      if (!anchorInputSafe) anchorBaseSnapshot = null;
+      if (rootChanged) {
+        anchorFocus = { offset: start + text.length, filePath: activeProject.filePath };
+      } else if (childInputMatches) {
+        anchorFocus = { offset: anchorEdit.start + anchorEdit.text.length, filePath: anchorEdit.file };
+      }
+      const projectInputChanges = { changed: overlayDelta.changed, removed: overlayDelta.removed };
+      // Preserve the verified child-local range through refresh. An
+      // overlay-only update otherwise has no edit context for resident
+      // admission, even when it changes a single plain paragraph.
+      const childEdit = childInputMatches ? {
+        file: anchorEdit.file,
+        start: anchorEdit.start,
+        end: anchorEdit.end,
+        replacement: anchorEdit.text,
+        before: anchorEdit.before,
+        after: anchorEdit.after,
+      } : null;
+      if (anchorBaseSnapshot) {
+        anchorProofPrefetch = prefetchCanonicalAnchorProof(
+          anchorBaseSnapshot,
+          anchorAcceptedAt + WARM_PROOF_PREFETCH_MS
+        );
+      }
+      ensureProjectOutputDirectories(next);
+      const nextBibliography = describeExternalBibliography(
+        next,
+        activeProject.docDir,
+        activeProject.overlayDir,
+        activeProject.sourceDir
+      );
+      const previousBibliography = activeProject.bibliography;
+      const bibliographyInputChanged = changedInputs.some((file) => /\.(?:bib|bst|bbx|cbx)$/i.test(file));
+      const bibliographyChanged = bibliographyInputChanged ||
+        nextBibliography?.signature !== previousBibliography?.signature ||
+        nextBibliography?.kind !== previousBibliography?.kind;
+      const bibliographyNeedsReboot = bibliographyChanged &&
+        (nextBibliography?.kind === 'biblatex' || previousBibliography?.kind === 'biblatex');
+      const deferBiblatex = bibliographyNeedsReboot &&
+        nextBibliography?.kind === 'biblatex' &&
+        previousBibliography?.kind === 'biblatex' &&
+        existsSync(path.join(engine.workDir, 'driver.bbl'));
+      if (deferBiblatex) {
+        // Biber is orders of magnitude slower than a checkpoint edit.
+        // Keep the last-good bibliography while the user is typing and
+        // run only the latest snapshot after a short idle window.
+        const report = rootChanged
+          ? await engine.edit(start, end, text, engine.file, projectInputChanges)
+          : await engine.refresh(projectInputChanges, childEdit);
+        scheduleProjectBibliographyRefresh('unsaved biblatex input', 450);
+        return report;
+      }
+      if (bibliographyNeedsReboot) {
+        resetEpoch = beginDocumentReset('edit-bibliography-reboot');
+        await engine.canonical.waitForBuildLease();
+        await engine.setDocumentContext({
+          docDir: activeProject.docDir,
+          sourceDir: activeProject.sourceDir,
+          overlayDir: activeProject.overlayDir,
+          force: true,
+        });
+        await materializeProjectBibliography(next, activeProject);
+        const report = await engine.open(next, activeProject.file, { projectSeeds: false });
+        return report;
+      }
+      if (preambleInputChanged) {
+        resetEpoch = beginDocumentReset('edit-preamble-reboot');
+        await engine.canonical.waitForBuildLease();
+        await engine.setDocumentContext({
+          docDir: activeProject.docDir,
+          sourceDir: activeProject.sourceDir,
+          overlayDir: activeProject.overlayDir,
+          force: true,
+        });
+        await materializeProjectBibliography(next, activeProject);
+        const report = await engine.open(next, activeProject.file, { projectSeeds: false, firstPaper: true });
+        return report;
+      }
+      let primaryReport;
+      if (rootChanged) primaryReport = await engine.edit(start, end, text, engine.file, projectInputChanges);
+      else primaryReport = await engine.refresh(projectInputChanges, childEdit);
+      if (!bibliographyChanged) return primaryReport;
+
+      // Keep disjoint project changes cheap: first update the edited
+      // chapter against the last-good bibliography, then update only the
+      // generated bibliography block. Walking every block between an
+      // early chapter and a tail bibliography would turn one child-file
+      // keystroke into O(document length) work.
+      broadcast({ kind: 'update', report: primaryReport });
+      await materializeProjectBibliography(next, activeProject);
+      engine.invalidateProjectInputs?.([path.join(engine.workDir, 'driver.bbl')]);
+      return engine.refresh({ changed: [path.join(engine.workDir, 'driver.bbl')] });
+    };
+    editTrace?.push(['prepared', performance.now()]);
+    lastReport = await withEngine(async () => {
+      editTrace?.push(['queue', performance.now()]);
+      const report = await editInQueue();
+      editTrace?.push(['engine', performance.now()]);
+      // Still this edit's turn of the queue, its state intact: the source
+      // map the viewer needs before it shows this revision goes out with
+      // the update instead of being asked for afterwards.
+      domPush = updateDomPush(report, domAfter = engine.getDOM());
+      editTrace?.push(['dom', performance.now()]);
+      return report;
+    });
+  } catch (err) {
+    if (err?.status === 409) {
+      return { status: 409, json: { error: 'revision mismatch', srcRev: err.srcRev } };
+    }
+    throw err;
+  }
+  if (inputUnchanged) return { status: 200, json: body.slim === true ? editAnswer(lastReport) : lastReport };
+  // when this keystroke reached the server and left the engine (epoch ms)
+  lastReport.timing = {
+    clientEditAtEpochMs: Number.isFinite(Number(body.clientEditAtEpochMs)) ? Number(body.clientEditAtEpochMs) : null,
+    receivedAtEpochMs: nowEpoch,
+    engineDoneAtEpochMs: Date.now(),
+    lock: engine.lastLock ?? null,
+    walk: engine.lastWalkTrace ?? null,
+    coldWalk: engine.coldWalkTrace?.slice(-24) ?? null,
+  };
+  if (Number(lastAnchorPresentation?.srcRev) !== Number(lastReport.srcRev)) {
+    lastAnchorPresentation = null;
+  }
+  lastReport.previewFallback = dirtyWithoutPatchFallback(lastReport);
+  // A budgeted keystroke (docs/10 §10.4a): the edited block keeps its
+  // previous galley until the engine's deferred update. Nothing can be
+  // planned yet; the context waits for that update of this revision.
+  const coldEdit = (lastReport.stats?.coldPending?.length ?? 0) > 0;
+  // Why the base capture refused wins over the plan's resulting no-base.
+  const baseRefusal = anchorDiagnostics.reason ?? null;
+  const anchorPlan = ENABLE_CANONICAL_ANCHOR && !coldEdit && anchorInputSafe && lastReport.rebooted !== true
+    ? planTerminalCanonicalAnchor({
+        blocks: engine.blocks,
+        domBlocks: (domAfter ?? engine.getDOM()).blocks,
+        report: lastReport,
+        geometry: engine.getGeometry(),
+        lineage: anchorPriorLineage,
+        edit: anchorEdit,
+        baseSnapshot: anchorBaseSnapshot,
+        inputEpoch: engine.canonical.inputEpoch,
+        acceptedAt: anchorAcceptedAt,
+        proofStartedAt: performance.now(),
+        clientEditAtEpochMs: anchorClientEditAt,
+        paintContext: { fonts: engine.fonts, twinMetrics: engine.twinMetrics },
+        diagnostics: anchorDiagnostics,
+      })
+    : null;
+  if (coldEdit && ENABLE_CANONICAL_ANCHOR) {
+    lastReport.canonicalAnchorRefused = 'cold-prefix';
+    const coldBlockId = lastReport.dirtySourceNodes?.length === 1
+      ? String(lastReport.dirtySourceNodes[0]).replace(/^src-/, '')
+      : null;
+    pendingColdAnchor = anchorMutation && anchorInputSafe && coldBlockId ? {
+      srcRev: lastReport.srcRev,
+      documentEpoch,
+      anchorEpoch,
+      anchorEdit,
+      anchorBaseSnapshot,
+      anchorLedger,
+      anchorPriorLineage,
+      anchorAcceptedAt,
+      anchorClientEditAt,
+      anchorProofPrefetch,
+      anchorDiagnostics,
+    } : null;
+    if (anchorMutation) {
+      // Keep the lineage alive for the deferred plan and for the next
+      // keystroke in this block: either the base captured now or the
+      // entry the continued lineage already holds for the block.
+      const priorEntry = anchorPriorLineage && anchorPriorLineage.lastSrcRev === lastReport.srcRev - 1
+        ? anchorLineageEntry(anchorPriorLineage, coldBlockId)
+        : null;
+      const pending = anchorInputSafe && coldBlockId &&
+        (anchorBaseSnapshot?.blockId === coldBlockId && anchorBaseCertificate || priorEntry?.baseSnapshot)
+        ? pendingAnchorLineage({
+            blockId: coldBlockId,
+            baseSnapshot: anchorBaseSnapshot?.blockId === coldBlockId ? anchorBaseSnapshot : null,
+            baseGeneration: anchorBaseCertificate?.id ?? anchorPriorLineage.baseGeneration,
+            baseRev: anchorBaseCertificate?.rev ?? anchorPriorLineage.baseRev,
+            srcRev: lastReport.srcRev,
+            prior: anchorPriorLineage,
+            ledger: anchorLedger,
+          })
+        : null;
+      terminalAnchorLineage = pending;
+    }
+  } else if (!anchorPlan && ENABLE_CANONICAL_ANCHOR && anchorMutation) {
+    // Not a state the client acts on: the only record of why this edit
+    // waits for the canonical build instead of a certified overlay.
+    const planRefusal = anchorDiagnostics.reason;
+    lastReport.canonicalAnchorRefused = !anchorEdit ? anchorDiagnostics.reason ?? 'not-plain-text'
+      : !anchorInputSafe ? 'input-not-anchorable'
+      : lastReport.rebooted === true ? 'rebooted'
+      : planRefusal === 'no-base' && baseRefusal ? baseRefusal
+      : planRefusal ?? 'unknown';
+  }
+  if (anchorPlan) {
+    anchorPlan.public.acceptedElapsedMs = performance.now() - anchorAcceptedAt;
+    // A cumulative lineage: one entry per block edited since the base
+    // generation. Only an unbroken chain of anchored edits continues it.
+    adoptAnchorPlanLineage(anchorPlan, anchorPriorLineage, anchorLedger);
+    lastReport.canonicalAnchor = anchorPlan.public;
+  } else if (!coldEdit && (anchorMutation || lastReport.dirtySourceNodes?.length)) {
+    // A refused edit (a box shifted by the keystroke, a reflowing line,
+    // an edit in an uncovered block, a cold walk elsewhere) leaves every
+    // certified overlay as true as it was: each is a proof against the
+    // same unchanged base page, and every later plan compares the block
+    // against that base again (changedMixedVisualCutLines), never against
+    // an intermediate keystroke. Keep the lineage at this revision so the
+    // next keystroke can continue it (an undo of the refused change, or a
+    // keystroke in another covered block) instead of dropping every
+    // overlay to the older base page until the next canonical build. A
+    // restore that rebinds the canonical (canonical-current), a reboot,
+    // or a new canonical generation retires it as before.
+    const refusal = lastReport.canonicalAnchorRefused;
+    const prior = anchorPriorLineage;
+    const survives = Boolean(prior) && anchorMutation && lastReport.rebooted !== true &&
+      refusal !== 'canonical-current' && prior.lastSrcRev === lastReport.srcRev - 1 &&
+      engine.canonical.info().id === prior.baseGeneration;
+    terminalAnchorLineage = survives ? { ...prior, lastSrcRev: lastReport.srcRev } : null;
+    if (survives) lastReport.canonicalAnchorLineageKept = [...(prior.blocks?.keys?.() ?? [prior.blockId])];
+  }
+  if (anchorDiagnostics.inputTransition || anchorDiagnostics.reason) {
+    // Bounded provenance and structural field paths only: enough to
+    // diagnose lifecycle/frame refusals without exposing source text,
+    // changed values or file names in the report/SSE stream.
+    lastReport.canonicalAnchorInputDiagnostic = {
+      transition: anchorDiagnostics.inputTransition ?? null,
+      readPathRole: anchorDiagnostics.readPathRole ?? null,
+      guardReason: anchorDiagnostics.reason ?? null,
+      mixedFrameDifference: anchorDiagnostics.mixedFrameDifference ?? null,
+      mixedFrameDumped: anchorDiagnostics.mixedFrameDumped ?? false,
+      visualCutRefusal: anchorDiagnostics.visualCutRefusal ?? null,
+      acceptedSrcRev: lastReport.srcRev,
+      inputEpoch: engine.canonical.inputEpoch,
+    };
+  }
+  // one serialization for both consumers: the SSE fanout and the HTTP
+  // response used to stringify the full report (all patches) twice
+  // (what the server itself adds between the engine and the viewers; the
+  // report on the wire was serialized before these three are set)
+  lastReport.timing.plannedAtEpochMs = Date.now();
+  // (to a stream that takes cuts, each page's list goes as its change from the one before: broadcastAtLists)
+  const reportCut = cutAtLists({ report: lastReport });
+  let reportJson = reportCut ? null : JSON.stringify(lastReport);
+  if (reportJson !== null) lastReport.timing.reportBytes = reportJson.length;
+  completeDocumentReset(resetEpoch);
+  const eventHead = `{"kind":"update","documentEpoch":${documentEpoch}${domPush ? `,"dom":${domPush}` : ''},"report":`;
+  let plainReport = null;
+  if (reportCut) {
+    // (the pieces are those of `{"report":…}`: its opening and closing go with the event's own)
+    const pieces = reportCut.pieces.slice();
+    pieces[0] = pieces[0].slice('{"report":'.length);
+    pieces[pieces.length - 1] = pieces[pieces.length - 1].slice(0, -1);
+    const sent = broadcastAtLists({ pieces, lists: reportCut.lists }, eventHead, '}');
+    lastReport.timing.reportBytes = sent.bytes;
+    plainReport = sent.plain;
+  } else {
+    broadcastRaw(`${eventHead}${reportJson}}`);
+  }
+  lastReport.timing.sentAtEpochMs = Date.now();
+  if (editTrace) {
+    editTrace.push(['sent', performance.now()]);
+    console.log('[http-trace] /edit ' + editTrace.slice(1).map(([name, at], i) => `${name} ${(at - editTrace[i][1]).toFixed(1)}`).join(' ') +
+      ` | engine phases ${JSON.stringify(Object.fromEntries(Object.entries(lastReport.stats ?? {}).filter(([k]) => /Us$/.test(k)).map(([k, v]) => [k.slice(0, -2), Math.round(v / 100) / 10])))}`);
+  }
+  // A client that only wants to know which revision its edit became (a
+  // host whose viewers follow the event stream) asks for that alone:
+  // the report is every page the edit moved, 60 KB for a keystroke and
+  // megabytes for one that reflows a chapter, parsed for one number.
+  return {
+    status: 200,
+    text: body.slim === true ? JSON.stringify(editAnswer(lastReport)) : reportJson ?? plainReport(),
+    after: anchorPlan
+      ? () => void resolveTerminalCanonicalAnchor(anchorPlan, documentEpoch, anchorEpoch, anchorProofPrefetch)
+      : null,
+  };
+}
+
+// ---- edit stream (docs/13 §13.4) -------------------------------------
+// A host sends each keystroke as ranges of its editor's change event, and is
+// answered as soon as the ranges are accepted, not when they are typeset.
+// Everything accepted while the engine is busy waits as one batch, which
+// the engine takes up whole when its turn comes: a burst of keys is one
+// update of the latest text, and no key waits for the update before it.
+// The stream begins at /open with the text it opened; anything else that
+// replaces the source (another /open, an /edit outside the stream) ends it,
+// and the host's next request learns so (409) and opens again.
+
+/** One accepted text: the text the engine last took, plus the one span changed since. */
+class StreamText {
+  constructor(text) {
+    this.text = text;
+    this.length = text.length;
+    // { start, end, window }: text[start, end) is now `window`
+    this.pending = null;
+    this.added = false;
+  }
+
+  apply(start, end, text) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || typeof text !== 'string' ||
+        start < 0 || end < start || end > this.length) return false;
+    const p = this.pending;
+    if (!p) {
+      this.pending = { start, end, window: text };
+    } else {
+      // Widen the span to cover the new range (outside it, the accepted
+      // text is the engine's text shifted by the span's change in length),
+      // then edit the span itself: no step reads past the span.
+      const windowEnd = p.start + p.window.length;
+      let { start: from, end: baseEnd, window } = p;
+      if (start < from) {
+        window = this.text.slice(start, from) + window;
+        from = start;
+      }
+      if (end > windowEnd) {
+        window += this.text.slice(baseEnd, baseEnd + end - windowEnd);
+        baseEnd += end - windowEnd;
+      }
+      window = window.slice(0, start - from) + text + window.slice(end - from);
+      this.pending = { start: from, end: baseEnd, window };
+    }
+    this.length += text.length - (end - start);
+    return true;
+  }
+
+  current() {
+    const p = this.pending;
+    return p ? this.text.slice(0, p.start) + p.window + this.text.slice(p.end) : this.text;
+  }
+
+  /** The whole text, as the range that differs from the accepted one. */
+  replace(full) {
+    if (typeof full !== 'string') return false;
+    const current = this.current();
+    let start = 0;
+    const shorter = Math.min(current.length, full.length);
+    while (start < shorter && current.charCodeAt(start) === full.charCodeAt(start)) start++;
+    let end = current.length;
+    let fullEnd = full.length;
+    while (end > start && fullEnd > start && current.charCodeAt(end - 1) === full.charCodeAt(fullEnd - 1)) {
+      end--;
+      fullEnd--;
+    }
+    if (start === end && start === fullEnd) return true;
+    return this.apply(start, end, full.slice(start, fullEnd));
+  }
+
+  /** The change since the engine last took this text ({start, end, text}), or null. */
+  take() {
+    const p = this.pending;
+    this.pending = null;
+    if (!p || this.text.slice(p.start, p.end) === p.window) return null;
+    this.text = this.text.slice(0, p.start) + p.window + this.text.slice(p.end);
+    return { start: p.start, end: p.end, text: p.window };
+  }
+}
+
+let editStream = null;
+let editStreamCount = 0;
+
+function openEditStream(source, overlays) {
+  const stream = {
+    id: `${process.pid}-${++editStreamCount}`,
+    seq: 0,
+    root: new StreamText(source),
+    files: new Map([...overlays].map(([file, text]) => [file, new StreamText(text)])),
+    touched: new Set(),
+    removed: new Set(),
+    // after a rejected request, nothing but a resync applies
+    broken: false,
+    scheduled: false,
+    clientEditAtEpochMs: null,
+  };
+  editStream = stream;
+  return stream.id;
+}
+
+// One request's ranges, applied to copies first: a request is accepted whole or not at all.
+function applyStreamEdits(stream, body) {
+  const rootPath = activeProject.filePath;
+  const edits = Array.isArray(body.edits) ? body.edits : [];
+  const root = new StreamText(stream.root.text);
+  root.length = stream.root.length;
+  root.pending = stream.root.pending;
+  const files = new Map(stream.files);
+  const copied = new Set();
+  const touched = new Set(stream.touched);
+  const removed = new Set(stream.removed);
+  const own = (file) => {
+    if (copied.has(file)) return files.get(file);
+    const was = files.get(file);
+    const copy = new StreamText(was.text);
+    copy.length = was.length;
+    copy.pending = was.pending;
+    copy.added = was.added;
+    files.set(file, copy);
+    copied.add(file);
+    return copy;
+  };
+  for (const edit of edits) {
+    const file = typeof edit?.file === 'string' && edit.file ? path.resolve(edit.file) : rootPath;
+    if (file === rootPath) {
+      if (edit.remove === true) return 'invalid';
+      const ok = typeof edit.full === 'string' ? root.replace(edit.full) : root.apply(edit.start, edit.end, edit.text);
+      if (!ok) return 'invalid';
+      continue;
+    }
+    if (!activeProject.overlayDir || !isPathInside(activeProject.docDir, file)) return 'invalid';
+    if (edit.remove === true) {
+      if (files.delete(file)) {
+        touched.delete(file);
+        removed.add(file);
+      }
+      continue;
+    }
+    if (typeof edit.full === 'string') {
+      if (files.has(file)) {
+        if (!own(file).replace(edit.full)) return 'invalid';
+      } else {
+        const text = new StreamText(edit.full);
+        text.added = true;
+        files.set(file, text);
+        copied.add(file);
+        removed.delete(file);
+      }
+      touched.add(file);
+      continue;
+    }
+    // a range in a file this stream has no text for: the host has to send it whole first
+    if (!files.has(file)) return 'unsynced';
+    if (!own(file).apply(edit.start, edit.end, edit.text)) return 'invalid';
+    touched.add(file);
+  }
+  if (body.replaceOverlays === true) {
+    const listed = new Set(edits.map((edit) => typeof edit?.file === 'string' && edit.file ? path.resolve(edit.file) : rootPath));
+    for (const file of [...files.keys()]) {
+      if (listed.has(file)) continue;
+      files.delete(file);
+      touched.delete(file);
+      removed.add(file);
+    }
+  }
+  stream.root = root;
+  stream.files = files;
+  stream.touched = touched;
+  stream.removed = removed;
+  return null;
+}
+
+// What the engine takes up when the batch's turn comes, or null when the
+// stream has ended or nothing changed.
+function sealStreamBatch(stream) {
+  stream.scheduled = false;
+  if (editStream !== stream) return null;
+  const root = stream.root.take();
+  const overlays = [];
+  for (const file of stream.touched) {
+    const text = stream.files.get(file);
+    if (!text) continue;
+    const changed = text.take();
+    if (changed || text.added) overlays.push({ filePath: file, text: text.text });
+    text.added = false;
+  }
+  const removeOverlays = [...stream.removed];
+  stream.touched.clear();
+  stream.removed.clear();
+  if (!root && !overlays.length && !removeOverlays.length) return null;
+  return {
+    start: root?.start ?? 0,
+    end: root?.end ?? 0,
+    text: root?.text ?? '',
+    ...(overlays.length ? { overlays } : {}),
+    ...(removeOverlays.length ? { removeOverlays } : {}),
+    clientEditAtEpochMs: stream.clientEditAtEpochMs,
+  };
+}
+
+function scheduleStreamBatch(stream) {
+  if (stream.scheduled) return;
+  stream.scheduled = true;
+  runEdit({ slim: true, seal: () => sealStreamBatch(stream) }).then((out) => {
+    if (out.status !== 200) throw new Error(out.json?.error || `edit answered ${out.status}`);
+  }).catch((error) => {
+    // The engine's source is no longer known to match the accepted text.
+    console.warn('[tdom] edit stream batch failed:', error?.message || error);
+    if (editStream === stream) editStream = null;
+  });
+}
+
+function acceptStreamEdit(body, res) {
+  const stream = editStream;
+  if (!stream || body.stream !== stream.id || body.seq !== stream.seq + 1) {
+    if (stream && body.stream === stream.id) stream.broken = true;
+    return json(res, { error: 'stale edit stream', reason: 'stale', stream: stream?.id ?? null }, 409);
+  }
+  stream.seq = body.seq;
+  if (stream.broken && body.resync !== true) {
+    return json(res, { error: 'edit stream needs a resync', reason: 'resync' }, 409);
+  }
+  const refused = applyStreamEdits(stream, body);
+  if (refused) {
+    stream.broken = true;
+    return json(res, { error: `edit refused (${refused})`, reason: 'resync' }, 409);
+  }
+  stream.broken = false;
+  if (Number.isFinite(Number(body.clientEditAtEpochMs))) stream.clientEditAtEpochMs = Number(body.clientEditAtEpochMs);
+  const pending = stream.root.pending || stream.touched.size || stream.removed.size;
+  if (pending) scheduleStreamBatch(stream);
+  // the first source revision that can hold this request's text: a lower
+  // bound (a batch that changes nothing takes no revision)
+  return json(res, { ok: true, seq: stream.seq, minSrcRev: engine.srcRev + (stream.scheduled ? 1 : 0) });
+}
+
 const bibliographyWatchers = new Map();
 let bibliographyRefreshTimer = null;
 
@@ -1276,11 +1976,17 @@ function cutAtLists(payload) {
   for (const res of sseClients) if (listStreams.has(res)) { taken = true; break; }
   if (!taken) return null;
   const lists = [];
+  const slots = [];
+  // (a list's outlines, display-list.js: a stream is sent each outline once)
   const stub = (patches) => patches.map((patch) => {
     const displayList = patch?.type === 'replace-page' ? patch.displayList : null;
     if (!displayList || !Array.isArray(displayList.commands) || !Number.isSafeInteger(displayList.page)) return patch;
     lists.push(displayList);
-    return { ...patch, displayList: { ...displayList, commands: `${LIST_SLOT}${lists.length - 1}` } };
+    const i = lists.length - 1;
+    slots.push(`${LIST_SLOT}${i}`);
+    const outlines = displayList.outlines ? `${LIST_SLOT}o${i}` : undefined;
+    if (outlines) slots.push(outlines);
+    return { ...patch, displayList: { ...displayList, commands: `${LIST_SLOT}${i}`, ...(outlines ? { outlines } : {}) } };
   });
   let light = null;
   if (Array.isArray(payload?.patches)) light = { ...payload, patches: stub(payload.patches) };
@@ -1289,8 +1995,8 @@ function cutAtLists(payload) {
   const json = JSON.stringify(light);
   const pieces = [];
   let from = 0;
-  for (let i = 0; i < lists.length; i++) {
-    const slot = JSON.stringify(`${LIST_SLOT}${i}`);
+  for (const name of slots) {
+    const slot = JSON.stringify(name);
     const at = json.indexOf(slot, from);
     if (at < 0) return null;
     pieces.push(json.slice(from, at));
@@ -1298,6 +2004,29 @@ function cutAtLists(payload) {
   }
   pieces.push(json.slice(from));
   return { pieces, lists };
+}
+// The values for a cut's slots: each list, and its outlines when it has them.
+function listSlotValues(lists, listJson, outlinesJson) {
+  const values = [];
+  for (const displayList of lists) {
+    values.push(listJson(displayList));
+    if (displayList.outlines) values.push(outlinesJson(displayList));
+  }
+  return values;
+}
+// A stream that takes cuts keeps the outlines it was sent (web/app.js
+// rememberOutlines): a list names those, and carries the ones it has not.
+const outlinesSent = new WeakMap(); // the stream's Map of lists -> Set of outline ids sent on it
+function streamOutlinesJson(sent, displayList) {
+  let had = outlinesSent.get(sent);
+  if (!had) outlinesSent.set(sent, had = new Set());
+  const fresh = {};
+  for (const [id, d] of Object.entries(displayList.outlines)) {
+    if (had.has(id)) continue;
+    had.add(id);
+    fresh[id] = d;
+  }
+  return JSON.stringify(fresh);
 }
 const joinAtLists = (pieces, values) => {
   let text = pieces[0];
@@ -1307,11 +2036,13 @@ const joinAtLists = (pieces, values) => {
 /** Sends an event cut by cutAtLists: to each stream its own form of the lists. Returns the event with plain lists (made only if asked for). */
 function broadcastAtLists({ pieces, lists }, before = '', after = '') {
   let whole = null;
-  const plain = () => (whole ??= joinAtLists(pieces, lists.map((displayList) => wholeListJson(displayList.commands))));
+  const plain = () => (whole ??= joinAtLists(pieces, listSlotValues(lists,
+    (displayList) => wholeListJson(displayList.commands), (displayList) => JSON.stringify(displayList.outlines))));
   let bytes = 0;
   for (const res of sseClients) {
     const sent = listStreams.get(res);
-    const json = sent ? joinAtLists(pieces, lists.map((displayList) => streamListJson(sent, displayList))) : plain();
+    const json = sent ? joinAtLists(pieces, listSlotValues(lists,
+      (displayList) => streamListJson(sent, displayList), (displayList) => streamOutlinesJson(sent, displayList))) : plain();
     bytes ||= json.length;
     writeEvent(res, before || after ? `${before}${json}${after}` : json);
   }
@@ -3202,450 +3933,16 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'POST' && url.pathname === '/edit') {
-      const editTrace = process.env.TDOM_TRACE_HTTP ? [['start', performance.now()]] : null;
+      const receivedAt = performance.now();
       const body = JSON.parse(await readBody(req));
-      editTrace?.push(['body', performance.now()]);
-      const { start, end, text } = body;
-      if (typeof start !== 'number' || typeof end !== 'number' || typeof text !== 'string') {
-        return json(res, { error: 'edit requires {start, end, text}' }, 400);
-      }
-      let anchorEpoch = null;
-      let resetEpoch = null;
-      let anchorInputSafe = false;
-      let anchorBaseSnapshot = null;
-      let anchorBaseCertificate = null;
-      let anchorLedger = null;
-      let anchorEdit = null;
-      let anchorMutation = false;
-      let anchorPriorLineage = null;
-      let inputUnchanged = false;
-      let anchorProofPrefetch = null;
-      const anchorDiagnostics = {};
-      const anchorAcceptedAt = performance.now();
-      const nowEpoch = Date.now();
-      let domPush = '';
-      // One snapshot of the engine's blocks before the edit and one after,
-      // for everything in this request that reads them.
-      let domBefore = null;
-      let domAfter = null;
-      const blocksBefore = () => (domBefore ??= engine.getDOM()).blocks;
-      const anchorClientEditAt = canonicalAnchorClientEditTimestamp(
-        body.clientEditAtEpochMs,
-        nowEpoch
-      );
-      try {
-        const editInQueue = async () => {
-          // optional optimistic-concurrency guard: a client that states the
-          // source revision its offsets were computed against gets a 409
-          // instead of a silent mis-application when it fell behind
-          // (editor integrations with retries/multiple sources of edits)
-          if (typeof body.rev === 'number' && body.rev !== engine.srcRev) {
-            const err = new Error('revision mismatch');
-            err.status = 409;
-            err.srcRev = engine.srcRev;
-            throw err;
-          }
-          const current = engine.getSource();
-          const next = current.slice(0, start) + text + current.slice(end);
-          const rootChanged = next !== current;
-          const childAnchorEdit = ENABLE_CANONICAL_ANCHOR && !rootChanged
-            ? childAnchorEditBeforeOverlay(
-                activeProject,
-                body,
-                current,
-                rootChanged,
-                anchorClientEditAt,
-                anchorDiagnostics
-              )
-            : null;
-          anchorEdit = rootChanged ? { start, end, text } : childAnchorEdit;
-          editTrace?.push(['childAnchor', performance.now()]);
-          if (ENABLE_CANONICAL_ANCHOR && anchorEdit) {
-            const certificate = engine.canonical.generationCertificate();
-            if (certificate && certificate.rev === engine.srcRev &&
-                certificate.inputEpoch === engine.canonical.inputEpoch &&
-                engine.canonical.sourceMatches(current, certificate.id)) {
-              anchorBaseSnapshot = captureCanonicalAnchorBase({
-                blocks: engine.blocks,
-                domBlocks: blocksBefore(),
-                edit: anchorEdit,
-                certificate,
-                diagnostics: anchorDiagnostics,
-              });
-              // The generation is the exact compile of every block right now:
-              // remember each block's identity so a later edit in another
-              // block can prove it still is what this generation typeset.
-              if (anchorBaseSnapshot) {
-                anchorLedger = anchorLedgerFor(certificate);
-                anchorBaseCertificate = { id: certificate.id, rev: certificate.rev };
-              }
-            } else if (certificate && terminalAnchorLineage &&
-                terminalAnchorLineage.baseGeneration === certificate.id &&
-                terminalAnchorLineage.baseRev === certificate.rev &&
-                terminalAnchorLineage.lastSrcRev === engine.srcRev &&
-                terminalAnchorLineage.ledger instanceof Map) {
-              // Another block joins an unbroken anchored lineage on the same
-              // base: admissible only while that block is byte-for-byte what
-              // the base generation typeset (source, galley and exit state),
-              // so its resident witness is the base witness for its lines.
-              const joinDiagnostics = {};
-              const candidate = captureCanonicalAnchorBase({
-                blocks: engine.blocks,
-                domBlocks: blocksBefore(),
-                edit: anchorEdit,
-                certificate,
-                diagnostics: joinDiagnostics,
-              });
-              const block = candidate ? engine.blocks.find((item) => item.id === candidate.blockId) : null;
-              if (candidate && ledgerAdmitsBlock(terminalAnchorLineage.ledger, block)) {
-                anchorBaseSnapshot = candidate;
-                anchorLedger = terminalAnchorLineage.ledger;
-                anchorBaseCertificate = { id: certificate.id, rev: certificate.rev };
-              } else {
-                anchorDiagnostics.reason = candidate ? 'ledger-mismatch' : joinDiagnostics.reason ?? 'canonical-behind';
-              }
-            } else {
-              anchorDiagnostics.reason = 'canonical-behind';
-            }
-          }
-          editTrace?.push(['anchorBase', performance.now()]);
-          const overlayDelta = applyProjectOverlays(activeProject, body);
-          editTrace?.push(['overlay', performance.now()]);
-          // The autosave of this keystroke can reach the engine first, through
-          // the watcher, while this request waits behind an earlier edit: an
-          // overlay of the bytes the engine already read is no input change
-          // (measured: a second 4 s update behind a jump in the 316-page book).
-          overlayDelta.changed = overlayDelta.changed.filter((file) => {
-            const bytes = activeProject.overlays.get(file);
-            if (activeProject.preambleInputs?.holdsOverlay(file, bytes)) return false;
-            if (!includeHoldsText(engine.includes, file, bytes)) return true;
-            rebindIncludeRead(engine.includes, file,
-              path.join(activeProject.overlayDir, path.relative(activeProject.docDir, file)));
-            return false;
-          });
-          const changedInputs = [...overlayDelta.changed, ...overlayDelta.removed];
-          const preambleInputs = preambleInputsFor(activeProject);
-          const preambleInputChanged = changedInputs.some(file => styleInput(file) || preambleInputs.inputs.has(file));
-          if (preambleInputChanged || (rootChanged && start < preambleInputs.bodyStart)) {
-            preambleInputs.scan(next, preambleInputChanged);
-          }
-          if (!rootChanged && !changedInputs.length) {
-            // Saving an overlay's bytes leaves every TeX input as it was: no
-            // new source revision, anchor epoch or canonical input epoch.
-            inputUnchanged = true;
-            return lastReport;
-          }
-          anchorMutation = rootChanged || changedInputs.length > 0;
-          if (anchorMutation) {
-            anchorEpoch = ++terminalAnchorEpoch;
-            anchorPriorLineage = terminalAnchorLineage;
-            terminalAnchorLineage = null;
-          }
-          let removalInputMatches = false;
-          if (anchorEdit?.inputTransition === 'remove-overlay') {
-            try { removalInputMatches = readFileSync(anchorEdit.file, 'utf8') === anchorEdit.inputText; }
-            catch { removalInputMatches = false; }
-          }
-          const childInputMatches = Boolean(anchorEdit?.file) && (
-            anchorEdit.inputTransition === 'overlay'
-              ? overlayDelta.changed.length === 1 && overlayDelta.removed.length === 0 &&
-                path.resolve(overlayDelta.changed[0]) === anchorEdit.file
-              : anchorEdit.inputTransition === 'remove-overlay'
-                ? overlayDelta.changed.length === 0 && overlayDelta.removed.length === 1 &&
-                  path.resolve(overlayDelta.removed[0]) === anchorEdit.file && removalInputMatches
-                : false
-          );
-          if (anchorEdit?.inputTransition === 'remove-overlay' && !removalInputMatches) {
-            anchorDiagnostics.reason = 'child-removal-effective-input-changed';
-          } else if (anchorEdit?.file && !childInputMatches) {
-            anchorDiagnostics.reason = 'child-input-apply-mismatch';
-          }
-          anchorInputSafe = Boolean(anchorEdit) && (
-            rootChanged
-              ? changedInputs.length === 0 && !anchorEdit.file
-              : childInputMatches
-          );
-          // Start locating the printed expression while TeX updates the
-          // block. This names an offset in the last accepted source; it
-          // contains no new pixels or speculative revision.
-          if (anchorInputSafe && sseClients.size && engine.canonical.generationCertificate()?.rev === engine.srcRev) {
-            broadcast({ kind: 'source-edit-location', srcRev: engine.srcRev,
-              file: anchorEdit.file ?? activeProject.filePath, offset: anchorEdit.start });
-          }
-          if (!anchorInputSafe) anchorBaseSnapshot = null;
-          if (rootChanged) {
-            anchorFocus = { offset: start + text.length, filePath: activeProject.filePath };
-          } else if (childInputMatches) {
-            anchorFocus = { offset: anchorEdit.start + anchorEdit.text.length, filePath: anchorEdit.file };
-          }
-          const projectInputChanges = { changed: overlayDelta.changed, removed: overlayDelta.removed };
-          // Preserve the verified child-local range through refresh. An
-          // overlay-only update otherwise has no edit context for resident
-          // admission, even when it changes a single plain paragraph.
-          const childEdit = childInputMatches ? {
-            file: anchorEdit.file,
-            start: anchorEdit.start,
-            end: anchorEdit.end,
-            replacement: anchorEdit.text,
-            before: anchorEdit.before,
-            after: anchorEdit.after,
-          } : null;
-          if (anchorBaseSnapshot) {
-            anchorProofPrefetch = prefetchCanonicalAnchorProof(
-              anchorBaseSnapshot,
-              anchorAcceptedAt + WARM_PROOF_PREFETCH_MS
-            );
-          }
-          ensureProjectOutputDirectories(next);
-          const nextBibliography = describeExternalBibliography(
-            next,
-            activeProject.docDir,
-            activeProject.overlayDir,
-            activeProject.sourceDir
-          );
-          const previousBibliography = activeProject.bibliography;
-          const bibliographyInputChanged = changedInputs.some((file) => /\.(?:bib|bst|bbx|cbx)$/i.test(file));
-          const bibliographyChanged = bibliographyInputChanged ||
-            nextBibliography?.signature !== previousBibliography?.signature ||
-            nextBibliography?.kind !== previousBibliography?.kind;
-          const bibliographyNeedsReboot = bibliographyChanged &&
-            (nextBibliography?.kind === 'biblatex' || previousBibliography?.kind === 'biblatex');
-          const deferBiblatex = bibliographyNeedsReboot &&
-            nextBibliography?.kind === 'biblatex' &&
-            previousBibliography?.kind === 'biblatex' &&
-            existsSync(path.join(engine.workDir, 'driver.bbl'));
-          if (deferBiblatex) {
-            // Biber is orders of magnitude slower than a checkpoint edit.
-            // Keep the last-good bibliography while the user is typing and
-            // run only the latest snapshot after a short idle window.
-            const report = rootChanged
-              ? await engine.edit(start, end, text, engine.file, projectInputChanges)
-              : await engine.refresh(projectInputChanges, childEdit);
-            scheduleProjectBibliographyRefresh('unsaved biblatex input', 450);
-            return report;
-          }
-          if (bibliographyNeedsReboot) {
-            resetEpoch = beginDocumentReset('edit-bibliography-reboot');
-            await engine.canonical.waitForBuildLease();
-            await engine.setDocumentContext({
-              docDir: activeProject.docDir,
-              sourceDir: activeProject.sourceDir,
-              overlayDir: activeProject.overlayDir,
-              force: true,
-            });
-            await materializeProjectBibliography(next, activeProject);
-            const report = await engine.open(next, activeProject.file, { projectSeeds: false });
-            return report;
-          }
-          if (preambleInputChanged) {
-            resetEpoch = beginDocumentReset('edit-preamble-reboot');
-            await engine.canonical.waitForBuildLease();
-            await engine.setDocumentContext({
-              docDir: activeProject.docDir,
-              sourceDir: activeProject.sourceDir,
-              overlayDir: activeProject.overlayDir,
-              force: true,
-            });
-            await materializeProjectBibliography(next, activeProject);
-            const report = await engine.open(next, activeProject.file, { projectSeeds: false, firstPaper: true });
-            return report;
-          }
-          let primaryReport;
-          if (rootChanged) primaryReport = await engine.edit(start, end, text, engine.file, projectInputChanges);
-          else primaryReport = await engine.refresh(projectInputChanges, childEdit);
-          if (!bibliographyChanged) return primaryReport;
-
-          // Keep disjoint project changes cheap: first update the edited
-          // chapter against the last-good bibliography, then update only the
-          // generated bibliography block. Walking every block between an
-          // early chapter and a tail bibliography would turn one child-file
-          // keystroke into O(document length) work.
-          broadcast({ kind: 'update', report: primaryReport });
-          await materializeProjectBibliography(next, activeProject);
-          engine.invalidateProjectInputs?.([path.join(engine.workDir, 'driver.bbl')]);
-          return engine.refresh({ changed: [path.join(engine.workDir, 'driver.bbl')] });
-        };
-        editTrace?.push(['prepared', performance.now()]);
-        lastReport = await withEngine(async () => {
-          editTrace?.push(['queue', performance.now()]);
-          const report = await editInQueue();
-          editTrace?.push(['engine', performance.now()]);
-          // Still this edit's turn of the queue, its state intact: the source
-          // map the viewer needs before it shows this revision goes out with
-          // the update instead of being asked for afterwards.
-          domPush = updateDomPush(report, domAfter = engine.getDOM());
-          editTrace?.push(['dom', performance.now()]);
-          return report;
-        });
-      } catch (err) {
-        if (err?.status === 409) {
-          return json(res, { error: 'revision mismatch', srcRev: err.srcRev }, 409);
-        }
-        throw err;
-      }
-      if (inputUnchanged) return json(res, body.slim === true ? editAnswer(lastReport) : lastReport);
-      // when this keystroke reached the server and left the engine (epoch ms)
-      lastReport.timing = {
-        clientEditAtEpochMs: Number.isFinite(Number(body.clientEditAtEpochMs)) ? Number(body.clientEditAtEpochMs) : null,
-        receivedAtEpochMs: nowEpoch,
-        engineDoneAtEpochMs: Date.now(),
-        lock: engine.lastLock ?? null,
-        walk: engine.lastWalkTrace ?? null,
-        coldWalk: engine.coldWalkTrace?.slice(-24) ?? null,
-      };
-      if (Number(lastAnchorPresentation?.srcRev) !== Number(lastReport.srcRev)) {
-        lastAnchorPresentation = null;
-      }
-      lastReport.previewFallback = dirtyWithoutPatchFallback(lastReport);
-      // A budgeted keystroke (docs/10 §10.4a): the edited block keeps its
-      // previous galley until the engine's deferred update. Nothing can be
-      // planned yet; the context waits for that update of this revision.
-      const coldEdit = (lastReport.stats?.coldPending?.length ?? 0) > 0;
-      // Why the base capture refused wins over the plan's resulting no-base.
-      const baseRefusal = anchorDiagnostics.reason ?? null;
-      const anchorPlan = ENABLE_CANONICAL_ANCHOR && !coldEdit && anchorInputSafe && lastReport.rebooted !== true
-        ? planTerminalCanonicalAnchor({
-            blocks: engine.blocks,
-            domBlocks: (domAfter ?? engine.getDOM()).blocks,
-            report: lastReport,
-            geometry: engine.getGeometry(),
-            lineage: anchorPriorLineage,
-            edit: anchorEdit,
-            baseSnapshot: anchorBaseSnapshot,
-            inputEpoch: engine.canonical.inputEpoch,
-            acceptedAt: anchorAcceptedAt,
-            proofStartedAt: performance.now(),
-            clientEditAtEpochMs: anchorClientEditAt,
-            paintContext: { fonts: engine.fonts, twinMetrics: engine.twinMetrics },
-            diagnostics: anchorDiagnostics,
-          })
-        : null;
-      if (coldEdit && ENABLE_CANONICAL_ANCHOR) {
-        lastReport.canonicalAnchorRefused = 'cold-prefix';
-        const coldBlockId = lastReport.dirtySourceNodes?.length === 1
-          ? String(lastReport.dirtySourceNodes[0]).replace(/^src-/, '')
-          : null;
-        pendingColdAnchor = anchorMutation && anchorInputSafe && coldBlockId ? {
-          srcRev: lastReport.srcRev,
-          documentEpoch,
-          anchorEpoch,
-          anchorEdit,
-          anchorBaseSnapshot,
-          anchorLedger,
-          anchorPriorLineage,
-          anchorAcceptedAt,
-          anchorClientEditAt,
-          anchorProofPrefetch,
-          anchorDiagnostics,
-        } : null;
-        if (anchorMutation) {
-          // Keep the lineage alive for the deferred plan and for the next
-          // keystroke in this block: either the base captured now or the
-          // entry the continued lineage already holds for the block.
-          const priorEntry = anchorPriorLineage && anchorPriorLineage.lastSrcRev === lastReport.srcRev - 1
-            ? anchorLineageEntry(anchorPriorLineage, coldBlockId)
-            : null;
-          const pending = anchorInputSafe && coldBlockId &&
-            (anchorBaseSnapshot?.blockId === coldBlockId && anchorBaseCertificate || priorEntry?.baseSnapshot)
-            ? pendingAnchorLineage({
-                blockId: coldBlockId,
-                baseSnapshot: anchorBaseSnapshot?.blockId === coldBlockId ? anchorBaseSnapshot : null,
-                baseGeneration: anchorBaseCertificate?.id ?? anchorPriorLineage.baseGeneration,
-                baseRev: anchorBaseCertificate?.rev ?? anchorPriorLineage.baseRev,
-                srcRev: lastReport.srcRev,
-                prior: anchorPriorLineage,
-                ledger: anchorLedger,
-              })
-            : null;
-          terminalAnchorLineage = pending;
-        }
-      } else if (!anchorPlan && ENABLE_CANONICAL_ANCHOR && anchorMutation) {
-        // Not a state the client acts on: the only record of why this edit
-        // waits for the canonical build instead of a certified overlay.
-        const planRefusal = anchorDiagnostics.reason;
-        lastReport.canonicalAnchorRefused = !anchorEdit ? anchorDiagnostics.reason ?? 'not-plain-text'
-          : !anchorInputSafe ? 'input-not-anchorable'
-          : lastReport.rebooted === true ? 'rebooted'
-          : planRefusal === 'no-base' && baseRefusal ? baseRefusal
-          : planRefusal ?? 'unknown';
-      }
-      if (anchorPlan) {
-        anchorPlan.public.acceptedElapsedMs = performance.now() - anchorAcceptedAt;
-        // A cumulative lineage: one entry per block edited since the base
-        // generation. Only an unbroken chain of anchored edits continues it.
-        adoptAnchorPlanLineage(anchorPlan, anchorPriorLineage, anchorLedger);
-        lastReport.canonicalAnchor = anchorPlan.public;
-      } else if (!coldEdit && (anchorMutation || lastReport.dirtySourceNodes?.length)) {
-        // A refused edit (a box shifted by the keystroke, a reflowing line,
-        // an edit in an uncovered block, a cold walk elsewhere) leaves every
-        // certified overlay as true as it was: each is a proof against the
-        // same unchanged base page, and every later plan compares the block
-        // against that base again (changedMixedVisualCutLines), never against
-        // an intermediate keystroke. Keep the lineage at this revision so the
-        // next keystroke can continue it (an undo of the refused change, or a
-        // keystroke in another covered block) instead of dropping every
-        // overlay to the older base page until the next canonical build. A
-        // restore that rebinds the canonical (canonical-current), a reboot,
-        // or a new canonical generation retires it as before.
-        const refusal = lastReport.canonicalAnchorRefused;
-        const prior = anchorPriorLineage;
-        const survives = Boolean(prior) && anchorMutation && lastReport.rebooted !== true &&
-          refusal !== 'canonical-current' && prior.lastSrcRev === lastReport.srcRev - 1 &&
-          engine.canonical.info().id === prior.baseGeneration;
-        terminalAnchorLineage = survives ? { ...prior, lastSrcRev: lastReport.srcRev } : null;
-        if (survives) lastReport.canonicalAnchorLineageKept = [...(prior.blocks?.keys?.() ?? [prior.blockId])];
-      }
-      if (anchorDiagnostics.inputTransition || anchorDiagnostics.reason) {
-        // Bounded provenance and structural field paths only: enough to
-        // diagnose lifecycle/frame refusals without exposing source text,
-        // changed values or file names in the report/SSE stream.
-        lastReport.canonicalAnchorInputDiagnostic = {
-          transition: anchorDiagnostics.inputTransition ?? null,
-          readPathRole: anchorDiagnostics.readPathRole ?? null,
-          guardReason: anchorDiagnostics.reason ?? null,
-          mixedFrameDifference: anchorDiagnostics.mixedFrameDifference ?? null,
-          mixedFrameDumped: anchorDiagnostics.mixedFrameDumped ?? false,
-          visualCutRefusal: anchorDiagnostics.visualCutRefusal ?? null,
-          acceptedSrcRev: lastReport.srcRev,
-          inputEpoch: engine.canonical.inputEpoch,
-        };
-      }
-      // one serialization for both consumers: the SSE fanout and the HTTP
-      // response used to stringify the full report (all patches) twice
-      // (what the server itself adds between the engine and the viewers; the
-      // report on the wire was serialized before these three are set)
-      lastReport.timing.plannedAtEpochMs = Date.now();
-      // (to a stream that takes cuts, each page's list goes as its change from the one before: broadcastAtLists)
-      const reportCut = cutAtLists({ report: lastReport });
-      let reportJson = reportCut ? null : JSON.stringify(lastReport);
-      if (reportJson !== null) lastReport.timing.reportBytes = reportJson.length;
-      completeDocumentReset(resetEpoch);
-      const eventHead = `{"kind":"update","documentEpoch":${documentEpoch}${domPush ? `,"dom":${domPush}` : ''},"report":`;
-      let plainReport = null;
-      if (reportCut) {
-        // (the pieces are those of `{"report":…}`: its opening and closing go with the event's own)
-        const pieces = reportCut.pieces.slice();
-        pieces[0] = pieces[0].slice('{"report":'.length);
-        pieces[pieces.length - 1] = pieces[pieces.length - 1].slice(0, -1);
-        const sent = broadcastAtLists({ pieces, lists: reportCut.lists }, eventHead, '}');
-        lastReport.timing.reportBytes = sent.bytes;
-        plainReport = sent.plain;
-      } else {
-        broadcastRaw(`${eventHead}${reportJson}}`);
-      }
-      lastReport.timing.sentAtEpochMs = Date.now();
-      if (editTrace) {
-        editTrace.push(['sent', performance.now()]);
-        console.log('[http-trace] /edit ' + editTrace.slice(1).map(([name, at], i) => `${name} ${(at - editTrace[i][1]).toFixed(1)}`).join(' ') +
-          ` | engine phases ${JSON.stringify(Object.fromEntries(Object.entries(lastReport.stats ?? {}).filter(([k]) => /Us$/.test(k)).map(([k, v]) => [k.slice(0, -2), Math.round(v / 100) / 10])))}`);
-      }
+      if (body.stream !== undefined) return acceptStreamEdit(body, res);
+      // An edit outside the stream moves the text the stream's offsets are in.
+      editStream = null;
+      const out = await runEdit(body, receivedAt);
+      if (out.text === undefined) return json(res, out.json, out.status);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      // A client that only wants to know which revision its edit became (a
-      // host whose viewers follow the event stream) asks for that alone:
-      // the report is every page the edit moved, 60 KB for a keystroke and
-      // megabytes for one that reflows a chapter, parsed for one number.
-      res.end(body.slim === true ? JSON.stringify(editAnswer(lastReport)) : reportJson ?? plainReport());
-      if (anchorPlan) void resolveTerminalCanonicalAnchor(anchorPlan, documentEpoch, anchorEpoch, anchorProofPrefetch);
+      res.end(out.text);
+      out.after?.();
       return;
     }
     if (req.method === 'POST' && url.pathname === '/open') {
@@ -3703,6 +4000,7 @@ const server = http.createServer(async (req, res) => {
             throw error;
           }
           if (!requestedImport) await engine.canonical.waitForBuildLease();
+          editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
           await engine.setDocumentContext({
@@ -3799,7 +4097,8 @@ const server = http.createServer(async (req, res) => {
           // next queued open can reset it again.
           completeDocumentReset(resetEpoch);
           documentStartSrcRev = engine.srcRev;
-          return JSON.stringify({ ...docPayload(), canonicalBuild: importStatus });
+          return JSON.stringify({ ...docPayload(), canonicalBuild: importStatus,
+            editStream: openEditStream(text, context.overlays) });
         }));
       } catch (error) {
         if (error?.code === 'OPEN_REQUEST_ID_CONFLICT') {

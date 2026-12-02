@@ -71,24 +71,18 @@ test('units are kept when the galley adopted is the one they were made from, and
   adopt(block, galleyOf('two'));
   assert.equal(block.units, kept);
   // its own pixels are in: the units hold, and no earlier galley is held any more
-  chunks.set('b1', { forGalley: block.galleyHash, anchored: true });
+  chunks.set('b1', { forGalley: block.galleyHash });
   adopt(block, galleyOf('two'));
   assert.equal(block.units, kept);
   assert.equal(block.exactHistory, null, 'as buildStream leaves it for a block whose own pixels are in');
   // its pixels are those of an earlier galley: the stream decides anew what stands in
-  chunks.set('b1', { forGalley: 'another-galley', anchored: true });
+  chunks.set('b1', { forGalley: 'another-galley' });
   adopt(block, galleyOf('two'));
   assert.equal(block.units, null);
   kept = built(block);
   chunks.delete('b1');
   adopt(block, galleyOf('two'));
   assert.equal(block.units, kept);
-  // a picture put together for it is still there
-  chunks.set('b1~s', { forGalley: block.galleyHash });
-  adopt(block, galleyOf('two'));
-  assert.equal(block.units, null);
-  chunks.delete('b1~s');
-  kept = built(block);
 
   // another backend, by what it says
   adopt(block, galleyOf('two', { backend: { name: 'luatex', version: 1 } }));

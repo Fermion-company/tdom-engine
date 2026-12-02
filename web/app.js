@@ -1364,8 +1364,7 @@ function tryCommitProvisionalStages() {
     // galley's pixels, i.e. not yet what the source says now)
     traceStage('commit', dl.page, Array.isArray(globalThis.__tdomStageTrace)
       ? { sourceRev,
-        held: [...new Set(dl.commands.filter(cmd => cmd.op === 'chunk' && cmd.held && !cmd.part).map(cmd => cmd.src))],
-        parts: dl.commands.filter(cmd => cmd.op === 'chunk' && cmd.part).length }
+        held: [...new Set(dl.commands.filter(cmd => cmd.op === 'chunk' && cmd.held).map(cmd => cmd.src))] }
       : { sourceRev });
     const srcs = stage.srcs ?? displayListSrcs(dl);
     committedPageSrcs.set(dl.page, srcs);
@@ -1777,7 +1776,7 @@ function provisionalStageKeepsEditor(stage, region) {
   const directGeometry = window.TdomDirectEditGeometry;
   if (session.kind === 'text' && !glyphs.length) {
     const native = stage.dl.commands.filter(command => command.op === 'glyphs' &&
-      !command.math && command.src === owner.id);
+      !command.math && !command.mtext && command.src === owner.id);
     return native.length > 0 && printedKey(native.map(command => command.text).join('')) === printedKey(region.value);
   }
   if (!glyphs.length) return false;
@@ -1792,9 +1791,13 @@ function provisionalChunkGlyphs(commands, chunks) {
   const glyphs = [];
   let index = 0;
   for (const command of commands) {
+    // (a formula the glyph layer draws, or glyphs drawn from outlines: their places, from the galley)
+    if (command.op === 'outline' || command.op === 'glyphs' && command.mtext) {
+      for (const glyph of command.partGlyphs ?? []) glyphs.push({ ...glyph, sourceId: command.src });
+      continue;
+    }
     if (command.op !== 'chunk') continue;
     const data = chunks[index++];
-    for (const glyph of command.partGlyphs ?? []) glyphs.push({ ...glyph, sourceId: command.src });
     if (command.held || !(data?.width > 0)) continue;
     const scale = command.w / data.width;
     const top = command.y - command.sy;
@@ -1880,28 +1883,20 @@ function owesExactInkAnywhere(dl) {
   return owes;
 }
 
-// These are the same openings used by chunkShowClip, intersected with the window.
+// The ink of a picture window: the whole window.
 function chunkInkOpenings(cmd) {
-  if (!(cmd.w > 0 && cmd.h > 0)) return [];
-  const show = Array.isArray(cmd.show) &&
-    cmd.show.every(box => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite));
-  if (!show) return [[0, 0, cmd.w, cmd.h]];
-  return cmd.show.map(([x, y, w, h]) => [
-    Math.max(0, x - cmd.x), Math.max(0, y - cmd.y),
-    Math.min(cmd.w, x + w - cmd.x), Math.min(cmd.h, y + h - cmd.y),
-  ]).filter(([left, top, right, bottom]) => right > left && bottom > top);
+  return cmd.w > 0 && cmd.h > 0 ? [[0, 0, cmd.w, cmd.h]] : [];
 }
 
 function commandDrawsInk(cmd) {
   if (cmd.op === 'chunk') return chunkInkOpenings(cmd).length > 0;
   if (cmd.op === 'folio') return Boolean(cmd.text?.trim());
-  if (cmd.op !== 'rule' && cmd.op !== 'glyphs') return false;
+  if (cmd.op !== 'rule' && cmd.op !== 'glyphs' && cmd.op !== 'outline') return false;
   if (/^(?:none|transparent|#[\da-f]{3}0|#[\da-f]{6}00)$/i.test(cmd.color ?? '')) return false;
   if (cmd.op === 'rule') return cmd.w > 0 && cmd.h > 0;
-  if (cmd.size <= 0 || cmd.math && !cmd.ov) return false;
-  return cmd.ov && Array.isArray(cmd.runs)
-    ? cmd.runs.some(([, text]) => text?.trim())
-    : Boolean(cmd.text?.trim());
+  if (cmd.op === 'outline') return cmd.g.length > 0 || !!cmd.rules?.length;
+  if (cmd.size <= 0 || cmd.math) return false;
+  return Boolean(cmd.text?.trim());
 }
 
 // Track when the body and furniture last changed. The furniture actually on
@@ -1928,8 +1923,7 @@ function listContentSig(dl) {
     }
     const text = `${cmd.op}|${cmd.src ?? ''}|${cmd.chunk ?? ''}|${cmd.x}|${cmd.y}|${cmd.w}|${cmd.h}|${cmd.sy ?? ''}|` +
       `${cmd.text ?? ''}|${cmd.fam ?? cmd.font ?? ''}|${cmd.size ?? ''}|${cmd.color ?? ''}|` +
-      (cmd.op === 'chunk' ? `${cmd.part ? cmd.sx : ''}|${cmd.show ? JSON.stringify(cmd.show) : ''}`
-        : cmd.ov && cmd.runs ? JSON.stringify(cmd.runs) : '') + ';';
+      (cmd.op === 'outline' ? JSON.stringify([cmd.g, cmd.rules ?? null, cmd.stroke ?? null]) : '') + ';';
     if (furnitureCmd) {
       furniture = mix(furniture, text);
       if (cmd.op !== 'folio') folioOnly = false;
@@ -2046,9 +2040,8 @@ function bodyFragments(dl) {
     if (cmd.line != null) fragment.lines.add(cmd.line);
     if (cmd.op !== 'chunk' || !Number.isFinite(cmd.sy)) continue;
     fragment.cropped = true;
-    const sx = cmd.part ? Number(cmd.sx) || 0 : 0;
     for (const [left, top, right, bottom] of chunkInkOpenings(cmd)) {
-      fragment.windows.push({ chunk: cmd.chunk, left: sx + left, right: sx + right,
+      fragment.windows.push({ chunk: cmd.chunk, left, right,
         top: cmd.sy + top, bottom: cmd.sy + bottom });
     }
   }
@@ -2227,7 +2220,7 @@ function listFurniture(dl, geo) {
     const band = furnitureBandOf(cmd);
     if (band?.source === 'canonical') slot.generation = cmd.hfGeneration;
     const size = cmd.size ?? 10;
-    const glyph = cmd.op === 'glyphs' || cmd.op === 'folio';
+    const glyph = cmd.op === 'glyphs' || cmd.op === 'outline' || cmd.op === 'folio';
     const w = cmd.w ?? Math.max(1, (cmd.text?.length ?? 0) * size * 0.6);
     const left = cmd.op === 'folio' ? cmd.x - w / 2 : cmd.x;
     const top = glyph ? cmd.y - (cmd.gh ?? size * 0.8) : cmd.y;
@@ -2389,20 +2382,13 @@ function showListSlots(div, show, paper) {
 
 function appendChunkWindow(staging, cmd, W, H) {
   const shiftPct = (cmd.sy / cmd.w) * 100;
-  // A part (display-list.js partCommands) is a window narrower than its
-  // picture: one run of a formula, cut out of the picture made for an
-  // earlier galley and set where the run stands now. The picture keeps
-  // its own width and is moved left as well as up behind the window.
-  const part = cmd.part && cmd.cw > 0
-    ? `width:${(cmd.cw / cmd.w) * 100}%;max-width:none;margin-left:-${(cmd.sx / cmd.w) * 100}%;` : '';
   const slot = furnitureSlotOf(cmd);
   const slotAttr = slot ? ` data-hf-slot="${slot}"` : '';
   staging.insertAdjacentHTML(
     'beforeend',
-    `<div class="chunkwin${cmd.st ? ' stale' : ''}${cmd.held ? ' held' : ''}${cmd.part ? ' part' : ''}" data-src="${cmd.src}"${slotAttr}${cmd.line == null ? '' : ` data-line="${escapeXml(String(cmd.line))}"`} style="left:${(cmd.x / W) * 100}%;top:${(cmd.y / H) * 100}%;width:${(cmd.w / W) * 100}%;height:${(cmd.h / H) * 100}%;${chunkShowClip(cmd)}">` +
-      `<img class="chunk" src="${chunkImageSrc(cmd)}" style="${part}margin-top:-${shiftPct}%" draggable="false"></div>`
+    `<div class="chunkwin${cmd.st ? ' stale' : ''}${cmd.held ? ' held' : ''}" data-src="${cmd.src}"${slotAttr}${cmd.line == null ? '' : ` data-line="${escapeXml(String(cmd.line))}"`} style="left:${(cmd.x / W) * 100}%;top:${(cmd.y / H) * 100}%;width:${(cmd.w / W) * 100}%;height:${(cmd.h / H) * 100}%;">` +
+      `<img class="chunk" src="${chunkImageSrc(cmd)}" style="margin-top:-${shiftPct}%" draggable="false"></div>`
   );
-  if (cmd.partGlyphs) staging.lastElementChild.partGlyphs = cmd.partGlyphs;
 }
 
 function renderPage(dl, flash, mayDefer = false) {
@@ -2530,33 +2516,6 @@ function renderPage(dl, flash, mayDefer = false) {
   });
 }
 
-// The text of a line whose exact picture is shown only where it has to be
-// (a chunk command's `show`, display-list.js): drawn by the glyph layer so
-// that it looks as it did before the picture landed. It is ink only: the
-// line's editing, hit testing and geometry go by its picture and its source
-// hit box, as they do for a line shown whole from the picture.
-const OVER_TEXT_ATTRS = ' data-ov="1" pointer-events="none"';
-
-/** The openings of a picture window as a clip path: [x, y, w, h] on the page,
- * as percentages of the window. One polygon, each opening walked the same
- * way round and joined to the next by a line walked there and back. */
-function chunkShowClip(cmd) {
-  if (!Array.isArray(cmd.show) || !(cmd.w > 0) || !(cmd.h > 0)) return '';
-  const pct = (value) => `${Math.round(Math.max(0, Math.min(100, value)) * 1000) / 1000}%`;
-  const corners = [];
-  const starts = [];
-  for (const box of cmd.show) {
-    if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return '';
-    const left = pct(((box[0] - cmd.x) / cmd.w) * 100), right = pct(((box[0] + box[2] - cmd.x) / cmd.w) * 100);
-    const top = pct(((box[1] - cmd.y) / cmd.h) * 100), bottom = pct(((box[1] + box[3] - cmd.y) / cmd.h) * 100);
-    starts.push(`${left} ${top}`);
-    corners.push(`${left} ${top}`, `${right} ${top}`, `${right} ${bottom}`, `${left} ${bottom}`, `${left} ${top}`);
-  }
-  // nothing to show: the window stays in place for geometry, with no ink
-  if (!corners.length) return 'clip-path:polygon(0 0,0 0,0 0);';
-  return `clip-path:polygon(${[...corners, ...starts.reverse()].join(',')});`;
-}
-
 /** Unified SVG page: TeX-positioned glyph runs, rules, chunk images, folio. */
 function svgFor(dl, className = '') {
   return svgParts(dl, className).join('');
@@ -2569,8 +2528,16 @@ function svgFor(dl, className = '') {
 // dense page's 2,000 commands). The one thing outside the command a piece
 // depends on is whether its font has arrived.
 const commandPiece = new WeakMap(); // a command -> { piece, ready }
+// The outlines the display lists name (display-list.js `outline`): each comes
+// once, with the first list that names it (server.js streamOutlinesJson), and
+// is kept by its id, the hash of its path data.
+const outlinePaths = new Map(); // id -> path data
+function rememberOutlines(dl) {
+  for (const [id, d] of Object.entries(dl?.outlines ?? {})) if (typeof d === 'string') outlinePaths.set(id, d);
+}
 function pieceOfCommand(cmd) {
-  const ready = cmd.op !== 'glyphs' || !cmd.fam || readyFonts.has(cmd.fam);
+  const ready = cmd.op === 'outline' ? cmd.g.every(([id]) => outlinePaths.has(id))
+    : cmd.op !== 'glyphs' || !cmd.fam || readyFonts.has(cmd.fam);
   const kept = commandPiece.get(cmd);
   if (kept && kept.ready === ready) return kept.piece;
   const piece = commandMarkup(cmd);
@@ -2598,23 +2565,28 @@ function commandMarkup(cmd) {
       const b = cmd.font === 'bold' || cmd.font === 'bolditalic' ? ` font-weight="bold"` : '';
       fontAttrs = ` font-family="${FONT_FAMILY[cmd.font] || FONT_FAMILY.regular}"${it}${b}`;
     }
-    if (cmd.ov && Array.isArray(cmd.runs)) {
-      // (one element for the runs of a line that look alike, each at its own place)
-      return `<text y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${cmd.color || '#1a1a1a'}"${OVER_TEXT_ATTRS} xml:space="preserve">` +
-        cmd.runs.map(([x, text]) => `<tspan x="${x}">${escapeXml(text)}</tspan>`).join('') + '</text>';
-    }
-    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${cmd.color || '#1a1a1a'}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}"${cmd.ov ? OVER_TEXT_ATTRS : ` data-src="${cmd.src}"${lineAttr}${cmd.math ? ' data-math="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}`} xml:space="preserve">${escapeXml(cmd.text)}</text>`;
+    // (a formula the glyph layer draws: each glyph at TeX's place, and the
+    // math of the line for the editor, but shown)
+    const glyphs = [...String(cmd.text)];
+    const placed = Array.isArray(cmd.xs) && cmd.xs.length === glyphs.length
+      ? glyphs.map((ch, k) => `<tspan x="${cmd.xs[k]}">${escapeXml(ch)}</tspan>`).join('') : escapeXml(cmd.text);
+    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${cmd.color || '#1a1a1a'}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
+  }
+  if (cmd.op === 'outline') {
+    // Glyphs drawn from the font TeX used: the paths pdftocairo writes for
+    // them, each at its place from the run's origin (one element a command:
+    // svgParts). A stroked font strokes the same path (luaotfload embolden).
+    const color = cmd.color || '#000000';
+    const paint = `${cmd.fill === 'none' ? ' fill="none"' : ` fill="${color}"`}${cmd.stroke > 0
+      ? ` stroke="${color}" stroke-width="${cmd.stroke}" stroke-linejoin="miter" stroke-miterlimit="10"` : ''}`;
+    const glyphs = cmd.g.map(([id, dx, dy]) =>
+      `<path transform="translate(${dx} ${dy})" d="${outlinePaths.get(id) ?? ''}"/>`).join('');
+    const rules = (cmd.rules ?? []).map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`).join('');
+    return `<g class="tdom-outline" transform="translate(${cmd.x} ${cmd.y})"${paint} data-src="${cmd.src}"${lineAttr}` +
+      `${cmd.mtext ? ' data-math="1"' : ` data-text="${escapeXml(String(cmd.text ?? ''))}"`} data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}">${glyphs}${rules}</g>`;
   }
   if (cmd.op === 'rule' && cmd.w > 0 && cmd.h > 0) {
-    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#1a1a1a'}"${cmd.ov ? OVER_TEXT_ATTRS : ` data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}`}/>`;
-  }
-  if (cmd.op === 'chunk' && cmd.partRule) {
-    const [x, y, w, h] = cmd.partRule;
-    return `<rect class="tdom-source-hit" x="${x}" y="${y}" width="${w}" height="${h}" fill="transparent" stroke="transparent" stroke-width="1" data-src="${cmd.src}"${lineAttr} data-math="1" data-part="rule"/>`;
-  }
-  if (cmd.op === 'chunk' && cmd.partGlyphs?.length) {
-    const first = cmd.partGlyphs[0], last = cmd.partGlyphs.at(-1);
-    return `<rect class="tdom-source-hit" x="${first.left}" y="${first.top}" width="${last.right - first.left}" height="${first.bottom - first.top}" fill="transparent" data-src="${cmd.src}"${lineAttr} data-math="1" data-part="1"/>`;
+    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#1a1a1a'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
   }
   if (cmd.op === 'editbox') {
     return `<rect class="tdom-edit-hit" x="${cmd.x}" y="${cmd.y}" width="${Math.max(cmd.w, 0.5)}" height="${Math.max(cmd.h, 0.5)}" fill="transparent" data-src="${cmd.src}" data-edit="${escapeXml(cmd.edit)}"/>`;
@@ -2633,6 +2605,7 @@ function commandMarkup(cmd) {
 // draws into it (in the commands' order), the closing tag. A commit keeps the
 // elements whose piece did not change (patchProvisionalSvg).
 function svgParts(dl, className = '') {
+  rememberOutlines(dl);
   const parts = [
     `<svg${className ? ` class="${escapeXml(className)}"` : ''} viewBox="0 0 ${geometry.paperwidth} ${geometry.paperheight}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">`,
   ];
@@ -2741,6 +2714,8 @@ function applyReport(report) {
       }
     }
   }
+  const appliedBefore = appliedSrcRev;
+  const canonicalBefore = canonical;
   appliedSrcRev = report.srcRev ?? appliedSrcRev;
   openingDirectInput?.checkShipMap?.();
   const wasCanonicalSurface = usesCanonicalSurface();
@@ -2756,6 +2731,15 @@ function applyReport(report) {
     for (const pageNumber of pageDivs.keys()) updateCanonState(pageNumber);
   }
   if (report.canonical) canonical = report.canonical;
+  // A generation becomes presentable once the source it typeset is the one
+  // applied. Its pages were staged against the revision its metadata named
+  // (a PDF reused for a newer revision keeps its id): when that revision is
+  // only reached now, or the generation arrives with this report, its pages
+  // are staged again for it here, or they wait for it forever.
+  if (canonical?.id && Number(canonical.rev) === Number(appliedSrcRev) && (appliedBefore !== appliedSrcRev ||
+      Number(canonicalBefore?.id) !== Number(canonical.id) || Number(canonicalBefore?.rev) !== Number(canonical.rev))) {
+    syncCanonical();
+  }
   const anchorIntent = report.canonicalAnchor?.status === 'pending'
     ? report.canonicalAnchor
     : null;
@@ -4503,7 +4487,7 @@ function residentLineTexts(anchor) {
   if (!dl || anchor.kind === 'page') return [];
   const rows = new Map();
   for (const cmd of dl.commands ?? []) {
-    if (cmd.op !== 'glyphs' || cmd.ov || cmd.math || String(cmd.src) !== String(anchor.src) || cmd.line !== anchor.line) continue;
+    if (cmd.op !== 'glyphs' || cmd.math || cmd.mtext || String(cmd.src) !== String(anchor.src) || cmd.line !== anchor.line) continue;
     const y = Math.round(Number(cmd.y));
     if (!rows.has(y)) rows.set(y, []);
     rows.get(y).push(cmd);
@@ -5527,7 +5511,7 @@ document.addEventListener('copy', (event) => {
   if (!pagesEl.contains(range.commonAncestorContainer)) return;
   const scope = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
   const runs = [...(scope?.closest?.('.page') ?? pagesEl).querySelectorAll('svg text')]
-    .filter((node) => !node.hasAttribute('data-ov') && range.intersectsNode(node));
+    .filter((node) => range.intersectsNode(node));
   if (!runs.length) return;
   let text = '', last = null;
   for (const node of runs) {
@@ -6330,7 +6314,12 @@ async function canonicalTextBoxes(requestedId = canonical?.id, page = null) {
   if (cache.has(key)) return cache.get(key);
   try {
     const response = await fetch(`/canonical/boxes?c=${id}${page === null ? '' : '&page=' + page}`, { cache: 'no-store' });
-    if (!response.ok) return [];
+    if (!response.ok) {
+      // (a generation's PDF does not change: a page the server cannot read
+      // is not asked for again, or every frame asked for it)
+      if (response.status === 404) cache.set(key, []);
+      return [];
+    }
     // Poppler already returns word rectangles after page `/Rotate`; do not
     // rotate them again. Their space is the canonical SVG viewport.
     const pages = (await response.json()).pages ?? [];
@@ -6778,7 +6767,7 @@ async function currentLocationForPaperClick(snapshot, dl, point, stillCurrent, e
   for (const cmd of dl?.commands ?? []) {
     if (!cmd.src || cmd.src.startsWith('_') || !commandDrawsInk(cmd) || !point) continue;
     const left = cmd.x, right = left + (cmd.w ?? 0);
-    const top = cmd.y - (cmd.op === 'glyphs' ? cmd.gh ?? cmd.size ?? 0 : 0);
+    const top = cmd.y - (cmd.op === 'glyphs' || cmd.op === 'outline' ? cmd.gh ?? cmd.size ?? 0 : 0);
     const bottom = cmd.y + (cmd.h ?? cmd.gd ?? 0);
     const distance = Math.hypot(Math.max(0, left - point.x, point.x - right), Math.max(0, top - point.y, point.y - bottom));
     if (distance < nearest) { hit = cmd; nearest = distance; }
@@ -7924,10 +7913,6 @@ async function resolveEditRegion(target, event) {
     if (!target) return null;
   }
 
-  if (target.dataset.part) {
-    const rule = target.dataset.part === 'rule' ? target.getBBox() : null;
-    return await provisionalRegionAtPoint(page, src, candidates.filter(region => region.kind === 'math'), event, rule) ?? null;
-  }
   if (block?.gfx || target.classList.contains('tdom-source-hit')) {
     const matched = await provisionalRegionAtPoint(page, src, candidates, event);
     if (matched !== undefined) return matched;
@@ -7937,7 +7922,8 @@ async function resolveEditRegion(target, event) {
     const math = candidates.filter((region) => region.kind === 'math');
     if (math.length) candidates = math;
   } else if (!target.classList.contains('tdom-source-hit')) {
-    const printed = String(target.textContent ?? '').replace(/\s+/g, '');
+    // (glyphs drawn from outlines carry their text: data-text)
+    const printed = String(target.dataset.text ?? target.textContent ?? '').replace(/\s+/g, '');
     if (printed) {
       const text = candidates.filter(
         (region) => region.kind === 'text' &&
@@ -8052,9 +8038,9 @@ function printedKey(value) {
 function textRegionNodes(page, src, value) {
   const wanted = printedKey(value);
   if (!wanted) return [];
-  const nodes = [...page.querySelectorAll(`svg text[data-src="${CSS.escape(src)}"]`)]
+  const nodes = [...page.querySelectorAll(`svg :is(text, g.tdom-outline)[data-src="${CSS.escape(src)}"]`)]
     .filter((node) => node.dataset.math !== '1' && node.getBoundingClientRect().width > 0);
-  const pieces = nodes.map((node) => printedKey(node.textContent));
+  const pieces = nodes.map((node) => printedKey(node.dataset.text ?? node.textContent));
   for (let start = 0; start < nodes.length; start++) {
     if (!pieces[start] || !wanted.startsWith(pieces[start])) continue;
     let joined = '';
@@ -8067,10 +8053,12 @@ function textRegionNodes(page, src, value) {
   return [];
 }
 
+// (a formula's glyphs on the paper: browser text, or outlines)
+const MATH_GLYPH_NODE = 'text[data-math="1"], g.tdom-outline[data-math="1"]';
 function mathRegionNodes(page, meta) {
   if (!meta?.src) return [];
   const selector = `[data-src="${CSS.escape(meta.src)}"]`;
-  const mathGlyphs = [...page.querySelectorAll(`svg text${selector}[data-math="1"]`)]
+  const mathGlyphs = [...page.querySelectorAll(`svg :is(text, g.tdom-outline)${selector}[data-math="1"]`)]
     .filter((node) => node.getBoundingClientRect().width > 0);
   const clicked = Number(meta.line);
   const mathLines = [...new Set(mathGlyphs
@@ -8088,13 +8076,13 @@ function mathRegionNodes(page, meta) {
   const lineSet = new Set(lineGroup.map(String));
   const preciseNodes = [...page.querySelectorAll(`svg ${selector}[data-line]`)].filter((node) => {
     if (!lineSet.has(node.dataset.line)) return false;
-    if (node.matches('text[data-math="1"]')) return true;
+    if (node.matches(MATH_GLYPH_NODE)) return true;
     // Fraction bars and similar TeX rules belong to the formula. Source-hit
     // rectangles span an entire printed line and must not widen an inline
     // formula editor into a separate line-sized input surface.
     return node.matches('rect:not(.tdom-edit-hit):not(.tdom-source-hit)');
   });
-  if (preciseNodes.some((node) => node.matches('text[data-math="1"]'))) return preciseNodes;
+  if (preciseNodes.some((node) => node.matches(MATH_GLYPH_NODE))) return preciseNodes;
   // Exact-render image chunks have no individual SVG glyphs. Their source
   // hit is the only provisional geometry available until inverse SyncTeX
   // boxes are carried into the display list.
@@ -9018,11 +9006,17 @@ async function refreshDirectEditGeometry(session = directEditor, clickPoint = nu
     mappingAnchor = { x: (mappingBounds.left + mappingBounds.right) / 2,
       y: (mappingBounds.top + mappingBounds.bottom) / 2 };
   }
-  const map = session.kind === 'text'
+  let map = session.kind === 'text'
     ? (shipped || !provisional?.words?.length && !canonicalVisible ? geometry.textMapFromGlyphs(value, glyphs, provisional?.bounds ?? session.printBounds)
       : geometry.textMap(value, provisional?.words ?? session.printBounds?.words, glyphs))
     : geometry.mathMap(session.control, glyphs, mappingBounds,
       mappingAnchor, { allowUnpaintedAnchor: session.sentEdit === true, sourceBoxes });
+  if (!map.length && session.kind === 'math') {
+    // The source envelope of a display formula also holds the prose line
+    // before it and its equation numbers, which are not the formula's ink.
+    map = geometry.mathMap(session.control, formulaInkOnly(glyphsWithin(glyphs, mappingBounds), value), mappingBounds,
+      mappingAnchor, { allowUnpaintedAnchor: session.sentEdit === true, sourceBoxes });
+  }
   if (!map.length) return;
   if (session.kind === 'math' && canonicalVisible) {
     const structures = /\\(?:[dt]?frac|sqrt)\b/.test(value) ? geometry.printedMathStructures(session.control, map, glyphs) : [];
@@ -9055,6 +9049,34 @@ async function refreshDirectEditGeometry(session = directEditor, clickPoint = nu
     if (Number.isInteger(offset)) setDirectSelection(session, offset);
   }
   paintDirectSelection();
+}
+
+const glyphsWithin = (glyphs, b) => (![b?.left, b?.right, b?.top, b?.bottom].every(Number.isFinite) ? glyphs
+  : glyphs.filter(g => g.left >= b.left - 2 && g.right <= b.right + 2 && g.top >= b.top - 4 && g.bottom <= b.bottom + 4));
+// The glyphs of a formula's envelope without a row of plain Japanese text
+// (the prose line its display begins after) and without the equation
+// number standing apart at the end of a row.
+const PLAIN_PROSE = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef:：、。]+$/u;
+function formulaInkOnly(glyphs, value) {
+  const rows = [];
+  for (const g of [...glyphs].sort((a, b) => a.baseline - b.baseline || a.left - b.left)) {
+    const row = rows.find(r => Math.abs(r.baseline - g.baseline) <= 1.5);
+    if (row) row.glyphs.push(g); else rows.push({ baseline: g.baseline, glyphs: [g] });
+  }
+  const out = [];
+  for (const row of rows) {
+    const gs = row.glyphs.sort((a, b) => a.left - b.left);
+    const tag = /\(\d+[a-z]?\)$/.exec(gs.map(g => g.text).join(''));
+    let end = gs.length;
+    if (tag) {
+      const at = gs.length - [...tag[0]].length;
+      if (at > 0 && gs[at].left - gs[at - 1].right > 8) end = at;
+    }
+    const kept = gs.slice(0, end);
+    if (kept.every(g => PLAIN_PROSE.test(g.text) && !value.includes(g.text))) continue;
+    out.push(...kept);
+  }
+  return out;
 }
 
 async function displayedShipGlyphs(pageNumber, src) {
@@ -9137,8 +9159,10 @@ async function chunkGlyphsOnPage(page, sourceId) {
   };
   const src = CSS.escape(sourceId);
   const glyphs = [];
-  for (const part of page.querySelectorAll(`.chunkwin.part[data-src="${src}"]`)) {
-    if (part.partGlyphs) glyphs.push(...part.partGlyphs);
+  // Glyphs the page draws itself (outlines, and formulas in the font's own
+  // file) stand where the galley puts them (display-list.js `partGlyphs`).
+  for (const cmd of page.provisionalDl?.commands ?? []) {
+    if (cmd.src === sourceId && (cmd.op === 'outline' || cmd.op === 'glyphs' && cmd.mtext)) glyphs.push(...(cmd.partGlyphs ?? []));
   }
   // (a held chunk shows an earlier generation: its glyphs map no current source)
   for (const chunk of page.querySelectorAll(`.chunkwin[data-src="${src}"]:not(.stale):not(.held)`)) {
@@ -10077,9 +10101,14 @@ function waitForDirectOpeningNativeInput(opening, key) {
   opening.nativeInputDone = new Promise(resolve => { opening.resolveNativeInput = resolve; });
 }
 
+// How long an opening formula waits for its paper geometry before taking
+// MathLive's own caret: input typed meanwhile stays on the opening sink, and
+// a formula whose glyphs cannot be matched must not hold every later edit.
+const DIRECT_MATH_GEOMETRY_WAIT_MS = 1500;
 async function waitForDirectOpeningMathGeometry(session, opening, point, sourceCaret) {
   if (!opening || !session || session.kind !== 'math' || !point) return null;
-  while (openingDirectInput === opening && directEditor === session) {
+  const deadline = performance.now() + DIRECT_MATH_GEOMETRY_WAIT_MS;
+  while (openingDirectInput === opening && directEditor === session && performance.now() < deadline) {
     if (session.geometryValue === String(session.readValue()) && session.glyphMap?.length) {
       const offset = directGeometryHit(session, point);
       if (Number.isInteger(offset) && offset >= 0) return offset;
@@ -10105,6 +10134,7 @@ async function waitForDirectOpeningMathGeometry(session, opening, point, sourceC
       ready = resolve;
       session.resolveOpeningGeometry = resolve;
       opening.resolveGeometry = resolve;
+      setTimeout(resolve, Math.max(0, deadline - performance.now()));
     });
     if (session.resolveOpeningGeometry === ready) session.resolveOpeningGeometry = null;
     if (opening.resolveGeometry === ready) opening.resolveGeometry = null;
@@ -12223,7 +12253,7 @@ function resolveStreamLists(msg) {
     if (!dl) continue;
     const sent = dl.commands;
     // (a plain list: the server keeps no base for this page either)
-    if (Array.isArray(sent)) { streamLists.delete(dl.page); continue; }
+    if (Array.isArray(sent)) { rememberOutlines(dl); streamLists.delete(dl.page); continue; }
     if (!sent || typeof sent !== 'object' || !Number.isSafeInteger(sent.n)) return false;
     let commands = sent.all;
     if (!Array.isArray(commands)) {
@@ -12236,6 +12266,7 @@ function resolveStreamLists(msg) {
         : [...held.commands.slice(0, head), ...mid, ...held.commands.slice(held.commands.length - tail)];
     }
     dl.commands = commands;
+    rememberOutlines(dl);
     streamLists.set(dl.page, { n: sent.n, commands });
   }
   return true;

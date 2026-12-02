@@ -28,8 +28,10 @@
 3. stale な whole-block chunk は、編集された現在の散文行を覆わない。
 4. stale exact pixel が新しい数式を隠す間は、inline/display のどちらも
    source-level LaTeX から MathLive `<math-span>` で暫定表示する。
-5. raw math run は位置と編集 hit geometry を残して透明化する。PUA/private
-   glyph の四角や代替フォントを画面へ出さない。
+5. browser が TeX と同じ glyph を描けない raw math run は、位置と編集 hit
+   geometry を残して透明化する。PUA/private glyph の四角や代替フォントを画面へ
+   出さない。native の font で cmap が TeX の glyph を返す数式 run は本文と同じく
+   描く（docs/09 §9.3 `glyphRunDrawable`、`mtext`）。
 6. 数式判定をフォント名だけに依存させない。`daemon.lua` が TeX の inline
    math boundary 間を run `m=1` として記録するため、`\mathrm`、`\mathit`、
    `\mathbf` なども同じ経路で扱う。
@@ -93,7 +95,8 @@ TDOM は外部プロセスなので、Electron の仮想 `app.asar` 内を通常
 
 ## 12.6 固定した回帰テスト
 
-- `tests/fidelity.test.js`: 本文フォントを使う数式でも `m=1` により mixed 行になる。
+- `tests/fidelity.test.js`: 本文フォントを使う数式は、TeX の glyph index が分からなければ
+  `m=1` により mixed 行になり、cmap の glyph と一致すれば glyph 層で描く。
 - `tests/live-preview-regressions.test.js`: stale graphical block で safe/mixed 行は
   current、math-only 行は stale exact のままになる。
 - `tests/edit-regions.test.js`: `$...$` と `\begin{math}` は inline、`\[...\]`

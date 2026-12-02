@@ -17,14 +17,18 @@
 //                            LuaLaTeX page covers it
 //
 // Everything uncertain defaults DOWN to exact-preview-required. Fast but
-// wrong displays are the one failure mode this layer exists to prevent:
-// math (any math), legacy Type1/CM fonts, PUA/unencoded glyphs (OpenType
-// math size variants, extensible pieces), unservable font files.
+// wrong displays are the one failure mode this layer exists to prevent.
+// What decides is whether the browser can draw the glyph TeX set, not
+// whether TeX set it in math mode (glyphRunDrawable): a glyph of a font
+// served as it is, reached through that font's character map as TeX
+// reached it. Not: legacy Type1/CM fonts, PUA/unencoded glyphs (OpenType
+// math size variants, extensible pieces), a slot whose glyph TeX changed
+// under it (a math font's script style), unservable font files.
 //
 // Inputs:
 //  - per-line flags harvested by daemon.lua from TeX's own node list:
 //      it.x  = 1  line contains math (math nodes / math-font glyphs) or
-//                 legacy CM glyphs — exact chunk required
+//                 legacy CM glyphs: read no more, the runs say the same
 //      it.xb = 1  line contains glyphs the browser cannot draw at all
 //                 (unencoded/PUA slots, >Unicode chars) — no glyph bridge
 //  - the orchestrator's font registry: every font carries a delivery tier
@@ -34,6 +38,7 @@
 //      'none'    no browser-drawable representation exists
 
 import { classifyResidentRun } from './run-semantics.js';
+import { cmapAgrees, glyphPieces } from './font-outlines.js';
 
 export const SAFE_GLYPH = 'safe-glyph';
 export const EXACT_PREVIEW = 'exact-preview-required';
@@ -49,75 +54,93 @@ export function fontTier(meta) {
   return meta.tier ?? 'none';
 }
 
+// A glyph the browser cannot address through the font's cmap (luaotfload
+// parks unencoded glyphs in the private use planes; daemon.lua line_xb).
+const UNADDRESSABLE = /[\uE000-\uF8FF\u{F0000}-\u{10FFFF}]/u;
+
+/**
+ * Whether the glyph layer draws `run` as TeX printed it: its font is served
+ * as it is (`native`), every character is one the font's cmap reaches, and
+ * that is the glyph TeX set. A glyph set in math mode is the same glyph; its
+ * place is TeX's either way. TeX's glyph index is known for the runs that
+ * carry it (the exact runs, daemon.lua encode_runs); math and a math font
+ * are drawn only when it is, other text as before.
+ */
+export function glyphRunDrawable(run, fonts) {
+  if (!run?.t || run.rule) return false;
+  const meta = fonts.get(run.f);
+  // (a font the text matrix slants, widens, flattens or strokes is not the file)
+  if (fontTier(meta) !== 'native' || UNADDRESSABLE.test(run.t) || meta?.md || meta?.sl || meta?.xt || meta?.sq) return false;
+  const proven = !!(run.m || meta?.mth);
+  const chars = [...run.t];
+  for (let i = 0; i < chars.length; i++) {
+    const slot = chars[i].codePointAt(0);
+    if (Array.isArray(run.gc) && run.gc[i] !== slot) return false; // (`t` could not carry it)
+    const agrees = cmapAgrees(run.f, slot);
+    if (agrees === false || (agrees === null && proven)) return false;
+  }
+  return true;
+}
+
+/**
+ * The outlines of `run`, each glyph's at its place from the run's origin
+ * (font-outlines.js glyphPieces: the path pdftocairo writes for it, a
+ * virtual font's characters as the glyphs and rules they are made of):
+ * [{ d, x, y } | { rule: [x, top, w, h] }], or null when one glyph has no
+ * outline here or the run does not say where its glyphs stand.
+ */
+export function runOutlinePieces(run, fonts) {
+  if (!run?.t || run.rule || !(run.s > 0)) return null;
+  const chars = [...run.t];
+  if (chars.length > 1 && (!Array.isArray(run.gp) || run.gp.length !== chars.length)) return null;
+  if (Array.isArray(run.gc) && run.gc.length !== chars.length) return null;
+  if (Array.isArray(run.ge) && run.ge.length !== chars.length) return null;
+  if (!fonts.has(run.f)) return null;
+  const out = [];
+  for (let i = 0; i < chars.length; i++) {
+    const slot = Array.isArray(run.gc) ? run.gc[i] : chars[i].codePointAt(0);
+    const at = chars.length > 1 ? run.gp[i] : 0;
+    const pieces = Number.isSafeInteger(slot) && Number.isFinite(at)
+      ? glyphPieces(run.f, run.s, slot, null, Array.isArray(run.ge) ? run.ge[i] : 0) : null;
+    if (!pieces) return null;
+    for (const piece of pieces) {
+      out.push(piece.rule ? { rule: [piece.rule[0] + at, piece.rule[1], piece.rule[2], piece.rule[3]] }
+        : { d: piece.d, x: piece.x + at, y: piece.y });
+    }
+  }
+  return out;
+}
+
 /** Fidelity of one galley line (a harvested box item). */
 export function lineFidelity(item, fonts, backend = null) {
-  // daemon-side verdicts (math nodes, math/CM fonts, unencoded glyphs)
-  let exact = !!item.x || !!item.xb;
+  // daemon-side verdict: unencoded glyphs (its math verdict, `x`, is the
+  // runs' own, and each run is judged below)
+  let exact = !!item.xb;
   let noBridge = !!item.xb;
   let nativeText = false;
   let math = false;
   for (const run of item?.runs ?? []) {
     if (!run?.rule) continue;
-    const semantics = classifyResidentRun(run, backend);
-    if (semantics.tag === 'LayoutOnly') continue;
-    // Positive-area ordinary rules are reproduced directly as SVG rects.
-    // A zero-area normal rule is different: PDF backends may promote it to
-    // a device hairline, so the browser layer must not infer "no paint" from
-    // geometry. Unknown run/profile schemas fail closed for the same reason.
-    if (semantics.tag === 'Reject' || !(Number(run.w) > 0 && Number(run.h) > 0)) {
+    // A rule paints nothing or the rectangle of its size, as LuaTeX's
+    // backend does (run-semantics.js), and the browser draws that rectangle.
+    // Other subtypes and unknown run/profile schemas fail closed.
+    if (classifyResidentRun(run, backend).tag === 'Reject') {
       exact = true;
       noBridge = true;
     }
   }
   scanRuns(item.runs, fonts, (tier, meta, run) => {
-    if (tier !== 'native') exact = true; // twin substitution or unservable
-    if (tier === 'none') noBridge = true; // nothing presentable to bridge with
-    if (run?.m || meta?.mth) {
-      exact = true; // math-font glyphs are math, whatever the file
+    // drawn by the glyph layer, or from the outlines of the font TeX used
+    const drawable = glyphRunDrawable(run, fonts) || !!runOutlinePieces(run, fonts);
+    if (!drawable) exact = true; // no outline here, and not the cmap's glyph
+    if (!drawable && tier === 'none') noBridge = true; // nothing presentable to bridge with
+    if (!drawable && (run?.m || meta?.mth)) {
       math = true;
     } else if (tier === 'native') {
       nativeText = true;
     }
   });
   return { exact, noBridge, mixedTextMath: nativeText && math };
-}
-
-// A glyph the browser cannot address through the font's cmap (luaotfload
-// parks unencoded glyphs in the private use planes; daemon.lua line_xb).
-const UNADDRESSABLE = /[\uE000-\uF8FF\u{F0000}-\u{10FFFF}]/u;
-
-/**
- * The runs of a line that only TeX-derived pixels may show: math, a
- * substituted or unservable font, an unaddressable glyph, and every rule
- * the glyph layer is not certain of (lineFidelity): one of no area (a
- * strut), which a PDF backend may still paint as a hairline, and one with a
- * running dimension, as a fraction bar and the bar of a root have.
- * Indices into `item.runs`. Every other run of the line is one the glyph
- * layer draws as it does on a safe line, so a line with a formula in it
- * splits into text the browser draws and runs it takes from an exact
- * picture (stream.js, exact-parts.js). null when the line cannot be split
- * that way: a run without the extents a cut-out needs.
- */
-export function exactRunIndices(item, fonts, backend = null) {
-  const exact = [];
-  const runs = item?.runs ?? [];
-  for (let k = 0; k < runs.length; k++) {
-    const run = runs[k];
-    if (run?.rule) {
-      const semantics = classifyResidentRun(run, backend);
-      if (semantics.tag === 'LayoutOnly') continue;
-      if (semantics.tag !== 'Reject' && Number(run.w) > 0 && Number(run.h) > 0) continue; // drawn as a rectangle
-      if (![run.x, run.w, run.dy ?? 0, run.h].every(Number.isFinite) || run.w < 0 || run.h < 0) return null;
-      exact.push(k);
-      continue;
-    }
-    if (!run?.t) continue;
-    const meta = fonts.get(run.f);
-    if (!run.m && !meta?.mth && fontTier(meta) === 'native' && !UNADDRESSABLE.test(run.t)) continue;
-    if (![run.x, run.w, run.dy ?? 0, run.gh, run.gd].every(Number.isFinite) || !(run.w > 0)) return null;
-    exact.push(k);
-  }
-  return exact;
 }
 
 function scanRuns(runs, fonts, visit) {
@@ -135,9 +158,6 @@ function scanRuns(runs, fonts, visit) {
  *   exact        any part of the block needs an exact preview chunk
  *   itemFlags    per top-level item (index-aligned): bit1 = exact line,
  *                bit2 = no glyph bridge, bit4 = native text mixed with math
- *   exactRuns    per exact line (index-aligned, sparse): the runs only an
- *                exact picture may show (exactRunIndices), null when the
- *                line cannot be split
  *   floats       float n -> {exact, noBridge}
  *   ins          ins ordinal (k-th footnote item) -> {exact, noBridge}
  *   lines/exactLines  counts for the inspector
@@ -149,7 +169,6 @@ function scanRuns(runs, fonts, visit) {
 export function classifyGalley(galley, fonts) {
   const items = galley?.items ?? [];
   const itemFlags = new Array(items.length).fill(0);
-  const exactRuns = [];
   let lines = 0;
   let exactLines = 0;
   let noBridge = false;
@@ -163,7 +182,6 @@ export function classifyGalley(galley, fonts) {
       if (f.exact) {
         exactLines++;
         itemFlags[i] |= 1;
-        exactRuns[i] = exactRunIndices(it, fonts, galley?.backend);
       }
       if (f.noBridge) {
         noBridge = true;
@@ -191,7 +209,6 @@ export function classifyGalley(galley, fonts) {
     canonicalOnly: false,
     noBridge,
     itemFlags,
-    exactRuns,
     floats,
     ins,
     lines,

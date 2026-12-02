@@ -142,6 +142,7 @@ class PageBuilder {
     this.parskip = glueOf({ w: geo.parskip ?? 0, st: 1, sto: 0 }); // stream carries real parskip; only used for \vskip-\parskip after vmode h-floats
     this.interlinepenalty = geo.interlinepenalty ?? 0;
     this.raggedbottom = (geo.raggedbottom ?? 1) === 1;
+    this.fnfixbottom = (geo.fnfixbottom ?? 0) === 1;
     this.twoside = (geo.twoside ?? 0) === 1;
     this.folio = 1; // TeX's \c@page: assigned per emitted page, reset by \pagenumbering
     this.pendingFolio = null;
@@ -1056,6 +1057,9 @@ class PageBuilder {
     }
     // -- footnotes (\@makecol): \vskip\skip\footins, \footnoterule, inserts
     if (feet.length) {
+      // (LuaTeX-ja \fnfixbottom: \vskip\z@\@plus.0001fil before \skip\footins,
+      // and no \@textbottom below the footnotes, lltjcore.sty)
+      if (this.fnfixbottom) g.push({ kind: 'glue', spec: { w: 0, st: 0.0001 * FIL, sto: 2, sh: 0, sho: 0 } });
       g.push({ kind: 'glue', spec: this.footskip });
       if (this.footruleUnit) {
         for (const it of this.footruleUnit) {
@@ -1110,7 +1114,7 @@ class PageBuilder {
     }
     // -- \@textbottom (raggedbottom: \vskip 0pt plus .0001fil — LuaTeX
     //    order 2, sharing an order with any \newpage/\vfil on the page)
-    if (this.raggedbottom) {
+    if (this.raggedbottom && !(this.fnfixbottom && feet.length)) {
       g.push({ kind: 'glue', spec: { w: 0, st: 0.0001 * FIL, sto: 2, sh: 0, sho: 0 } });
     }
     this.#layoutAndPush(g, packingHeight);

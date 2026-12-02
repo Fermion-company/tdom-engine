@@ -1,12 +1,22 @@
 // Resident run semantics shared by the canonical paint proof and the
-// provisional renderer.  Geometry alone is deliberately not a paint oracle:
-// a normal zero-width PDF rule may become a visible hairline.  Only a rule
-// whose raw LuaTeX subtype is certified as backend-no-paint is LayoutOnly.
+// provisional renderer.  A rule paints what LuaTeX's backend paints: an
+// empty_rule nothing, and a normal or math rule (over, under, fraction,
+// radical) the rectangle of its resolved size, only when its width and its
+// height plus depth are both positive (tex.web §624 and §633, "we don't
+// output empty rules"; checked against LuaTeX 1.18's PDF: a rule of no
+// height, of no or negative width, writes no operator at all, and a thin
+// one is a stroked line as wide as the rule is thick, the same rectangle).
+// Running dimensions are resolved by the daemon against the box around the
+// rule, as hlist_out and vlist_out resolve them (`w`, `h` = height + depth).
+// Every other subtype (a box, image, user or outline rule) draws something
+// the run does not describe and is rejected.
 
 export const RESIDENT_RUN_SCHEMA_VERSION = 2;
 export const RUN_SEMANTICS_VERSION = 1;
 
 const EMPTY_RULE_SUBTYPE = 3;
+// normal, over, under, fraction, radical (node.subtypes('rule'))
+const RECTANGLE_RULE_SUBTYPES = new Set([0, 5, 6, 7, 8]);
 const MIN_EMPTY_RULE_LUATEX_VERSION = 85;
 const CERTIFIED_PDF_ENGINES = new Set(['luatex', 'luahbtex']);
 
@@ -65,6 +75,9 @@ function certifiedProfile(profile) {
     layoutOnly: certified
       ? Object.freeze({ tag: 'LayoutOnly', proof: 'CertifiedEmptyRule', profileKey: residentBackendProfileKey(profile) })
       : null,
+    noArea: certified
+      ? Object.freeze({ tag: 'LayoutOnly', proof: 'RuleWithoutArea', profileKey: residentBackendProfileKey(profile) })
+      : null,
   };
   return judged;
 }
@@ -88,8 +101,6 @@ export function classifyResidentRun(run, profile) {
   if (!['rw', 'rh', 'rd', 'rl', 'rr', 'ri'].every((key) => Number.isInteger(Number(run[key])))) {
     return reject('NONINTEGER_RULE_GEOMETRY');
   }
-  if (Number(run.rw) < 0 || Number(run.rh) < 0 || Number(run.rd) < 0 ||
-      Number(run.w) < 0 || Number(run.h) < 0) return reject('RUNNING_OR_NEGATIVE_DIMENSION');
   if (typeof run.rdir !== 'string' || typeof run.ra !== 'string') return reject('RULE_SCHEMA_INCOMPLETE');
   const verdict = certifiedProfile(profile);
   if (!verdict?.certified) return reject('PROFILE_MISMATCH');
@@ -97,12 +108,9 @@ export function classifyResidentRun(run, profile) {
   const subtype = Number(run.rs);
   if (!Number.isInteger(subtype)) return reject('RULE_SUBTYPE_MISSING');
   if (subtype === Number(profile.emptyRuleSubtype)) return verdict.layoutOnly;
-  return {
-    tag: 'OtherPaint',
-    reason: Number(run.w) === 0 || Number(run.h) === 0
-      ? 'NORMAL_ZERO_AREA_RULE'
-      : 'RULE_PAINT_UNSUPPORTED',
-  };
+  if (!RECTANGLE_RULE_SUBTYPES.has(subtype)) return reject('RULE_PAINT_UNSUPPORTED');
+  if (!(Number(run.w) > 0 && Number(run.h) > 0)) return verdict.noArea;
+  return { tag: 'OtherPaint', reason: 'RECTANGLE' };
 }
 
 /** Every field that can affect layout or provisional paint stays ordered in

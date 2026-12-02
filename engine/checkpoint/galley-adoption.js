@@ -1,6 +1,5 @@
 import { fnv1a } from '../hash.js';
 import { instrumentEditRegions } from '../edit-regions.js';
-import { synthChunkKey } from './exact-synth.js';
 
 // A block's units (units.js: what the page builder lays out, the identity
 // of every page they stand on) were thrown away whenever a galley was
@@ -25,10 +24,9 @@ function unitsStillHold(was, block, galley, chunks) {
   if (!prev || galley.tdomPendingPaint || prev.tdomPendingPaint || galley.tdomColdPreview || prev.tdomColdPreview ||
       (galley.backend !== prev.backend && JSON.stringify(galley.backend ?? null) !== JSON.stringify(prev.backend ?? null))) return false;
   const picture = chunks?.get(block.id);
-  // (a block whose pixels are behind is laid out from an earlier galley, or
-  // put together from it: stream.js decides that anew each time)
+  // (a block whose pixels are behind is laid out from an earlier galley:
+  // stream.js decides that anew each time)
   if (block.needsRender && !block.rescued && picture && picture.forGalley !== block.galleyHash) return false;
-  if (chunks?.has(synthChunkKey(block.id))) return false;
   if (was.fidelity !== block.fidelity && fidelityText(was.fidelity) !== fidelityText(block.fidelity)) return false;
   // (what buildStream does first for a block whose own pixels are in)
   if (picture?.forGalley === block.galleyHash && block.exactHistory) block.exactHistory = null;

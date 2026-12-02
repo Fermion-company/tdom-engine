@@ -86,6 +86,17 @@ Electron ホストは `execPath: process.execPath` と `extraEnv: { ELECTRON_RUN
 
 `POST /edit` が失敗したときは、その場で `POST /open` を投げて再同期する。ホストとエンジンのソース認識がずれた状態で差分を重ねると、以後の編集がすべて壊れるためである。
 
+### 編集ストリーム（server.js）
+
+`DocumentSession` は 1 回の `/edit` が組版を終えるまで次を送れない。エディタの変更イベントをそのまま送るホスト（TeX64）は、`/open` が返す `editStream` を使う。
+
+- `/open` の応答の `editStream` が、その文書のストリームを名指しする。開いた本文と overlay がストリームの最初の状態になる。別の `/open`、ストリームを持たない `/edit`、ストリームの組版の失敗でストリームは終わる。
+- 要求は `{ stream, seq, edits, resync?, replaceOverlays?, clientEditAtEpochMs? }`。`seq` は 1 から 1 ずつ増やす。`edits` の各要素は `{ file?, start, end, text }`（範囲）、`{ file?, full }`（全文。エンジンが共通の先頭と末尾を除いた範囲にする）、`{ file, remove: true }`（overlay を外す）のどれか。`file` を省くとルートを指す。範囲は配列の順に、直前の要素を適用した後の本文へ当てる。
+- 子ファイルへの範囲は、そのストリームが全文を受け取ったファイルにだけ当てられる。`replaceOverlays` は、要求に挙げなかった overlay をすべて外す。
+- エンジンは要求を検証して受理した時点で `{ ok: true, seq, minSrcRev }` を返し、組版を待たない。`minSrcRev` はその要求の本文を含みうる最初の source revision で、下限である（何も変えない組はrevisionを進めない）。
+- 受理した要求はエンジンの待ち行列の 1 件にまとまる。順番が来たときに、それまでに受理したすべての変更を 1 つの範囲（ルート）と overlay の全文にして組む。組版中の打鍵は次の 1 件に集まり、打鍵が前の組版を待つことはない。
+- 409 の `reason: "stale"` はストリームが終わっているか `seq` が飛んだことを示す。ホストは文書を開き直す。`reason: "resync"` は要求の中身を拒否したことを示し、ストリームは `resync: true` の要求（全文）が来るまで以後の要求を拒否する。
+
 `focus({ offset })` は `POST /warm` を叩き、カーソル位置周辺の常駐チェーンを投機的に温める。文書が開かれる前は意味がないので `ok: false` を返す。
 
 ## 13.5 ライブドライバ

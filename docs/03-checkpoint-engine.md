@@ -81,7 +81,7 @@ checkpoint の配置は、回収処理を除いた再組版時間で選ぶ。平
 
 - `daemon.lua` の読み込みと `tdom_boot()`。
 - galley 収穫用 box と geometry 送信。
-- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。
+- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。`\ref`・`\pageref` の shim は robust で、hyperref の星付き（`\ref*`。subcaption の `\subref` が使う）も通す。hyperref は draft にしない（リンクの色が colour stack として run に載る。begin-document で開く PDF は boot が fork ごとに複製する）。
 - `\cleardoublepage` や jsclasses parity clear の扱い。
 - `\@starttoc`、`\bibitem`、`\lbibitem`、`addcontentsline` / `addtocontents` の捕捉。
 - geometry、float spacing、footnote rule、header/footer job に必要な値の測定。
@@ -196,7 +196,7 @@ foreground verification の現在の初期 budget は、galley divergence 用が
 - `\topskip`、`\maxdepth`、`\skip\footins`、footnote rule。脚注区切りの幅・伸縮は各ページの最初の脚注で一度だけ改ページ判断へ計上する。
 - LaTeX float placement の主要経路。
 - `\newpage` / `\clearpage` などの eject marker。
-- raggedbottom / flushbottom の glue distribution。
+- raggedbottom / flushbottom の glue distribution。LuaTeX-ja の `\fnfixbottom`（jsclasses が立てる）が真なら、脚注のある頁は `\skip\footins` の前に `\vskip\z@\@plus.0001fil` を置き、`\@textbottom` を置かない（lltjcore.sty の `\@makecol` の patch と同じ。脚注は本文の直後ではなく版面の下端に来る）。driver が `fnfixbottom` を測る。
 - `\enlargethispage` の本文組版高とstar版の縮小。計測driverはmarkerを記録し、実際に出力するisolated childではLaTeXの元命令を使う。通常ページの紙面高・フッター位置は維持する。
 - page boundary snapshot による incremental rebuild と page reuse。
 
