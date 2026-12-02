@@ -3929,20 +3929,26 @@ end
 -- line before the body ran (input_lines), it was not yet there, and the
 -- Japanese of a listing came out unspaced and uncoloured. Returns what
 -- inputs the file as three pieces for tex.sprint (no end of line after
--- them): the command, the file's name, the end. The name goes to TeX as
--- tokens, not as text to read (tdom_sprint_name): the work directory is the
--- user's, and read as text a `~` in it is an active character (a Windows
--- short name, RUNNER~1), a `%` a comment, a `#` a parameter, and two spaces
--- in a row are one. Returns nil when the file cannot be written.
+-- them): the command, the file's name, the end. The file is written in the
+-- directory the process runs in (the work directory, or the job directory a
+-- ship or isolated job entered) and TeX gets it by a name relative to that
+-- directory, so no part of the user's folder reaches TeX: read as text a `~`
+-- in a folder is an active character (a Windows short name, RUNNER~1), a `%`
+-- a comment, a `#` a parameter, two spaces in a row are one, kpathsea expands
+-- `${...}` and `$NAME` in a name it is given, and a `"` would end the quoted
+-- name early. The name still goes to TeX as tokens, not as text to read
+-- (tdom_sprint_name). Returns nil when the file cannot be written.
 function tdom_body_input(body)
-  local file = WORKDIR .. '/tdom-body-' .. fk.getpid() .. '.tex'
+  local name = 'tdom-body-' .. fk.getpid() .. '.tex'
+  local dir = lfs.currentdir()
+  local file = dir and (dir .. '/' .. name) or name
   local f = io.open(file, 'wb')
   if not f then return nil end
   f:write(body, '\n')
   f:close()
   TDOM_BODY_FILE = file
   local input = token.is_defined('@@input') and '\\csname @@input\\endcsname' or '\\input'
-  return { input .. ' "', (file:gsub('\\', '/')), '"\\relax' }
+  return { input .. ' "', './' .. name, '"\\relax' }
 end
 -- A file's name for \input: each character as one token of category 12
 -- ("other"), the space too. TeX's reader never sees the name, so no
