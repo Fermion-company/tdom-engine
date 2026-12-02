@@ -3929,11 +3929,11 @@ end
 -- line before the body ran (input_lines), it was not yet there, and the
 -- Japanese of a listing came out unspaced and uncoloured. Returns what
 -- inputs the file as three pieces for tex.sprint (no end of line after
--- them): the command, the file's name, the end. The name goes to TeX with
--- every character as itself (tdom_sprint_body_input): the work directory is
--- the user's, and a `~` in it is an active character to TeX (a Windows short
--- name, RUNNER~1), a `%` a comment, a `#` a parameter. Returns nil when the
--- file cannot be written.
+-- them): the command, the file's name, the end. The name goes to TeX as
+-- tokens, not as text to read (tdom_sprint_name): the work directory is the
+-- user's, and read as text a `~` in it is an active character (a Windows
+-- short name, RUNNER~1), a `%` a comment, a `#` a parameter, and two spaces
+-- in a row are one. Returns nil when the file cannot be written.
 function tdom_body_input(body)
   local file = WORKDIR .. '/tdom-body-' .. fk.getpid() .. '.tex'
   local f = io.open(file, 'wb')
@@ -3944,9 +3944,26 @@ function tdom_body_input(body)
   local input = token.is_defined('@@input') and '\\csname @@input\\endcsname' or '\\input'
   return { input .. ' "', (file:gsub('\\', '/')), '"\\relax' }
 end
+-- A file's name for \input: each character as one token of category 12
+-- ("other"), the space too. TeX's reader never sees the name, so no
+-- character of it means anything and none is dropped; catcode table -2 still
+-- reads the text, where a second space in a row and a space at the start are
+-- skipped. (A name that is not UTF-8 has no characters to give: it goes as
+-- text.)
+function tdom_sprint_name(name)
+  local tokens = {}
+  local ok = utf8.len(name) and pcall(function()
+    for _, c in utf8.codes(name) do tokens[#tokens + 1] = token.create(c, 12) end
+  end)
+  if not ok then
+    tex.sprint(-2, name)
+    return
+  end
+  for i = 1, #tokens do tex.sprint(tokens[i]) end
+end
 function tdom_sprint_body_input(input)
   tex.sprint(input[1])
-  tex.sprint(-2, input[2]) -- (-2: characters as written, no catcode of the document applies)
+  tdom_sprint_name(input[2])
   tex.sprint(input[3])
 end
 -- (read to its end: TeX has closed the file)
