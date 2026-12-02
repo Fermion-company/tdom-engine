@@ -243,7 +243,10 @@ const DECORATED = String.raw`\documentclass{article}
   ? String.raw`\begin{tcolorbox}[title=Box]Inline $x^2$ and \tikz \draw (0,0) -- (1,.5);\end{tcolorbox}` + '\n\n'
   : i === 8
     ? String.raw`\begin{center}\begin{tikzpicture}\draw[->] (0,0) -- (3,0);\draw plot[domain=0:3] (\x,{(\x-1.5)^2});\end{tikzpicture}\end{center}` + '\n\n'
-    : `PARA${i} is a plain paragraph with enough words to fill a line or two of the page, and $a_${i}$ in it.\n\n`)).join('') +
+    // (a PDF literal: each paragraph's picture is owed, as its formula's
+    // was before glyphs that can be drawn stopped needing one, docs/09; the
+    // renders hold checkpoints, and the budget retires the others)
+    : `PARA${i} is a plain paragraph with enough words to fill a line or two of the page, and $a_${i}$\\pdfextension literal{0 g} in it.\n\n`)).join('') +
   '\\end{document}\n';
 
 test('typing a new decorated block under retirement pressure: no reset, bounded recovery, scratch-equal', { ...opts, timeout: 300_000 }, async (t) => {

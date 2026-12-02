@@ -222,13 +222,19 @@ export function buildDriverSource({
   // (the starred forms too: hyperref's \ref* and \pageref*, which
   // subcaption's \subref uses; a one-argument wrapper took the star for the
   // key and printed "??" and the key. A robust \ref is copied whole: \let
-  // would keep a pointer to the inner macro the redefinition replaces.)
+  // would keep a pointer to the inner macro the redefinition replaces.
+  // \DeclareRobustCommand leaves its scratch macros set, LaTeX 2025's
+  // \reserved@b to the body: a running head that reads them would see a
+  // value the canonical compile, which has none of this, does not have
+  // (canonical-arrival.js canonicalAgrees). They are put back as they were.)
+  L.push('\\let\\TDOM@reserveda\\reserved@a\\let\\TDOM@reservedb\\reserved@b');
   L.push('\\ifdefined\\NewCommandCopy\\NewCommandCopy\\TDOMref\\ref\\NewCommandCopy\\TDOMpageref\\pageref' +
     '\\else\\let\\TDOMref\\ref\\let\\TDOMpageref\\pageref\\fi');
   L.push("\\DeclareRobustCommand\\ref{\\@ifstar{\\TDOMrefWith*}{\\TDOMrefWith{}}}");
   L.push("\\def\\TDOMrefWith#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOMref#1{#2}}");
   L.push("\\DeclareRobustCommand\\pageref{\\@ifstar{\\TDOMpagerefWith*}{\\TDOMpagerefWith{}}}");
   L.push("\\def\\TDOMpagerefWith#1#2{\\directlua{tdom_ref('\\luaescapestring{#2}')}\\TDOMpageref#1{#2}}");
+  L.push('\\let\\reserved@a\\TDOM@reserveda\\let\\reserved@b\\TDOM@reservedb');
   L.push('\\ifdefined\\eqref\\let\\TDOMeqref\\eqref');
   L.push("\\renewcommand\\eqref[1]{\\directlua{tdom_ref('\\luaescapestring{#1}')}\\TDOMeqref{#1}}\\fi");
   // \cref/\Cref read r@<key>@cref — record the dependency under that key

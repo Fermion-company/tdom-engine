@@ -102,38 +102,31 @@ test('TikZ blocks are flagged for the exact-render tier and get chunks', opts, a
   assert.ok(svg && svg.includes('<svg'), 'exact chunk rendered');
 });
 
-test('math passes the visual fidelity gate into exact preview chunks', opts, async () => {
-  const dom = eng.getDOM();
-  const mathBlocks = dom.blocks.filter(
-    (b) => b.fidelity === 'exact-preview-required' && b.exactLines > 0
-  );
-  assert.ok(mathBlocks.length >= 2, `equation/align blocks demand exact preview (got ${mathBlocks.length})`);
+// The gate asks whether each glyph can be drawn, not whether it is math
+// (docs/09): a formula whose glyphs come from the font files TeX used is
+// drawn from those (glyph text or outlines) and waits for no picture.
+test('math whose glyphs can be drawn passes the fidelity gate as glyphs and outlines, with no exact chunk', opts, async () => {
   const eqBlock = eng.blocks.find((b) => b.text.includes('\\begin{equation}'));
-  assert.ok(eqBlock?.fidelity?.exact, 'equation block gated');
-  assert.ok(
-    eqBlock.fidelity.exactLines < eqBlock.fidelity.lines || eqBlock.fidelity.lines <= 2,
-    'gate is line-granular: prose lines around the math stay safe-glyph'
-  );
-  // the high-fidelity chunk pump renders the block's exact pixels async
-  for (let i = 0; i < 100 && !eng.getChunkSVG(eqBlock.id); i++) {
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  const svg = eng.getChunkSVG(eqBlock.id);
-  assert.ok(svg && svg.includes('<svg'), 'exact math chunk rendered from the checkpoint child');
-  // and the display list shows the math band as a chunk window, not glyphs
+  assert.ok(eqBlock, 'the demo has an equation');
+  assert.ok(!eqBlock.fidelity?.exact, `equation block drawn from its glyphs (${JSON.stringify(eqBlock.fidelity)})`);
+  assert.ok(!eqBlock.needsRender, 'and owes no RENDER');
   await eng.renderTask.catch(() => {});
-  const dls = eng.getDisplayLists();
-  const chunkCmds = dls.flatMap((dl) => dl.commands.filter((c) => c.op === 'chunk'));
-  assert.ok(
-    chunkCmds.some((c) => c.chunk === eqBlock.id),
-    'math band drawn from the exact chunk'
-  );
+  const cmds = eng.getDisplayLists().flatMap((dl) => dl.commands.filter((c) => c.src === eqBlock.id));
+  assert.ok(cmds.some((c) => c.op === 'outline' || c.op === 'glyphs'), 'the formula is drawn from its glyphs');
+  assert.ok(!cmds.some((c) => c.op === 'chunk' || c.op === 'pending-exact'), 'not from a picture');
+  // the outlines it names travel with the list that names them
+  const lists = eng.getDisplayLists().filter((dl) => dl.commands.some((c) => c.src === eqBlock.id && c.op === 'outline'));
+  for (const dl of lists) {
+    for (const c of dl.commands.filter((cmd) => cmd.op === 'outline')) {
+      assert.ok(c.g.every(([id]) => typeof dl.outlines?.[id] === 'string'), 'every outline a list names is in it');
+    }
+  }
 });
 
-test('inline math lines are chunk-banded while plain paragraphs stay glyphs', opts, () => {
+test('inline math lines stay glyphs like plain paragraphs when their glyphs can be drawn', opts, () => {
   const inline = eng.blocks.find((b) => /\$[^$]+\$/.test(b.text) && !b.gfx);
   if (!inline) return; // demo may not carry inline math outside gfx blocks
-  assert.ok(inline.fidelity?.exact, 'inline math demands exact preview');
+  assert.ok(!inline.fidelity?.exact, 'inline math is drawn from its glyphs');
   const plain = eng.blocks.find(
     (b) => b.fidelity && b.fidelity.level === 'safe-glyph' && b.fidelity.lines > 0
   );
@@ -357,6 +350,9 @@ test('a caret warm walk yields to a Build lease at its next block boundary and r
     const yielded = await e.yieldWarmForBuild({ timeoutMs: 15_000 });
     assert.equal(yielded.warming, false, 'the walk stopped so a Build lease can be granted');
     assert.equal(yielded.yielded, true);
+    // (the continuation that clears it runs a turn after the walk stopped,
+    // once no Build lease is waiting: engine-v3.js yieldWarmForBuild)
+    for (let i = 0; i < 100 && e.bgAbort; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal(e.bgAbort, false, 'the abort flag is cleared for the deferred chain');
     const first = await warm;
     assert.equal(first.status, 'superseded');
@@ -579,7 +575,8 @@ test('a cold preview of a block with exact pixels renders them from the checkpoi
   const paragraphs = [];
   for (let i = 1; i <= 160; i += 1) {
     // only the edited paragraph needs exact pixels: no cold neighbor holds its page
-    paragraphs.push(`Paragraph ${i} holds ${i === 150 ? '$x^2$' : 'text'} marked ${i} in the cold preview fixture.`);
+    // (a PDF literal: a formula whose glyphs can be drawn needs no picture, docs/09)
+    paragraphs.push(`Paragraph ${i} holds ${i === 150 ? '$x^2$\\pdfextension literal{0 g}' : 'text'} marked ${i} in the cold preview fixture.`);
     if (i % 4 === 0) paragraphs.push('\\newpage');
     paragraphs.push('');
   }
@@ -620,7 +617,10 @@ test('the first keystroke after a pause sends the edited block RENDER beside its
   rmSync(work, { recursive: true, force: true });
   const paragraphs = [];
   for (let i = 1; i <= 12; i += 1) {
-    paragraphs.push(`Paragraph ${i} holds ${i === 6 ? '$x^2$' : i === 3 || i === 4 ? `$z_${i}$` : 'text'} marked ${i} in the edit render fixture.`);
+    // (a PDF literal: a formula whose glyphs can be drawn needs no picture,
+    // docs/09; and a footnote: the picture of a block that only draws is
+    // CAPTUREd, not RENDERed, render-hold.js mayCaptureNativeBlock)
+    paragraphs.push(`Paragraph ${i} holds ${i === 6 ? '$x^2$\\pdfextension literal{0 g}\\footnote{Six.}' : i === 3 || i === 4 ? `$z_${i}$\\pdfextension literal{0 g}\\footnote{Note ${i}.}` : 'text'} marked ${i} in the edit render fixture.`);
     paragraphs.push('');
   }
   const doc = ['\\documentclass{article}', '\\begin{document}', ...paragraphs, '\\end{document}', ''].join('\n');
@@ -681,7 +681,8 @@ test('the first keystroke after a pause sends its cold preview RENDER beside the
   rmSync(work, { recursive: true, force: true });
   const paragraphs = [];
   for (let i = 1; i <= 160; i += 1) {
-    paragraphs.push(`Paragraph ${i} holds ${i === 150 ? '$x^2$' : 'text'} marked ${i} in the early render fixture.`);
+    // (a PDF literal: a formula whose glyphs can be drawn needs no picture, docs/09)
+    paragraphs.push(`Paragraph ${i} holds ${i === 150 ? '$x^2$\\pdfextension literal{0 g}' : 'text'} marked ${i} in the early render fixture.`);
     if (i % 4 === 0) paragraphs.push('\\newpage');
     paragraphs.push('');
   }
@@ -814,7 +815,8 @@ test('a cold resume that starts before its block typesets it instead of stopping
     // of it than the edit-locus pins keep: the resume walk has to start
     // before the boundary the cold chain pass reached
     const math = i >= 37 && i <= 45 && i % 2 === 1;
-    paragraphs.push(`Paragraph ${i} ${math ? `holds $x^{${i}}$` : 'is plain text'} in the cold resume fixture.`);
+    // (a PDF literal: a formula whose glyphs can be drawn needs no picture, docs/09)
+    paragraphs.push(`Paragraph ${i} ${math ? `holds $x^{${i}}$\\pdfextension literal{0 g}` : 'is plain text'} in the cold resume fixture.`);
     if (i % 12 === 0) paragraphs.push('\\newpage');
     paragraphs.push('');
   }
