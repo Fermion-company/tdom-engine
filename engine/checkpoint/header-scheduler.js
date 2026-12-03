@@ -136,11 +136,39 @@ function readdirSafe(dir) {
   try { return readdirSync(dir); } catch { return []; }
 }
 
+/** The macros the recorded definitions of `roots` call, and the ones those
+ * call, as the pages' states recorded them (page-metadata.js pageSpecs). */
+function definitionCalls(specs, roots) {
+  const recorded = new Map();
+  for (const spec of specs ?? []) {
+    for (const [name, , kind, value] of spec.state?.values ?? []) {
+      if (typeof value !== 'string') continue;
+      if (!recorded.has(name)) recorded.set(name, new Set());
+      recorded.get(name).add(kind === 'let' ? `\\${value}` : value);
+    }
+  }
+  const seen = new Set(roots);
+  const todo = [...roots];
+  while (todo.length) {
+    for (const value of recorded.get(todo.pop()) ?? []) {
+      for (const [, name] of value.matchAll(/\\([A-Za-z@]+)/g)) {
+        if (!seen.has(name)) {
+          seen.add(name);
+          todo.push(name);
+        }
+      }
+    }
+  }
+  for (const root of roots) seen.delete(root);
+  return seen;
+}
+
 async function rememberFurnitureReads(engine, map, awaitGalley, ck,
   current = () => !engine.closed && !engine.opening && engine.checkpoints.get(0) === ck) {
   if (!current()) return false;
   const names = new Set(engine.hfWatchContents?.trim().split('\n').filter(Boolean));
   let folio = engine.hfWatchFolio;
+  let marks = false;
   for (const { hdeps, fdeps, hr, fr } of map.values()) {
     for (const name of hdeps ?? []) names.add(name);
     for (const name of fdeps ?? []) names.add(name);
@@ -151,8 +179,14 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
     if ((hr | fr) & HF_MARKS) {
       names.add('leftmark');
       names.add('rightmark');
+      marks = true;
     }
   }
+  // and what such a definition calls (`\def\rightmark{Upper \regionname}`):
+  // watched, the state records it too and the page's replay has it; until
+  // then a call to it fails in the job and the head is withheld (daemon.lua
+  // hf_slot_evidence; Astra audit 2)
+  if (marks) for (const name of definitionCalls(engine.currentSpecs?.specs, ['leftmark', 'rightmark'])) names.add(name);
   names.delete('$font');
   names.delete('$color');
   const contents = names.size ? [...names].sort().join('\n') + '\n' : '';

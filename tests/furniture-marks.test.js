@@ -116,6 +116,12 @@ const markCases = [
 \begin{verbatim}
 \renewcommand{\rightmark}{APPENDIX}
 \end{verbatim}`), 'exact'],
+  // (Astra audit 2) a definition that calls a macro the body defines: the
+  // job replays both (the watch takes what a recorded mark definition
+  // calls), and where it cannot (an xparse command) the head is withheld,
+  // never half of it ("Survey Upper")
+  ['one that calls a macro the body defines', marksDoc(String.raw`\def\regionname{APPENDIX}\def\rightmark{Upper \regionname}`), 'exact'],
+  ['one that calls an xparse command the body defines', marksDoc(String.raw`\NewDocumentCommand{\regionname}{}{APPENDIX}\def\rightmark{Upper \regionname}`), 'exact-or-none'],
 ];
 for (const [name, source, want] of markCases) {
   test(`provisional heads after a body redefinition of \\rightmark: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
