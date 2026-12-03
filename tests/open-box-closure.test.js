@@ -164,9 +164,13 @@ PARA-C text after. ENDMARK
   ['two minipages side by side in a minipage a macro opens', nested('')],
   ['the same, the macro and the first inner minipage on one line', nested('', true)],
   ['the same, with an `\end{minipage}` in a comment of the block', nested('% (\\end{minipage} closes each one)\n')],
+  // (Astra audit 2) an `\end{minipage}` the block prints is not one TeX
+  // ran: a count that cannot leave out what may be text is not made
+  ['the same, with an `\\end{minipage}` printed by \\verb', nested('', false, 'WEST. Use \\verb|\\end{minipage}| here. Observations from the west transect.')],
+  ['the same, with an `\\end{minipage}` printed in a verbatim', nested('', false, 'WEST. Example:\n\\begin{verbatim}\n\\end{minipage}\n\\end{verbatim}\nObservations from the west transect.')],
 ];
 
-function nested(comment, oneLine = false) {
+function nested(comment, oneLine = false, west = 'WEST. Observations from the west transect.') {
   return String.raw`\documentclass{article}
 \newcommand{\startnote}{\noindent\begin{minipage}{\linewidth}}
 \newcommand{\stopnote}{\end{minipage}\par}
@@ -174,7 +178,7 @@ function nested(comment, oneLine = false) {
 PARA-A Introduction to the field guide.
 
 \startnote${oneLine ? '' : '\n'}\begin{minipage}{.45\linewidth}
-${comment}WEST. Observations from the west transect.
+${comment}${west}
 \end{minipage}\hfill
 \begin{minipage}{.45\linewidth}
 EAST. Observations from the east transect.

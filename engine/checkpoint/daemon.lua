@@ -2756,11 +2756,72 @@ function tdom_env_hooks(body)
   end
   return #code > 0 and table.concat(code) or nil
 end
+-- How many `\end{envir}` the source has that TeX reads as code, or nil
+-- when that is not proved (the check is then not made: Astra audit 2). An
+-- `\end{envir}` counts only where nothing can have made it text or skipped
+-- it: outside every brace group, with no environment open around it in the
+-- source but `envir` itself (a verbatim-like one, whatever its name, is such
+-- an environment), after no conditional of the block, and with nothing
+-- before it on its line that could open an inline literal: `\verb`, or any
+-- character but letters, spaces, backslashes, braces, brackets and a star
+-- (`\lstinline!`, `\mintinline{latex}|`; no name list can hold them all).
+-- Comments are gone already (tdom_uncommented). One `\end{envir}` that is
+-- not proved this way leaves the whole count unproved.
+function tdom_source_ends(body, envir)
+  local src = tdom_uncommented(body)
+  local n, i, depth, count = #src, 1, 0, 0
+  local stack, lost, cond, line_start = {}, false, false, 1
+  while i <= n do
+    local b = src:byte(i)
+    if b == 10 then
+      line_start = i + 1
+      i = i + 1
+    elseif b == 123 then
+      depth = depth + 1
+      i = i + 1
+    elseif b == 125 then
+      depth = depth - 1
+      i = i + 1
+    elseif b == 92 then
+      local name = src:match('^[%a@]+', i + 1)
+      if not name then
+        i = i + 2
+      else
+        local after = i + 1 + #name
+        local arg, past = nil, nil
+        if name == 'begin' or name == 'end' then arg, past = src:match('^%s*{%s*([^{}]-)%s*}()', after) end
+        if name:sub(1, 2) == 'if' or name == 'unless' then cond = true end
+        if arg and name == 'begin' then
+          stack[#stack + 1] = arg
+          i = past
+        elseif arg and arg == envir then
+          local before = src:sub(line_start, i - 1)
+          if depth ~= 0 or lost or cond or before:find('\\verb') or before:find('[^%a%s\\{}%[%]%*\128-\255]') then return nil end
+          for _, open in ipairs(stack) do
+            if open ~= envir then return nil end
+          end
+          stack[#stack] = nil
+          count = count + 1
+          i = past
+        elseif arg then
+          if stack[#stack] == arg then stack[#stack] = nil else lost = true end
+          i = past
+        else
+          i = after
+        end
+      end
+    else
+      i = i + 1
+    end
+  end
+  return count
+end
 function tdom_open_ends()
   if not JOB or JOB.had_error or not JOB.nest0 or not JOB.envEnds then return nil end
   local envir = token.get_macro('@currenvir')
   if not envir or envir == JOB.envir0 or not JOB.body then return nil end
-  local _, closes = tdom_uncommented(JOB.body):gsub('\\end%s*{%s*' .. envir:gsub('%p', '%%%0') .. '%s*}', '')
+  local closes = tdom_source_ends(JOB.body, envir)
+  if not closes then return nil end
   local ran = JOB.envEnds[envir] or 0
   if closes > 0 and ran < closes then
     return 'the block ends inside the environment ' .. envir .. ' its source ends (' ..
