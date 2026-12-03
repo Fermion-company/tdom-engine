@@ -103,6 +103,44 @@ BODYX = 1
 \end{figure*}
 
 PARA-B \filler{b}{30} ENDMARK`), ['CAPX', 'PARA-B', 'b30', 'ENDMARK']],
+  // ---- #128: [H] floats and boxes whose content is text and rules only
+  ['an [H] figure of text lines', doc('article', '\\usepackage{float}', String.raw`PARA-A text before the float. \filler{a}{1}
+
+\begin{figure}[H]
+\centering
+BODYX first line of a text-only figure\\
+second line\\
+third line\\
+fourth line
+\caption{CAPX caption}
+\end{figure}
+
+PARA-B text after the float. \filler{b}{1}`), ['PARA-A', 'BODYX', 'fourthline', 'CAPX', 'PARA-B']],
+  ['an [H] figure of a rule and text', doc('article', '\\usepackage{float}', String.raw`PARA-A text before the float. \filler{a}{1}
+
+\begin{figure}[H]
+\centering
+\rule{6cm}{5cm}\par
+RULEBELOW text under the rule
+\caption{CAPX caption}
+\end{figure}
+
+PARA-B text after the float. \filler{b}{1}`), ['PARA-A', 'RULEBELOW', 'CAPX', 'PARA-B']],
+  ['a vbox in the vertical list', doc('article', '', String.raw`PARA-A text before the box. \filler{a}{1}
+
+\vbox{\hbox{VBOXONE first}\hbox{VBOXTWO second}\hbox{VBOXTHREE third}}
+
+PARA-B text after the box. \filler{b}{1}`), ['PARA-A', 'VBOXONE', 'VBOXTHREE', 'PARA-B']],
+  ['an [H] table of text in ltjsarticle', doc('ltjsarticle', '\\usepackage{float}', String.raw`PARA-A 本文の段落。\filler{a}{1}
+
+\begin{table}[H]
+\centering
+TABX 表の一行目\\
+二行目
+\caption{CAPX 表}
+\end{table}
+
+PARA-B 後ろの段落。\filler{b}{1}`), ['PARA-A', 'TABX', 'CAPX', 'PARA-B']],
 ];
 
 for (const [name, source, markers] of cases) {

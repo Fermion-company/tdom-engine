@@ -1621,7 +1621,10 @@ local function extract_items(head, parentBox)
         local open = walk_h(n.list, n, bp(n.shift or 0), 0, runs, false, is_line and continued_math)
         if is_line then continued_math = open end
       elseif id == VLIST then
-        walk_v(n, bp(n.shift or 0), bp(h), runs)
+        -- (runs stand from the item's baseline, as for a line: the box's
+        -- contents start its height above it. Passing the height put them
+        -- that far down, over the text below: tex64-internal #128)
+        walk_v(n, bp(n.shift or 0), 0, runs)
       else
         note_shipout_color(n)
         runs[1] = rule_run(n, 0, -bp(h), w, h, d, '#000000')
