@@ -59,6 +59,50 @@ PARA-B`) + '\n\\clearpage\n\nPARA-C \\filler{c}{12} ENDMARK'),
   ['FIGB1', 'FIGB2', 'TABC3', 'PARA-C', 'ENDMARK']],
   ['the end of the document after two queued floats', doc('article', '', twoFloats),
     ['FIGB1', 'FIGB2', 'PARA-B', 'b3']],
+  // ---- #126: floats other than figure and table
+  ...[
+    ['figure* in one column', '', String.raw`\begin{figure*}[htbp]
+\centering
+\rule{5cm}{3cm}
+\caption{CAPX caption}
+\end{figure*}`],
+    ['table* in one column', '', String.raw`\begin{table*}[htbp]
+\centering
+\rule{5cm}{2cm}
+\caption{CAPX caption}
+\end{table*}`],
+    ['a float.sty \\newfloat', String.raw`\usepackage{float}\newfloat{program}{tbp}{lop}\floatname{program}{Program}`, String.raw`\begin{program}[htbp]
+\centering BODYX text of the program
+\caption{CAPX caption}
+\end{program}`],
+    ['a newfloat environment', String.raw`\usepackage{newfloat}\DeclareFloatingEnvironment[name=Scheme]{scheme}`, String.raw`\begin{scheme}[htbp]
+\centering BODYX text of the scheme
+\caption{CAPX caption}
+\end{scheme}`],
+    ['a floating tcolorbox', String.raw`\usepackage[most]{tcolorbox}`, String.raw`\begin{tcolorbox}[float=htbp,title=CAPX title]
+BODYX floating box body
+\end{tcolorbox}`],
+    ['a floating listing', String.raw`\usepackage{listings}`, String.raw`\begin{lstlisting}[float=htbp,caption={CAPX caption}]
+BODYX = 1
+\end{lstlisting}`],
+    ['a floating algorithm', String.raw`\usepackage{algorithm,algpseudocode}`, String.raw`\begin{algorithm}[htbp]
+\caption{CAPX caption}
+\begin{algorithmic}[1]
+\State BODYX second
+\State third line
+\end{algorithmic}
+\end{algorithm}`],
+  ].map(([name, preamble, float]) => [name, doc('article', preamble, `PARA-A text before the float. \\filler{a}{2}\n\n${float}\n\nPARA-B text after the float. \\filler{b}{2}`),
+    ['PARA-A', /tcolorbox/.test(preamble) ? '#CAPX' : 'CAPX', 'PARA-B', 'b2']]),
+  ['figure* on a page that fills', doc('article', '', String.raw`PARA-A \filler{a}{24}
+
+\begin{figure*}[tbp]
+\centering
+\rule{5cm}{4cm}
+\caption{CAPX caption}
+\end{figure*}
+
+PARA-B \filler{b}{30} ENDMARK`), ['CAPX', 'PARA-B', 'b30', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

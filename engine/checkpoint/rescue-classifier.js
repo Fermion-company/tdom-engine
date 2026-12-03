@@ -15,18 +15,16 @@ import { stripComments } from './safety.js';
 // environments the dormant galley cannot represent: output-routine swappers
 // (multicols, longtable …) and page-context readers that split against
 // \pagegoal-\pagetotal (mdframed, framed, breakable tcolorbox).
-// wrapfig/rotating/algorithm floats are here because only figure/table are
-// shimmed for capture — unshimmed float envs used to be absorbed by the
-// dormant output routine and silently VANISH from the preview; the rescue
-// tier at least shows their real pixels inline (canonical owns placement).
-// algorithm[H] is exempt: an H placement never enters the float queue (it
-// typesets inline like any box), so the fast path already shows it — only
-// FLOATING algorithm blocks need the rescue.
+// wrapfig and rotating are here because they are not floats the capture at
+// \@xfloat takes as they are (wrapfig is no float, rotating turns its box at
+// the end): the rescue tier at least shows their real pixels inline
+// (canonical owns placement). algorithm is a float.sty float the capture
+// takes like a figure (tex-templates.js): its rescue had no float to show.
 // \printindex reads an environment the source does not show: theindex is
 // \twocolumn in the standard classes and multicols in most others, pages
 // of it. On the dormant page it came out as one unbroken column set.
 const OUTPUT_HIJACK_RE =
-  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{algorithm\*?\}(?!\[[^\]]*H)|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
+  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -48,8 +46,6 @@ const RESCUE_STRUCTURAL_SINKS = new Set([
   'wraptable',
   'sidewaysfigure',
   'sidewaystable',
-  'algorithm',
-  'algorithm*',
   'tcolorbox',
 ]);
 

@@ -311,34 +311,44 @@ export function buildDriverSource({
   L.push('\\let\\TDOMcite\\cite');
   L.push("\\renewcommand\\cite[2][]{\\directlua{tdom_cites('\\luaescapestring{#2}')}" +
     '\\ifx\\relax#1\\relax\\TDOMcite{#2}\\else\\TDOMcite[#1]{#2}\\fi}');
-  // float capture: the environment body is typeset into a box with EXACTLY
-  // the setup of LaTeX's \@xfloat (\hsize\columnwidth \@parboxrestore
-  // \@floatboxreset — and no injected \centering), so the captured box is
-  // byte-identical to what the real output routine would have placed. An
-  // anchor \special marks the declaration point for the page builder.
+  // float capture: the body of every float LaTeX's \@xfloat starts is
+  // typeset into a box with EXACTLY the setup of LaTeX's \@xfloat
+  // (\hsize\columnwidth \@parboxrestore \@floatboxreset — and no injected
+  // \centering), so the captured box is byte-identical to what the real
+  // output routine would have placed. An anchor \special marks the
+  // declaration point for the page builder. Taken at \@xfloat and \end@float,
+  // not per environment: figure and table, their starred forms in one column
+  // (\@dblfloat is \@float there), float.sty's \newfloat (algorithm),
+  // newfloat's \DeclareFloatingEnvironment, tcolorbox's and listings' float
+  // option all come through there; a float the resident did not capture
+  // went to LaTeX's own queue, which the dormant page never empties, and
+  // vanished (tex64-internal #126). float.sty's \float@end closes the box
+  // with \@endfloatbox and styles it in \@currbox before \end@float: both
+  // are ours inside the capture.
   L.push('\\newbox\\TDOMfloatbox');
   L.push('\\directlua{TDOM_FLOATBOX=\\number\\TDOMfloatbox}');
   L.push('\\newcount\\TDOMfloatn');
   L.push('\\def\\TDOMHplacement{H}');
-  for (const env of ['figure', 'table']) {
-    // float.sty's [H] is NOT a float: \float@endH typesets the box inline
-    // (\vskip\intextsep \box \vskip\intextsep) so it participates in page
-    // breaking like any paragraph. Hand [H] back to the untouched original
-    // environment — \@float@HH re-\lets \end<env> inside the group, so the
-    // capture end-code below never runs for it.
-    L.push(`\\expandafter\\let\\csname TDOMorig${env}\\expandafter\\endcsname\\csname ${env}\\endcsname`);
-    L.push(
-      `\\renewenvironment{${env}}[1][\\csname fps@${env}\\endcsname]` +
-        `{\\gdef\\TDOMfp{#1}\\ifx\\TDOMfp\\TDOMHplacement` +
-        `\\csname TDOMorig${env}\\endcsname[H]` +
-        `\\else\\def\\@captype{${env}}\\ifhmode\\@bsphack\\fi` +
-        '\\global\\setbox\\TDOMfloatbox\\vbox\\bgroup\\hsize\\columnwidth\\@parboxrestore\\@floatboxreset\\fi}' +
-        `{\\par\\vskip\\z@skip\\egroup\\global\\advance\\TDOMfloatn\\@ne` +
-        `\\special{tdomfloat:\\number\\TDOMfloatn}` +
-        `\\directlua{tdom_float(\\number\\TDOMfloatn,'\\TDOMfp','${env}')}` +
-        `\\ifhmode\\@Esphack\\fi}`
-    );
-  }
+  // float.sty's [H] is NOT a float: \float@endH typesets the box inline
+  // (\vskip\intextsep \box \vskip\intextsep) so it participates in page
+  // breaking like any paragraph. [H] goes to the \@xfloat the preamble left
+  // (float.sty's dispatcher), whose \@float@HH re-\lets \end<env>.
+  L.push('\\let\\TDOM@xfloat\\@xfloat\\let\\TDOM@endfloat\\end@float\\let\\TDOM@infloat\\@secondoftwo');
+  L.push('\\def\\@xfloat#1[#2]{\\gdef\\TDOMfp{#2}\\ifx\\TDOMfp\\TDOMHplacement' +
+    '\\expandafter\\TDOM@xfloat\\else\\expandafter\\TDOM@capfloat\\fi{#1}[#2]}');
+  L.push('\\def\\TDOM@capfloat#1[#2]{\\def\\@captype{#1}\\ifhmode\\@bsphack\\fi' +
+    '\\let\\@currbox\\TDOMfloatbox\\let\\TDOM@infloat\\@firstoftwo' +
+    '\\global\\setbox\\TDOMfloatbox\\vbox\\bgroup\\let\\@endfloatbox\\TDOM@endfloatbox' +
+    '\\hsize\\columnwidth\\@parboxrestore\\@floatboxreset}');
+  L.push('\\def\\TDOM@endfloatbox{\\par\\vskip\\z@skip\\egroup}');
+  L.push('\\def\\end@float{\\TDOM@infloat\\TDOM@endcapture\\TDOM@endfloat}');
+  L.push('\\def\\TDOM@endcapture{\\@endfloatbox\\global\\advance\\TDOMfloatn\\@ne' +
+    '\\special{tdomfloat:\\number\\TDOMfloatn}' +
+    "\\directlua{tdom_float(\\number\\TDOMfloatn,'\\luaescapestring{\\TDOMfp}','\\luaescapestring{\\@captype}')}" +
+    '\\ifhmode\\@Esphack\\fi}');
+  // (a two-column page's starred float keeps LaTeX's own \@xfloat: that
+  // document is drawn from the canonical, canonical-anchor.js)
+  L.push('\\let\\TDOM@xdblfloat\\@xdblfloat\\def\\@xdblfloat{\\let\\@xfloat\\TDOM@xfloat\\TDOM@xdblfloat}');
   // \tableofcontents reads the toc the orchestrator maintains; never write
   L.push('\\renewcommand\\@starttoc[1]{{\\makeatletter\\@input{\\jobname.#1}}}');
   // live bibliography: define \b@<key> as \bibitem runs so \cite resolves

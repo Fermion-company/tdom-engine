@@ -113,7 +113,7 @@ Windows 固有: Lua に渡す path は forward slash にする。Poppler の道�
 
 - `daemon.lua` の読み込みと `tdom_boot()`。
 - galley 収穫用 box と geometry 送信。
-- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。`\ref`・`\pageref` の shim は robust で、hyperref の星付き（`\ref*`。subcaption の `\subref` が使う）も通す。hyperref は draft にしない（リンクの色が colour stack として run に載る。begin-document で開く PDF は boot が fork ごとに複製する）。
+- `\label`、`\ref`、`\eqref`、`\cref`、`\Cref`、`\cite`、bibliography、toc、float、page style、page numbering などの shim。float は環境ごとではなく `\@xfloat` と `\end@float` で取り込む（figure・table、1 段組の星付き、float.sty の `\newfloat`（algorithm）、newfloat の型、tcolorbox と listings の `float`）。`[H]` は preamble が残した `\@xfloat`（float.sty の分岐）へ渡し、二段組の星付きは LaTeX の経路のまま。`\ref`・`\pageref` の shim は robust で、hyperref の星付き（`\ref*`。subcaption の `\subref` が使う）も通す。hyperref は draft にしない（リンクの色が colour stack として run に載る。begin-document で開く PDF は boot が fork ごとに複製する）。
 - `\cleardoublepage` や jsclasses parity clear の扱い。
 - `\@starttoc`、`\bibitem`、`\lbibitem`、`addcontentsline` / `addtocontents` の捕捉。
 - geometry、float spacing、footnote rule、header/footer job に必要な値の測定。

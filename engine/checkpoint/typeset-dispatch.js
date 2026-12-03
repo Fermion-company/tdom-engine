@@ -4,7 +4,7 @@ import { fnv1a } from '../hash.js';
 import { stripComments } from './safety.js';
 
 // The floats the resident driver captures (tex-templates.js, figure and table).
-const FLOAT_ENV_RE = /\\begin\s*\{(?:figure|table)\}/;
+const FLOAT_ENV_RE = /\\begin\s*\{(?:figure|table|algorithm)\*?\}/;
 
 /**
  * Rescue-aware typeset: the in-chain fork path for normal blocks, the
