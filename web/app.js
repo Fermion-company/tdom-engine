@@ -12275,7 +12275,23 @@ function resolveStreamLists(msg) {
     if (Array.isArray(sent)) { rememberOutlines(dl); streamLists.delete(dl.page); continue; }
     if (!sent || typeof sent !== 'object' || !Number.isSafeInteger(sent.n)) return false;
     let commands = sent.all;
-    if (!Array.isArray(commands)) {
+    if (!Array.isArray(commands) && Array.isArray(sent.ops)) {
+      // (kept, dropped and new commands in order: server.js streamListJson)
+      const held = streamLists.get(dl.page);
+      if (!held || held.n !== sent.base || held.commands.length !== sent.of) return false;
+      commands = [];
+      let at = 0;
+      for (const op of sent.ops) {
+        if (Array.isArray(op)) { commands.push(...op); continue; }
+        if (!Number.isSafeInteger(op) || op === 0) return false;
+        if (op > 0) {
+          if (at + op > held.commands.length) return false;
+          for (let k = 0; k < op; k++) commands.push(held.commands[at + k]);
+        }
+        at += Math.abs(op);
+      }
+      if (at !== held.commands.length) return false;
+    } else if (!Array.isArray(commands)) {
       const held = streamLists.get(dl.page);
       const { head, tail, mid } = sent;
       if (!held || held.n !== sent.base || held.commands.length !== sent.of || !Array.isArray(mid) ||

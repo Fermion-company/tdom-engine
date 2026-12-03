@@ -1944,6 +1944,33 @@ function numberOfList(commands) {
 const listStreams = new WeakMap(); // an event stream that asked for cuts -> Map(page -> the commands last sent on it)
 const LIST_SLOT = `\u0001tdom-list-${Math.random().toString(36).slice(2)}-`;
 const wholeListJson = (commands) => `[${commands.map(jsonOfCommand).join(',')}]`;
+/**
+ * The longest run of commands two lists share inside windows [i0, i1) of
+ * `old` and [j0, j1) of `now`: { i, j, len }, or null. Each command is
+ * looked for at a few places of `old` (a rule repeated down a page is the
+ * same command many times).
+ */
+function sharedRun(old, now, i0, i1, j0, j1) {
+  const at = new Map();
+  for (let i = i0; i < i1; i++) {
+    const key = jsonOfCommand(old[i]);
+    const places = at.get(key);
+    if (!places) at.set(key, [i]);
+    else if (places.length < 4) places.push(i);
+  }
+  let best = null;
+  let previous = new Map();
+  for (let j = j0; j < j1; j++) {
+    const runs = new Map();
+    for (const i of at.get(jsonOfCommand(now[j])) ?? []) {
+      const len = (previous.get(i - 1) ?? 0) + 1;
+      runs.set(i, len);
+      if (!best || len > best.len) best = { i: i - len + 1, j: j - len + 1, len };
+    }
+    previous = runs;
+  }
+  return best;
+}
 /** What stands in place of a page's list on a stream that takes cuts; remembers the list as sent. */
 function streamListJson(sent, displayList) {
   const now = displayList.commands;
@@ -1962,6 +1989,31 @@ function streamListJson(sent, displayList) {
       const mid = [];
       for (let i = head; i < now.length - tail; i++) mid.push(jsonOfCommand(now[i]));
       return `{"n":${n},"base":${numberOfList(old)},"of":${old.length},"head":${head},"tail":${tail},"mid":[${mid.join(',')}]}`;
+    }
+    // Two places changed, the page between them kept: the first keystroke
+    // after an opening re-sets its lines and puts the folio the opening
+    // held back at the end of the list (tex64-internal #140: the list went
+    // whole). `ops`: a count of commands kept from the list before, a
+    // negative count of them dropped, an array of commands put in, in order.
+    const run = sharedRun(old, now, head, old.length - tail, head, now.length - tail);
+    if (run && (now.length - head - tail - run.len) * 2 <= now.length) {
+      const ops = [];
+      const keep = (count) => { if (count > 0) ops.push(String(count)); };
+      const drop = (count) => { if (count > 0) ops.push(String(-count)); };
+      const put = (from, to) => {
+        if (to <= from) return;
+        const cmds = [];
+        for (let k = from; k < to; k++) cmds.push(jsonOfCommand(now[k]));
+        ops.push(`[${cmds.join(',')}]`);
+      };
+      keep(head);
+      drop(run.i - head);
+      put(head, run.j);
+      keep(run.len);
+      drop(old.length - tail - run.i - run.len);
+      put(run.j + run.len, now.length - tail);
+      keep(tail);
+      return `{"n":${n},"base":${numberOfList(old)},"of":${old.length},"ops":[${ops.join(',')}]}`;
     }
   }
   return `{"n":${n},"all":${wholeListJson(now)}}`;
