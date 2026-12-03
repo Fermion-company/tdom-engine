@@ -2660,7 +2660,32 @@ function tdom_furniture_prepare()
   Furniture().prepareChecks(observations)
 end
 
+-- A block whose source closes every group and environment it opens can
+-- still end inside one when an argument took the token that closed it
+-- (`\include` typed on the line before `\end{figure}` reads `\end` as the
+-- file's name): TeX reports no error, and every later block is typeset into
+-- the box that stayed open, which never reaches the page. Such an end is not
+-- a closed block (tex64-internal #131): still inside a box it was not in
+-- when it started, or still in an environment its source ends.
+function tdom_open_ends()
+  if not JOB or JOB.had_error or not JOB.nest0 then return nil end
+  if tex.nest.ptr > JOB.nest0 then
+    return 'the block ends inside a box it opened (' .. tostring(tex.nest.ptr - JOB.nest0) .. ' deep)'
+  end
+  local envir = token.get_macro('@currenvir')
+  if envir and envir ~= JOB.envir0 and JOB.body and
+      JOB.body:find('\\end%s*{%s*' .. envir:gsub('%p', '%%%0') .. '%s*}') then
+    return 'the block ends inside the environment ' .. envir .. ' its source ends'
+  end
+  return nil
+end
+
 function tdom_report()
+  local open_end = tdom_open_ends()
+  if open_end then
+    JOB.had_error = true
+    JOB.error = open_end
+  end
   if JOB.furnitureStarted then
     JOB.furnitureSeconds = (JOB.furnitureSeconds or 0) + furniture_clock() - JOB.furnitureStarted
   end
@@ -4155,6 +4180,8 @@ function inject_job(body, ship)
     JOB.furnitureSeconds = nil
   end
   JOB.mathMacros = math_macro_templates(body)
+  -- where the block starts: tdom_report checks it ends there (tdom_open_ends)
+  JOB.nest0, JOB.envir0, JOB.body = tex.nest.ptr, token.get_macro('@currenvir'), body
   local input = tdom_body_input(body)
   -- (the file's last line ends the body as the document's line does; the
   -- \par after it must stand on the same line as the cleanup, or the end of

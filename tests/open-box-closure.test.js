@@ -1,0 +1,101 @@
+// tex64-internal #131: a block whose source closes what it opens can still
+// end inside a box or an environment, when an argument took the token that
+// closed it (`\include` typed on the line before `\end{figure}` reads `\end`
+// as its file). TeX says nothing; every later block was typeset into the box
+// that stayed open, and the provisional paper lost everything after the
+// figure until the typing went on. Such a block is not closed: the paper
+// keeps the last version that was (daemon.lua tdom_open_ends).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
+import { drain } from '../tools/harness.mjs';
+import { texReady, provisionalLines, markerHits } from './helpers/paper-compare.js';
+
+const FILLER = String.raw`\newcount\k
+\newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
+const doc = (body) => `\\documentclass{article}\n\\usepackage{graphicx}\n${FILLER}\n\\begin{document}\n${body}\n\\end{document}\n`;
+
+async function typeInto(t, source, anchor, typed, markers = ['PARA-B', 'ENDMARK']) {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-open-end-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await engine.open(source);
+  await drain(engine, 120_000);
+  const states = [];
+  const look = () => {
+    const pages = provisionalLines(engine);
+    return { pages: pages.length, ...Object.fromEntries(markers.map((m) => [m, markerHits(pages, m).length])) };
+  };
+  states.push(look());
+  let at = source.indexOf(anchor) + anchor.length;
+  for (const ch of typed) {
+    await engine.edit(at, at, ch);
+    at += ch.length;
+    states.push(look());
+    await sleep(60);
+  }
+  await drain(engine, 120_000);
+  states.push(look());
+  return states;
+}
+
+const figure = doc(String.raw`\section{One}
+PARA-A \filler{a}{6}
+
+\begin{figure}[htbp]
+\centering
+
+\end{figure}
+
+PARA-B \filler{b}{30}
+
+PARA-C \filler{c}{30} ENDMARK`);
+
+test('typing \\includegraphics on the last line of a figure keeps the paper after it', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const states = await typeInto(t, figure, '\\centering\n', '\\includegraphics[width=4cm]{example-image}');
+  const lost = states.filter((s) => s.ENDMARK !== 1 || s['PARA-B'] !== 1);
+  assert.deepEqual(lost, [], `every state shows the text after the figure: ${JSON.stringify(states)}`);
+  assert.deepEqual([...new Set(states.map((s) => s.pages))], [3], 'three pages throughout');
+});
+
+test('typing \\include on the last line of a center environment keeps the paper after it', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = figure.replace('\\begin{figure}[htbp]\n\\centering\n\n\\end{figure}', '\\begin{center}\nCENTERED\n\n\\end{center}');
+  const states = await typeInto(t, source, 'CENTERED\n', '\\include');
+  const lost = states.filter((s) => s.ENDMARK !== 1 || s['PARA-B'] !== 1);
+  assert.deepEqual(lost, [], JSON.stringify(states));
+  assert.equal(new Set(states.map((s) => s.pages)).size, 1, `the page count holds: ${states.map((s) => s.pages).join(' ')}`);
+});
+
+// Neighbours that end where they started though their source alone does not
+// show it: they are closed and shown as typed.
+test('a group or an environment left open on purpose across blocks still shows', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = String.raw`\documentclass{article}
+\newcommand\bc{\begin{center}}
+\newcommand\ec{\end{center}}
+\begin{document}
+GROUPA \begingroup\small grouped text
+
+GROUPB still grouped\endgroup
+
+\bc
+CENTERA centred by a macro
+
+CENTERB still centred
+\ec
+
+ENDMARK
+\end{document}
+`;
+  const markers = ['GROUPA', 'GROUPB', 'TYPED', 'CENTERA', 'CENTERB', 'ENDMARK'];
+  const states = await typeInto(t, source, 'GROUPB still grouped', ' TYPED', markers);
+  const last = states.at(-1);
+  assert.deepEqual(markers.map((m) => last[m]), [1, 1, 1, 1, 1, 1], JSON.stringify(states));
+});
