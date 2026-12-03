@@ -677,13 +677,17 @@ export function buildIsoCompileSource({
   L.push(
     '\\directlua{' +
       'tdom_iso = { labels = {}, counters = {}, toclines = {}, refs = {}, ntl = 0, fires = 0, ships = 0, ' +
-      'events = {}, nev = 0, shipitems = {}, goals = {}, errors = 0 } ' +
-      'tdom_iso_in_acl = false ' +
-      // the TeX errors of the run, and the goal each shipped page was broken
-      // for (pre_output_filter, the rooms block below): the harvest trusts a split only
-      // when both agree with what it was asked for (iso-result.js)
+      'events = {}, nev = 0, shipitems = {}, goals = {}, errors = 0, roomerrors = 0 } ' +
+      'tdom_iso_in_acl = false tdom_iso_in_room = false ' +
+      // the TeX errors of the run (those raised while a room of the rooms
+      // block below is read, apart), and the goal each shipped page was
+      // broken for (pre_output_filter): the harvest trusts a split only when
+      // every room was read and the pages agree with them (iso-result.js).
+      // An error in the block's own text is LaTeX's too and says nothing
+      // about the split.
       'if luatexbase and luatexbase.add_to_callback then ' +
-      'pcall(luatexbase.add_to_callback, "show_error_hook", function() tdom_iso.errors = tdom_iso.errors + 1 end, "tdom-iso-errors") end ' +
+      'pcall(luatexbase.add_to_callback, "show_error_hook", function() tdom_iso.errors = tdom_iso.errors + 1 ' +
+      'if tdom_iso_in_room then tdom_iso.roomerrors = tdom_iso.roomerrors + 1 end end, "tdom-iso-errors") end ' +
       'function tdom_iso_goal(h) local k = tdom_iso.ships + 1 ' +
       'tdom_iso.goals[k] = math.max(tdom_iso.goals[k] or 0, tonumber(h) or 0) end ' +
       // amsmath hands \ltx@label the key WITH braces — strip one pair
@@ -811,7 +815,8 @@ export function buildIsoCompileSource({
     L.push('\\def\\TDOM@nextroom{\\global\\advance\\@colroom\\TDOM@room' +
       '\\ifx\\TDOM@rooms\\@empty\\global\\TDOM@room\\z@\\else\\expandafter\\TDOM@takeroom\\TDOM@rooms\\@nil\\fi' +
       '\\global\\advance\\@colroom-\\TDOM@room}');
-    L.push('\\def\\TDOM@takeroom#1,#2\\@nil{\\gdef\\TDOM@rooms{#2}\\global\\TDOM@room#1\\relax}');
+    L.push('\\def\\TDOM@takeroom#1,#2\\@nil{\\gdef\\TDOM@rooms{#2}' +
+      '\\directlua{tdom_iso_in_room = true}\\global\\TDOM@room#1\\relax\\directlua{tdom_iso_in_room = false}}');
     // (names of their own: the page counter probes wrap \\@outputpage as \\TDOM@outputpage)
     L.push('\\let\\TDOM@roomoutputpage\\@outputpage\\def\\@outputpage{\\TDOM@roomoutputpage\\TDOM@nextroom}');
     L.push('\\let\\TDOM@roomstartcolumn\\@startcolumn' +
@@ -973,7 +978,8 @@ export function buildIsoCompileSource({
       'for i = 1, tdom_iso.ships do table.insert(gls, bp(tdom_iso.goals[i] or 0)) end ' +
       'f:write(\'{"w":\' .. bp(b.width) .. \',"h":\' .. bp(b.height) .. \',"d":\' .. bp(b.depth) .. ' +
       '\',"ships":\' .. tdom_iso.ships .. ' +
-      '\',"errors":\' .. tdom_iso.errors .. \',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
+      '\',"errors":\' .. tdom_iso.errors .. \',"roomerrors":\' .. tdom_iso.roomerrors .. ' +
+      '\',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
       '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
       '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. ' +

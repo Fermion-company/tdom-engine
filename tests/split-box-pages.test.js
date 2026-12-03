@@ -139,6 +139,14 @@ const tall = (name) => figure(name, '8cm');
 const ltRows = (n) => Array.from({ length: n }, (_, i) => `ROW${String(i + 1).padStart(3, '0')}X & v${i + 1}\\\\`).join('\n');
 const ltUnder = (n) => doc('\\usepackage{longtable}', `PARA-A \\filler{a}{29} AEND\n\n${figure('FIGL1', '6cm')}\n\n` +
   `\\begin{longtable}{ll}\nHEADCOL & value\\\\\\hline\\endhead\n${ltRows(n)}\n\\end{longtable}\n\nPARA-C \\filler{c}{10} ENDMARK`);
+const survey = (n) => Array.from({ length: n }, (_, i) => [
+  'The survey team visited the upper valley and checked the marks on each of the old boundary stones.',
+  'The entries below record the observations made during the second visit to the eastern ridge.',
+  'During the afternoon the field crew compared the samples with the notes kept at the station.'][i % 3]).join(' ');
+const stray = (first) => doc(tcb, `Field report. ${survey(26)}\n\n${figure('FIGS1', '7cm')}\n\n` +
+  `\\begin{tcolorbox}[breakable,title=Inspection notes]\n${first ? 'Research & Development' : 'Research and Development'} ` +
+  `reviewed the following observations. ${survey(42)}\n${first ? '' : 'Research & Development signed it. '}CLOSINGNOTE. The station was closed at sunset.\n` +
+  `\\end{tcolorbox}\n\nSUMMARY. Observations complete.`);
 const auditStatics = [
   ['a breakable box running under two tall floats, one on top of each page it continues on',
     doc(tcb, `PARA-A \\filler{a}{24} AEND\n\n${tall('FIGK1')}\n${tall('FIGK2')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{60} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
@@ -150,6 +158,14 @@ const auditStatics = [
     ['FIGL1', 'PARA-C', 'ENDMARK']],
   ['a longtable starting below a float on top of its page, over four pages', ltUnder(90),
     ['FIGL1', 'PARA-C', 'ENDMARK']],
+  // (Astra audit) a TeX error in the box's own text — a stray `&`, which
+  // LaTeX reports and goes on from, in print as here — does not reject the
+  // split: its pages are checked against their rooms like any other. Every
+  // errored run was rejected, and the box lost the page it ends on.
+  ['a breakable box under a float with a stray & in its first lines', stray(true),
+    ['FIGS1', 'SUMMARY']],
+  ['a breakable box under a float with a stray & in its last lines', stray(false),
+    ['FIGS1', 'SUMMARY']],
 ];
 
 for (const [name, source, markers] of auditStatics) {

@@ -28,22 +28,25 @@ export async function readIsoCompileResult(
   const ships = st.ships ?? 0;
   const geo = engine.geometry ?? {};
   // A split for the rooms floats leave (tex64-internal #129) is cut to those
-  // rooms below. It is cut only when the run was what it was asked to be: no
-  // TeX error (a room the program could not read left its page as tall as
-  // \textheight), no continuation page broken for more than the room it
-  // is cut to (st.goals, tex-templates.js rooms), and no remainder taller
-  // than the room of the page it is left on (a page broken too tall leaves
-  // the material of the next one unbroken: its natural height may only
-  // exceed the room by what the glue's shrink takes). Otherwise the cut
-  // would drop the material below it, or the remainder would be broken by
-  // the provisional builder where LaTeX did not; the result is a failed
-  // compile instead, and the block keeps what it showed until the exact
-  // paper comes.
+  // rooms below. It is cut only when the run was what it was asked to be:
+  // every room read (st.roomerrors: a TeX error while the program read one,
+  // tex-templates.js rooms, left that page as tall as \textheight), no
+  // continuation page broken for more than the room it is cut to (st.goals),
+  // and no remainder taller than the room of the page it is left on (a page
+  // broken too tall leaves the material of the next one unbroken: its
+  // natural height may only exceed the room by what the glue's shrink
+  // takes). Otherwise the cut would drop the material below it, or the
+  // remainder would be broken by the provisional builder where LaTeX did
+  // not; the result is a failed compile instead, and the block keeps what it
+  // showed until the exact paper comes. A TeX error in the block's own text
+  // (a stray `&`) is not one of these: LaTeX recovers from it in print too,
+  // and the pages it broke are checked like any other (Astra audit of #129:
+  // rejecting every errored run lost the box's last page).
   if (splitMode && rooms.some((r) => r > 0)) {
-    const errors = st.errors ?? 0;
+    const roomErrors = st.roomerrors ?? 0;
     const textheight = geo.textheight ?? st.h;
     const roomOf = (k) => textheight - Math.max(0, rooms[k - 2] ?? 0);
-    let tall = null;
+    let tall = roomErrors > 0 ? `${roomErrors} TeX error(s) reading its rooms` : null;
     for (let k = 2; k <= ships && tall == null; k++) {
       const goal = st.goals?.[k - 1] ?? 0;
       if (goal > roomOf(k) + 0.5) tall = `page ${k} broken for ${goal.toFixed(2)}bp, room ${roomOf(k).toFixed(2)}bp`;
@@ -52,9 +55,9 @@ export async function readIsoCompileResult(
     if (tall == null && ships >= 1 && (st.h ?? 0) > roomOf(ships + 1) + SHRINK_SLACK) {
       tall = `${(st.h ?? 0).toFixed(2)}bp left on page ${ships + 1}, room ${roomOf(ships + 1).toFixed(2)}bp`;
     }
-    if (errors > 0 || tall) {
+    if (tall) {
       if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
-      const msg = `isolated rescue of ${block.id} was not split for its rooms (${errors > 0 ? `${errors} TeX error(s)` : tall})`;
+      const msg = `isolated rescue of ${block.id} was not split for its rooms (${tall})`;
       if (engine.isoFailCache.size > 200) engine.isoFailCache.clear();
       engine.isoFailCache.set(negKey, msg);
       throw new Error(msg);
