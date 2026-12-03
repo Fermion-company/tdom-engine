@@ -105,23 +105,20 @@ test('a shown head band stays while typing and goes when its mark changes', { sk
 \section{Alpha lesson}
 ${lorem('a', 30)}
 
-${lorem('b', 20)} TYPEHERE ${lorem('c', 10)} \textbf{bold BOLDHERE words} ${lorem('e', 4)}
+${lorem('b', 20)} TYPEHERE ${lorem('c', 10)}
 
 ${lorem('d', 40)}
 \end{document}
 `;
   const { engine, head } = await openWithHead(t, text);
   const missing = [];
-  // prose typed in the paragraph, then in an argument that prints where it
-  // stands (\textbf)
-  for (const mark of ['TYPEHERE', 'BOLDHERE']) {
-    let at = engine.getSource().indexOf(mark) + mark.length;
-    for (let k = 0; k < 6; k++) {
-      await engine.edit(at, at, 'x');
-      at++;
-      if (!head()) missing.push(`${mark}+${k + 1}`);
-      await sleep(150);
-    }
+  // prose typed in the paragraph's own running text
+  let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+  for (let k = 0; k < 12; k++) {
+    await engine.edit(at, at, 'x');
+    at++;
+    if (!head()) missing.push(`TYPEHERE+${k + 1}`);
+    await sleep(150);
   }
   assert.deepEqual(missing, [], 'the head stays through the typing');
   // the mark the head prints changes: its band goes with the keystroke
@@ -160,38 +157,84 @@ ${lorem('b', 40)}
   assert.equal(head(), false, 'the head reading the argument is withdrawn at once');
 });
 
-// The rule's lexical side (printed-edit.js): where typed letters are printed
-// body text, and where they may be stored instead.
-test('printed body text: where typing is known to print', async () => {
-  const { printedAt, printedProseEdit } = await import('../engine/checkpoint/printed-edit.js');
+// (Astra audit 2 of #139) the band stays only for prose typed in the block's
+// own running text: letters in a starred command's argument, in an `lrbox`
+// the head prints, and in any argument at all (`\textbf`) withdraw it with
+// the keystroke, as ca21f57 did. The first two kept "Spring" until the
+// exact paper came.
+const storedDoc = (head, body) => String.raw`\documentclass{article}
+\usepackage[letterpaper]{geometry}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\newcommand{\editionname}{Draft}
+\NewDocumentCommand{\issuedfor}{s m}{\IfBooleanF{#1}{#2}\gdef\editionname{#2}}
+\newsavebox{\reportbox}
+\fancyhead[L]{Field report --- ${head}}
+\begin{document}
+${body}
+\section*{Field observations}
+${lorem('a', 20)} \textbf{bold BOLDHERE words} ${lorem('b', 4)}
+
+${lorem('c', 40)}
+\end{document}
+`;
+const storedCases = [
+  ['a starred command\'s argument', storedDoc('\\editionname', '\\issuedfor*{Spring}'), '{Spring', 'field'],
+  ['an lrbox the head prints', storedDoc('\\usebox{\\reportbox}', '\\begin{lrbox}{\\reportbox}Spring\\end{lrbox}'), '}Spring', 'field'],
+  ['an argument printed where it stands', storedDoc('\\editionname', '\\issuedfor{Spring}'), 'BOLDHERE', 'x'],
+];
+for (const [name, text, anchor, typed] of storedCases) {
+  test(`a head band goes when letters are typed in ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { engine, head } = await openWithHead(t, text);
+    const at = text.indexOf(anchor) + anchor.length;
+    await engine.edit(at, at, typed);
+    assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+  });
+}
+
+// The rule's lexical side (printed-edit.js): where typed letters are the
+// block's own running text, and where anything may take or store them.
+test('body prose: where typing is proved to be the running text', async () => {
+  const { topLevelProseAt, printedProseEdit } = await import('../engine/checkpoint/printed-edit.js');
   // (‸: where the letters are typed)
-  const at = (src) => printedAt(src.replace('‸', ''), 0, src.indexOf('‸'));
-  assert.equal(at('Some words ‸ here.'), true, 'the block\'s own level');
-  assert.equal(at('Some \\textbf{bold ‸ words} here.'), true, 'an argument printed where it stands');
-  assert.equal(at('A {\\bfseries plain ‸ group} here.'), true, 'a plain group');
-  assert.equal(at('A \\footnote{note ‸ text} and \\emph{x}.'), true, 'a footnote');
-  assert.equal(at('Text % a comment ‸ here\nmore'), true, 'a comment');
-  assert.equal(at('\\begin{verbatim}\n\\renewcommand{\\rightmark}{X‸}\n\\end{verbatim}'), true, 'a verbatim body');
-  assert.equal(at('See \\verb|\\foo{x‸| here.'), true, 'inside \\verb');
-  assert.equal(at('\\issuedfor{Spring‸}'), false, 'an argument a command may store');
-  assert.equal(at('\\issuedfor{\\textbf{Spr‸ing}}'), false, 'a printing argument inside a storing one');
-  assert.equal(at('\\section{Alpha ‸ lesson}'), false, 'a sectioning title (marks)');
-  assert.equal(at('\\item[lab‸el] text'), false, 'an optional argument');
-  assert.equal(at('\\textcolor{red}{wo‸rd}'), false, 'the second argument of a command not known to print it');
-  assert.equal(at('\\textbf{a} b \\issuedfor{c} and ‸ more'), true, 'after the arguments are closed');
+  const at = (src) => topLevelProseAt(src.replace('‸', ''), 0, src.indexOf('‸'));
+  assert.equal(at('Some words ‸ here.'), true, 'the block\'s own running text');
+  assert.equal(at('In \\cite{x}, the survey team visited ‸ the valley.'), true, 'well after a command and its argument');
+  assert.equal(at('\\begin{document}\nSome words ‸ here.'), true, 'the document environment');
+  assert.equal(at('Some \\textbf{bold ‸ words} here.'), false, 'an argument, even one printed where it stands');
+  assert.equal(at('A {\\bfseries plain ‸ group} here.'), false, 'a plain group');
+  assert.equal(at('\\issuedfor*{Spring‸}'), false, 'a starred command\'s argument');
+  assert.equal(at('\\begin{lrbox}{\\reportbox}Spring‸\\end{lrbox}'), false, 'a saved box');
+  assert.equal(at('\\begin{center}\nSome long centred words ‸ here\n\\end{center}'), false, 'any environment');
+  assert.equal(at('\\begin{verbatim}\n\\renewcommand{\\rightmark}{X‸}\n\\end{verbatim}'), false, 'a verbatim body');
+  assert.equal(at('Text % a comment ‸ here\nmore'), false, 'a comment');
+  assert.equal(at('\\item[a long label of many words ‸ here] text'), false, 'an optional argument');
+  assert.equal(at('\\issuedfor Spr‸ing field'), false, 'an undelimited argument\'s reach');
+  assert.equal(at('\\issuedfor* Spring fi‸eld'), false, 'nine characters after the star');
+  assert.equal(at('\\issuedfor* Spring field ‸ notes'), true, 'beyond nine');
+  assert.equal(at('\\textbf{a} b‸ more'), false, 'just after a closed argument');
   assert.equal(at('The \\LaTeX‸ system'), false, 'joining a control word\'s name');
+  assert.equal(at('Dr.~Sm‸ith'), false, 'an active character');
+  assert.equal(at('\\begin{lrbox}{\\b}x\\end{lrbox} and then many more words ‸ here'), true, 'after a closed environment');
+  assert.equal(at('Spr‸ing comes'), false, 'the first letters of a block: the block before may end with a command');
   // the edit context: prose characters, in a block of the edited file (the
   // blocks after the edit)
-  const before = 'Intro.\n\n\\issuedfor{Spring}\n\nBody text.';
+  const before = 'Introduction to the survey.\n\n\\issuedfor{Spring}\n\nThe body text of the report.';
   const edit = (start, replacement) => {
-    const ctx = { file: 'main.tex', start, end: start, replacement, before,
-      after: before.slice(0, start) + replacement + before.slice(start) };
-    const n = replacement.length;
-    const blocks = [[0, 6], [8, 26], [28, 38]].map(([a, b]) => ({ start: a > start ? a + n : a, end: b >= start ? b + n : b }));
+    const after = before.slice(0, start) + replacement + before.slice(start);
+    const ctx = { file: 'main.tex', start, end: start, replacement, before, after };
+    const blocks = [];
+    for (let from = 0; from < after.length;) {
+      const end = after.indexOf('\n\n', from);
+      blocks.push({ start: from, end: end < 0 ? after.length : end });
+      from = end < 0 ? after.length : end + 2;
+    }
     return printedProseEdit(blocks, ctx, 'main.tex');
   };
   assert.equal(edit(before.indexOf('}'), 'field'), false, 'letters in \\issuedfor{...}');
-  assert.equal(edit(before.indexOf('text'), 'more '), true, 'letters in the body');
-  assert.equal(edit(before.indexOf('text'), '\\x'), false, 'a control sequence typed');
-  assert.equal(edit(before.indexOf('Intro') + 2, 'o'), true, 'letters in another block');
+  assert.equal(edit(before.indexOf('report'), 'more '), true, 'letters in the body');
+  assert.equal(edit(before.indexOf('report'), '\\x'), false, 'a control sequence typed');
+  assert.equal(edit(before.indexOf('survey'), 'o'), true, 'letters in another block');
 });

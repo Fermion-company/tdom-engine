@@ -3155,10 +3155,11 @@ export class CheckpointEngine {
       // (a page count that changes changes LastPage on every page: a change
       // only where the head or foot prints it)
       const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      // `touched`: besides, an edit that was not printed body text (a
-      // control sequence, a group, a comment character typed or deleted, or
-      // letters in a command's argument: printed-edit.js) reached this page:
-      // what the head reads may have changed (#bandStays)
+      // `touched`: besides, an edit that was not prose in the block's own
+      // running text (a control sequence, a group, a comment character typed
+      // or deleted, or letters in any group, environment or argument's
+      // reach: printed-edit.js) reached this page: what the head reads may
+      // have changed (#bandStays)
       inputs.set(n, { key, lp, since: changed ? rev : was.since,
         touched: changed || n >= touchedFrom ? rev : was.touched ?? was.since });
     }
@@ -3219,9 +3220,9 @@ export class CheckpointEngine {
    * types, a band this sheet has already shown: it stays as long as nothing
    * its head and foot are made from has changed since (`hfInputs` since: the
    * spec's style, folio, marks, floats, body furniture definitions, an edit
-   * that defines something) and only printed body text was typed on it or
-   * before it (`touched`: prose typed where its text is printed, not in the
-   * argument of a command that may store it: printed-edit.js), under the
+   * that defines something) and only body prose was typed on it or before
+   * it (`touched`: prose typed in the block's own running text, outside
+   * every group, environment and argument's reach: printed-edit.js), under the
    * same root and geometry. v0.1.32 kept
    * such a band; withdrawn until the head job had re-verified it, a head with
    * a rule went from the first keystroke after a Build or an opening until

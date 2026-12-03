@@ -1,15 +1,28 @@
-// Is a keystroke typing printed body text? (tex64-internal #139, engine-v3.js
-// #bandStays.) While the author types, a head or foot band the sheet has
-// already shown stays only when the edit cannot have changed what that head
-// and foot read. That is so when the edit is prose — no control sequence,
-// group, comment, parameter, math or alignment character went in or out —
-// AND it stands where its text is printed: at the block's own level, in a
-// plain group, or in the argument of a command that prints its argument
-// where it stands (`\emph`, `\textbf`, `\footnote`, `\frac`, ...). Letters
-// typed in the argument of any other command (`\issuedfor{Spring}` →
-// `{Springfield}`, where `\issuedfor` \gdef's what the head prints; a
-// `\section` title, an optional argument) may be stored rather than printed:
-// such an edit is not known to leave the head alone, and its band goes.
+// Is a keystroke typing ordinary top-level body prose? (tex64-internal #139,
+// engine-v3.js #bandStays.) While the author types, a head or foot band the
+// sheet has already shown stays only when the edit cannot have changed what
+// that head and foot read. That is so when the edit is prose — no control
+// sequence, group, comment, parameter, math or alignment character went in
+// or out — AND it is proved to stand in the block's own running text:
+//
+// - outside every brace group of the block (no argument of any command,
+//   `\emph` and `\textbf` included, and no plain group either),
+// - outside every environment the block opens (an `lrbox` stores what is
+//   typed in it, a verbatim-like one changes what the characters are),
+//   `document` aside,
+// - outside a comment and an optional argument, and
+// - not within reach of an undelimited argument: at least nine characters
+//   (TeX's most parameters) after the last control sequence, active or
+//   special character, star, closing bracket or closing brace, so that no
+//   command before it can have taken the typed letters as one of its
+//   arguments (`\issuedfor*{Spring}`, `\foo Spring`), and nine characters
+//   into the block (the block before may end with such a command).
+//
+// Everything else withdraws the band, as v0.1.32 (ca21f57) did on every
+// keystroke. The rule names no command: a source classifier listing the
+// commands that print their argument had holes (Astra audits 1 and 2). Not
+// covered: a macro whose parameter text has a delimiter (`\def\foo#1.{...}`,
+// an xparse `u` argument) can take text further than nine characters.
 //
 // The scan reads the edited block from its start to the edit (a block is
 // balanced: segmenter.js splits only at depth 0), once per keystroke.
@@ -24,100 +37,109 @@ export function proseEdit(editContext) {
     !NOT_PROSE.test(editContext.before.slice(editContext.start, editContext.end));
 }
 
-// Commands whose (every) argument is printed where it stands.
-const PRINTS_ARGUMENT = new Set([
-  'emph', 'textbf', 'textit', 'textsl', 'textsc', 'textup', 'textmd', 'textrm', 'textsf', 'texttt',
-  'textnormal', 'textgt', 'textmc', 'underline', 'uline', 'mbox', 'fbox', 'footnote',
-  'textsuperscript', 'textsubscript', 'enquote', 'text', 'textstyle',
-  'mathrm', 'mathbf', 'mathit', 'mathsf', 'mathtt', 'mathcal', 'mathbb', 'mathfrak', 'boldsymbol', 'bm',
-  'frac', 'dfrac', 'tfrac', 'sqrt', 'hat', 'bar', 'vec', 'tilde', 'dot', 'ddot', 'overline',
-  'widehat', 'widetilde', 'binom', 'operatorname',
-]);
-// Environments whose body is printed as it is typed.
-const LITERAL_ENV = /^(?:verbatim\*?|lstlisting|minted|[BLV]erbatim\*?)$/;
-// (a letter of a control word's name: LuaTeX-ja makes Japanese characters
-// letters too)
-const LETTER = /[A-Za-z@]|[^\x00-\x7f]/;
+// (TeX's most parameters of a macro: each undelimited one takes a token)
+const REACH = 9;
+const ENV = /^\s*\{([^{}]*)\}/;
+// a run of characters that are only text (letters, digits, punctuation)
+const TEXT = /[^\\%{}[\]*~#&^_ \t\r\n]+/y;
+const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 64;
 
-/** Is offset `at` of `text` (the block from `from` on) where printed text is
- * typed? */
-export function printedAt(text, from, at) {
-  const stack = []; // open groups: { cmd } (cmd null: a plain group), or { opt: true }
-  let prev = null; // the token before: { cs } a control word, { close, cmd } a group's end
-  for (let i = from; i < at; i++) {
-    const c = text[i];
-    if (c === '\\') {
-      const n = text[i + 1];
-      if (n !== undefined && LETTER.test(n)) {
+/** Is offset `at` of `text` (the block from `from` on) in the block's own
+ * running text, out of every argument's reach (see above)? */
+export function topLevelProseAt(text, from, at) {
+  let depth = 0;
+  const envs = [];
+  // characters since the last thing that can take an argument (the block
+  // before may end with a command)
+  let since = 0;
+  let after = false; // just after one (spaces aside): a `[` opens an optional argument
+  let i = from;
+  while (i < at) {
+    const c = text.charCodeAt(i);
+    switch (c) {
+      case 32: case 9: case 13: case 10: // spaces
+        i++;
+        continue;
+      case 37: { // %: a comment to the end of the line
+        const eol = text.indexOf('\n', i);
+        if (eol < 0 || eol >= at) return false;
+        i = eol + 1;
+        continue;
+      }
+      case 92: { // \: a control sequence
         let j = i + 1;
-        while (j < text.length && LETTER.test(text[j])) j++;
-        // the edit joins or splits a control word's name
-        if (j >= at) return false;
-        const cs = text.slice(i + 1, j);
-        i = j - 1;
-        if (cs === 'verb') {
-          const d = text[j] === '*' ? j + 1 : j;
-          const delim = text[d];
-          const close = delim === undefined ? -1 : text.indexOf(delim, d + 1);
-          if (close < 0 || close >= at) return true;
-          i = close;
-          prev = null;
+        if (j < text.length && isLetter(text.charCodeAt(j))) {
+          while (j < text.length && isLetter(text.charCodeAt(j))) j++;
+          if (j - i === 6 || j - i === 4) {
+            const cs = text.slice(i + 1, j);
+            if (cs === 'begin' || cs === 'end') {
+              const m = ENV.exec(text.slice(j, j + 96));
+              if (m && j + m[0].length <= at && m[1] !== 'document') {
+                if (cs === 'begin') envs.push(m[1]);
+                else if (envs.at(-1) === m[1]) envs.pop();
+                else return false;
+              }
+            }
+          }
+          i = j;
+        } else {
+          i += 2;
+        }
+        since = 0;
+        after = true;
+        continue;
+      }
+      case 123: // {
+        depth++;
+        since = 0;
+        after = false;
+        i++;
+        continue;
+      case 125: // }
+        if (--depth < 0) return false;
+        since = 0;
+        after = true;
+        i++;
+        continue;
+      case 91: // [
+        if (after) {
+          // an optional argument: to its first `]` outside braces
+          let d = 0;
+          let k = i + 1;
+          for (; k < at; k++) {
+            const e = text.charCodeAt(k);
+            if (e === 123) d++;
+            else if (e === 125) d--;
+            else if (e === 93 && d === 0) break;
+          }
+          if (k >= at) return false;
+          i = k + 1;
+          since = 0;
+          after = true;
           continue;
         }
-        if (cs === 'begin') {
-          const m = /^\s*\{([^{}]*)\}/.exec(text.slice(j, j + 64));
-          if (m && LITERAL_ENV.test(m[1])) {
-            const end = text.indexOf(`\\end{${m[1]}}`, j);
-            if (end < 0 || end >= at) return true;
-            i = end + `\\end{${m[1]}}`.length - 1;
-            prev = null;
-            continue;
-          }
-        }
-        prev = { cs };
-      } else {
-        // a control symbol: an escaped character is text, `\\` takes an
-        // optional argument
-        prev = n === '\\' ? { cs: '\\' } : null;
+        since++;
+        after = false;
         i++;
+        continue;
+      case 42: case 93: case 126: case 35: case 38: case 94: case 95: // * ] ~ # & ^ _
+        since = 0;
+        after = true;
+        i++;
+        continue;
+      default: {
+        TEXT.lastIndex = i;
+        const end = TEXT.test(text) ? Math.min(TEXT.lastIndex, at) : i + 1;
+        since += end - i;
+        after = false;
+        i = end;
       }
-      continue;
     }
-    if (c === '%') {
-      const eol = text.indexOf('\n', i);
-      // (typed into a comment: nothing TeX reads changed)
-      if (eol < 0 || eol >= at) return true;
-      i = eol;
-      continue;
-    }
-    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') continue;
-    if (c === '{') {
-      const cmd = prev?.cs ?? (prev?.close ? prev.cmd : null);
-      stack.push({ cmd });
-      prev = null;
-      continue;
-    }
-    if (c === '}') {
-      const top = stack.pop();
-      prev = { close: true, cmd: top?.cmd ?? null };
-      continue;
-    }
-    if (c === '[' && (prev?.cs || (prev?.close && prev.cmd))) {
-      stack.push({ opt: true });
-      prev = null;
-      continue;
-    }
-    if (c === ']' && stack.at(-1)?.opt) {
-      stack.pop();
-      prev = { close: true, cmd: 'opt' };
-      continue;
-    }
-    prev = null;
   }
-  return stack.every((g) => !g.opt && (g.cmd === null || PRINTS_ARGUMENT.has(g.cmd)));
+  return depth === 0 && envs.length === 0 && since >= REACH;
 }
 
-/** A prose edit standing where its text is printed (see above), in one block
+/** A prose edit in the block's own running text (see above), in one block
  * of `blocks`. `rootFile`: the engine's root file name (blocks of the root
  * carry no `file`). */
 export function printedProseEdit(blocks, editContext, rootFile) {
@@ -128,5 +150,5 @@ export function printedProseEdit(blocks, editContext, rootFile) {
   const block = blocks.find((b) => (b.file ?? null) === file && !b.sourceParts &&
     start >= Number(b.start) && end <= Number(b.end));
   if (!block) return false;
-  return printedAt(editContext.after, Number(block.start), start);
+  return topLevelProseAt(editContext.after, Number(block.start), start);
 }
