@@ -78,6 +78,10 @@ export async function bootRoot(
   for (const ext of ['aux', 'toc', 'lof', 'lot', 'loa', 'lol', 'idx', 'out', 'nav', 'snm', 'vrb']) {
     rmSync(path.join(engine.workDir, `driver.${ext}`), { force: true });
   }
+  // (tocHash is what the tree read from driver.toc: gone with it. Kept, the
+  // first pagination of the new tree found the same contents "unchanged",
+  // wrote nothing and left every contents list empty: tex64-internal #138)
+  engine.tocHash = null;
   rmSync(path.join(engine.workDir, 'driver.pdf'), { force: true });
   const ckptReady = awaitReady('ckpt:0', bootTimeout);
   const geoReady = awaitReady('geo', bootTimeout);

@@ -172,7 +172,27 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
   engine.hfWatchNames = [...names].sort();
   engine.hfWatchContents = contents;
   engine.hfWatchVersion = version;
+  retireFurnitureBases(engine, version, ck);
   return true;
+}
+
+// The baselines a root wrote for its jobs (daemon.lua write_furniture_base):
+// a job reads its version's file when it starts. One is kept while it is the
+// one before the current watch of the same root (a job sent with it may not
+// have started yet); the others have no reader left: their root's tree is
+// retired, or every job asks for a newer version. Kept, one more for every
+// preamble edit (about 200 KB on a booklet: tex64-internal #138).
+function retireFurnitureBases(engine, version, ck) {
+  const roots = (engine.hfBaseRoots ??= new Map());
+  roots.set(version, ck);
+  for (const name of readdirSafe(engine.workDir)) {
+    const match = /^tdom-hf-base-(\d+)$/.exec(name);
+    if (!match) continue;
+    const old = Number(match[1]);
+    if (old >= version || (old === version - 1 && roots.get(old) === ck)) continue;
+    try { rmSync(path.join(engine.workDir, name), { force: true }); } catch { /* still there: removed with the work directory */ }
+    roots.delete(old);
+  }
 }
 
 // A declaration that only installs fancyhdr cells can be sampled without

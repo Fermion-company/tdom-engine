@@ -38,6 +38,14 @@ export function makeChunkMap() {
     if (had) m.rev++;
     return had;
   };
+  // A band chunk moved to another binding of its generation keeps its place
+  // in the index (set to rec directly, its old generation stayed counted
+  // and the new one went below zero: tex64-internal #138)
+  m.rebindFurniture = (chunk, rec) => {
+    indexFurniture(chunk, -1);
+    chunk.rec = rec;
+    indexFurniture(chunk, 1);
+  };
   return m;
 }
 

@@ -961,6 +961,10 @@ function tdom_num(name, value)
   geo_extra[name] = tonumber(value) or 0
 end
 
+function tdom_geo_text(name, value)
+  geo_extra[name] = tostring(value or '')
+end
+
 -- The final clearpage is synthesized by the JS page builder. Read the live
 -- newpage definition so older formats and classes using plain vfil keep
 -- their original behavior.

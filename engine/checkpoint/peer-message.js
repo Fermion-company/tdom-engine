@@ -16,6 +16,11 @@ export function handlePeerMessage(engine, peer, msg) {
       break;
     case 'GEO':
       engine.geometry = msg.json;
+      // (the page style TeX left in effect at \begin{document}, when the
+      // driver could read it: boot-root.js reads the source for a \pagestyle)
+      if (typeof msg.json?.pagestyle === 'string' && /^[\w@*-]+$/.test(msg.json.pagestyle)) {
+        engine.initialStyle = msg.json.pagestyle;
+      }
       engine._fulfill('geo', msg.json);
       break;
     case 'TWIN':

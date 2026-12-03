@@ -495,9 +495,9 @@ export function bindCanonicalFurniture(engine, info, { noteSpecs, asyncRepaginat
       const rec = binding.pages.get(n);
       if (!meta || !rec || meta.rec?.gen.id !== info.id) continue;
       rec.pdfInk = meta.rec.pdfInk;
-      meta.rec = rec;
+      engine.chunks.rebindFurniture(meta, rec);
       const foot = engine.chunks.get(hfBandChunkKey(n, 'f'));
-      if (foot) foot.rec = rec;
+      if (foot) engine.chunks.rebindFurniture(foot, rec);
     }
   }
   engine.hfBindings ??= new Map();

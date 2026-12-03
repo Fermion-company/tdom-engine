@@ -124,3 +124,36 @@ test('an edit that moves headings to other pages leaves the table of contents to
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+// tex64-internal #138: a preamble edit that rebuilds the root (a package
+// added) removes driver.toc with the rest of the aux family. The record of
+// what the tree read (engine.tocHash) has to go with it: kept, the new
+// tree's first pagination found the same contents "unchanged" and wrote
+// nothing, and the table of contents stayed empty.
+test('the table of contents is set again after a preamble edit rebuilds the root', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-toc-reboot-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  try {
+    let source = SOURCE;
+    const entries = () => {
+      const lines = engine.getDisplayLists()[0].commands.filter((c) => c.op === 'glyphs' || c.op === 'outline')
+        .map((c) => (c.text ?? '').replace(/\s+/g, '')).join('');
+      return Array.from({ length: 6 }, (_, i) => lines.includes(`Section${i + 1}`)).filter(Boolean).length;
+    };
+    await engine.open(source);
+    await drain(engine, 120_000);
+    assert.equal(entries(), 6, 'the contents page lists the six sections');
+    const at = source.indexOf('\\begin{document}');
+    const usepackage = '\\usepackage{xcolor}\n';
+    const boots = engine.rootBoots;
+    await engine.edit(at, at, usepackage);
+    source = source.slice(0, at) + usepackage + source.slice(at);
+    await drain(engine, 120_000);
+    assert.ok(engine.rootBoots > boots, 'the root was rebuilt');
+    assert.equal(entries(), 6, 'and the contents page still lists them');
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

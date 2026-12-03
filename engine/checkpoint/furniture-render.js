@@ -481,7 +481,11 @@ export async function renderFurniture(engine, helpers) {
       await waitForPdf(pdf);
       if (!current()) return 'superseded';
       const found = readMarks(dir);
-      if ((!marks && found.size === 0) || (marks && sameMarks(marks, found))) final = pdf;
+      // The first pass only places (tdom_hf_position_pass): the pass that
+      // lands is a traced one, which says what each slot read. A head with
+      // no remembered position stood at the first pass, and with no reads
+      // nothing of it could land (tex64-internal #138).
+      if (marks && sameMarks(marks, found)) final = pdf;
       else marks = found;
     }
     if (!final) throw new Error(`furniture render of ${pages.join(',')}: positions still moving after ${MAX_PASSES} passes`);

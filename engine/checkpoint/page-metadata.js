@@ -193,6 +193,21 @@ export function computeToc(pages, blocks, initialStyle) {
  * float state (probeContext), which of the other components its head and
  * foot change with (docs/10 §10.7a F2).
  */
+// A body definition of \leftmark or \rightmark (a block of the body that
+// redefines what a running head prints instead of the mark): the job sets
+// its own \leftmark and \rightmark from the page's marks, which is not what
+// the page prints after that definition (tex64-internal #138).
+const MARK_DEFINITION = /\\(?:(?:re|provide)?newcommand\*?|DeclareRobustCommand\*?|[gex]?def|let)\s*\{?\s*\\(left|right)mark(?![A-Za-z@])/g;
+function markDefinitions(text) {
+  let found = '';
+  if (!/mark/.test(text ?? '')) return found;
+  for (const m of text.replace(/(^|[^\\])%.*$/gm, '$1').matchAll(MARK_DEFINITION)) {
+    const which = m[1] === 'left' ? 'l' : 'r';
+    if (!found.includes(which)) found += which;
+  }
+  return found;
+}
+
 export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}) {
   // events ride the node stream as markers, so each page's event list
   // (page.evs) is exact even when one block spans several pages
@@ -206,6 +221,15 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
     }
   }
   const sourceOrder = furniture ? new Map(blocks.map((block, index) => [block.id, index])) : null;
+  // (the marks the body has redefined by the last block of each page)
+  let markDefs = '';
+  let markDefUpTo = -1;
+  const markDefsBy = (index) => {
+    for (; markDefUpTo < index && markDefUpTo < blocks.length - 1;) {
+      for (const which of markDefinitions(blocks[++markDefUpTo]?.text)) if (!markDefs.includes(which)) markDefs += which;
+    }
+    return markDefs;
+  };
   const pageWitnesses = [];
   const specs = [];
   let style = initialStyle;
@@ -299,6 +323,7 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       guarded: pageReadUnproved || (!boundary && !!last && !lastOnBlock),
     });
     for (const [kind, args] of fancy) chain = fnv1a(`${chain}|${kind}${args}`);
+    const mdef = furniture && lastBlock ? [...markDefsBy(sourceOrder.get(lastBlock))].sort().join('') : '';
     const pageStyle = thisstyle ?? style;
     const pageFolio = base + offset;
     if (!page.floatPage) floatLists = (page.topFloats?.length ? 't' : '') + (page.botFloats?.length ? 'b' : '');
@@ -314,9 +339,10 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       // `t`/`b` for floats at its top/bottom (hfJobBody)
       fl: page.floatPage ? 'p' : floatLists,
       ...(page.floatPage && floatLists ? { flCarry: floatLists } : {}),
-      tpl: fnv1a(`${pageStyle}|${chain}|${Math.abs(pageFolio % 2)}`),
+      tpl: fnv1a(`${pageStyle}|${chain}|${Math.abs(pageFolio % 2)}${mdef ? `|${mdef}` : ''}`),
       tplBody: chain,
       ...(fancy.length ? { fancy } : {}),
+      ...(mdef ? { mdef } : {}),
       ...(unknown ? { ctr: 'unknown' } : {}),
       ...(counted.length ? { ctrb: counted, ctrEvidence } : {}),
     });
@@ -414,8 +440,10 @@ function slotLines(L, s, key, trace = false, alternate = false) {
   const read = (v) => (trace ? `\\directlua{tdom_hf_read(1)}${v}` : v);
   L.push(`\\global\\c@page=${s.folio}`);
   L.push(`\\gdef\\thepage{\\csname @${s.fmt}\\endcsname\\c@page}`);
-  L.push(`\\def\\leftmark{${read(s.lmark)}}`);
-  L.push(`\\def\\rightmark{${read(s.rmark)}}`);
+  // (a mark the body redefined: what it prints is not known here; read, it
+  // leaves the slot unestablished, as a raw mark does: pageSpecs mdef)
+  L.push(s.mdef?.includes('l') ? '\\def\\leftmark{\\directlua{tdom_hf_read(32)}}' : `\\def\\leftmark{${read(s.lmark)}}`);
+  L.push(s.mdef?.includes('r') ? '\\def\\rightmark{\\directlua{tdom_hf_read(32)}}' : `\\def\\rightmark{${read(s.rmark)}}`);
   L.push(`\\TDOM@hffloats{${s.fl ?? ''}${s.fl === 'p' ? s.flCarry ?? '' : ''}}`);
   // reset then apply the page style (an unknown style leaves all empty),
   // then the one the output routine would take instead: a float page's

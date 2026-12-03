@@ -179,3 +179,28 @@ Second paragraph.
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+// tex64-internal #138: a band chunk moved to a new binding of its generation
+// (canonical-arrival.js, a layout change within one generation) is counted
+// under the binding it now has. Set directly, its old binding stayed counted
+// and the new one went below zero, one more stale entry per rebind.
+test('rebinding a band chunk moves its count in the furniture index', async () => {
+  const { makeChunkMap } = await import('../engine/checkpoint/constructor-state.js');
+  const chunks = makeChunkMap();
+  const first = { id: 7, rev: 3 };
+  const head = { rec: { gen: first } };
+  const foot = { rec: { gen: first } };
+  chunks.set('__hf-1-h', head);
+  chunks.set('__hf-1-f', foot);
+  for (let rebind = 0; rebind < 3; rebind++) {
+    const gen = { id: 7, rev: 3 }; // the same generation, bound again
+    const rec = { gen };
+    chunks.rebindFurniture(head, rec);
+    chunks.rebindFurniture(foot, rec);
+    assert.deepEqual([...chunks.furnitureGenerations.values()], [2], `rebind ${rebind}: one generation, both bands`);
+    assert.equal(chunks.furnitureGenerations.get(gen), 2);
+  }
+  chunks.delete('__hf-1-h');
+  chunks.delete('__hf-1-f');
+  assert.equal(chunks.furnitureGenerations.size, 0, 'nothing left once the bands go');
+});

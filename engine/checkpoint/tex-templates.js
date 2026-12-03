@@ -177,6 +177,12 @@ export function buildDriverSource({
     'local add = luatexbase.add_to_callback TDOM_CALLBACK_LOG = {} ' +
     'luatexbase.add_to_callback = function(name, func, description, ...) ' +
     'table.insert(TDOM_CALLBACK_LOG, { name, description }) return add(name, func, description, ...) end end}');
+  // The page style the preamble leaves in effect, as TeX sets it: a class or
+  // package can set it where the source does not show it (scrlayer-scrpage
+  // ends with \pagestyle{scrheadings}). Read at \begin{document} below,
+  // while \pagestyle is still this wrapper (or KOMA's \currentpagestyle).
+  L.push('\\let\\TDOMprepagestyle\\pagestyle\\def\\pagestyle#1{\\gdef\\TDOMpreamblestyle{#1}\\TDOMprepagestyle{#1}}' +
+    '\\let\\TDOMpswrapper\\pagestyle');
   L.push(preamble.trimEnd());
   // (hyperref is not put in draft mode: its begin-document objects open
   // driver.pdf in checkpoint 0, and tdom_boot gives every fork a private
@@ -190,6 +196,10 @@ export function buildDriverSource({
   L.push(`\\directlua{dofile('${DRIVER_BOOT_FILE}')}`);
   L.push('\\makeatletter');
   L.push('\\directlua{tdom_boot_here()}');
+  L.push('\\ifdefined\\currentpagestyle\\ifx\\currentpagestyle\\empty\\else' +
+    "\\directlua{tdom_geo_text('pagestyle','\\luaescapestring{\\currentpagestyle}')}\\fi" +
+    '\\else\\ifx\\pagestyle\\TDOMpswrapper\\ifdefined\\TDOMpreamblestyle' +
+    "\\directlua{tdom_geo_text('pagestyle','\\luaescapestring{\\TDOMpreamblestyle}')}\\fi\\fi\\fi");
   // label / ref recording shims (typesetting behavior unchanged).
   // cleveref resolves \cref through a SECOND aux macro (r@<key>@cref,
   // written next to every \newlabel) — capture its value at \label time
