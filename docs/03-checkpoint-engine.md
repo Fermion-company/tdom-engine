@@ -227,7 +227,7 @@ foreground verification の現在の初期 budget は、galley divergence 用が
 - TeX の合法 break point と badness/penalty による page break。
 - `\topskip`、`\maxdepth`、`\skip\footins`、footnote rule。脚注区切りの幅・伸縮は各ページの最初の脚注で一度だけ改ページ判断へ計上する。
 - LaTeX float placement の主要経路。
-- `\newpage` / `\clearpage` などの eject marker。
+- `\newpage` / `\clearpage` などの eject marker。本文の無いページ（box が無い。脚注だけ・上部 float だけのページも）の `\newpage`（-10000）は TeX と同じく捨てる。`\clearpage` の 2 回目の eject（-10001）は `\@doclearpage` と同じに、そのページの上部・下部の float を保留の float の前へ戻し、最小充填なしの float ページですべて出す（脚注があれば先にそのページを `\vfil` 付きで出す）。文書の終わりも `\clearpage` として扱う（`#doClearPage`）。
 - 分割された箱（breakable tcolorbox・longtable など、isolated compile が実ページで割ったもの）。最初の部分は割ったときの入口 offset（`splitOff`）でそのページを埋める。上の本文が伸びて入らなくなっても、新しい offset で割り直した結果が届くまで、その部分は本文域の下端で切って（隠れた行は次の結果で戻る）このページに置き、後ろのページを動かさない。
 - raggedbottom / flushbottom の glue distribution。LuaTeX-ja の `\fnfixbottom`（jsclasses が立てる）が真なら、脚注のある頁は `\skip\footins` の前に `\vskip\z@\@plus.0001fil` を置き、`\@textbottom` を置かない（lltjcore.sty の `\@makecol` の patch と同じ。脚注は本文の直後ではなく版面の下端に来る）。driver が `fnfixbottom` を測る。
 - `\enlargethispage` の本文組版高とstar版の縮小。計測driverはmarkerを記録し、実際に出力するisolated childではLaTeXの元命令を使う。通常ページの紙面高・フッター位置は維持する。

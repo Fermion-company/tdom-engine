@@ -107,6 +107,66 @@ test('an exact page fit survives the six decimal bp wire format, but one scaled 
   assert.equal(firstPageSize(46 * boxHeightSp - 1), 45);
 });
 
+// LaTeX's \@doclearpage (tex64-internal #125): the floats a page break put in
+// \@toplist go back in front of \@deferlist and leave with it.
+const float = (id, bits, h) => ({ id, blockId: id, type: 'figure', place: { bits, bang: false }, h, d: 0, units: [] });
+const floatGeo = {
+  textheight: 100,
+  maxdepth: 10,
+  topskip: { w: 0, st: 0, sh: 0, sto: 0, sho: 0 },
+  textfloatsep: { w: 10, st: 0, sh: 0, sto: 0, sho: 0 },
+  floatsep: { w: 5, st: 0, sh: 0, sto: 0, sho: 0 },
+  fpsep: { w: 4, st: 0, sh: 0, sto: 0, sho: 0 },
+  topfraction: 0.7,
+  textfraction: 0.2,
+  floatpagefraction: 0.5,
+  raggedbottom: 1,
+};
+
+test('a clearpage flushes the float a page break put on top together with the deferred one', () => {
+  const stream = [
+    { t: 'box', u: unit('a', 90) },
+    { t: 'fm', f: float('f1', 2, 30), vmode: true }, // [t]
+    { t: 'fm', f: float('f2', 2 | 4 | 8, 45), vmode: true }, // [tbp]
+    { t: 'box', u: unit('b', 5) },
+    { t: 'eject', v: -10000 },
+    { t: 'eject', v: -10001 },
+    { t: 'box', u: unit('c', 10) },
+  ];
+  const pages = buildPages(stream, floatGeo);
+  assert.deepEqual(pages.map((p) => p.identity.map((u) => u.blockId ?? u.id)), [['a', 'b'], ['f1', 'f2'], ['c']]);
+});
+
+test('a clearpage on a page of top floats alone makes a float page of them, not a text page', () => {
+  const stream = [
+    { t: 'box', u: unit('a', 90) },
+    { t: 'fm', f: float('f1', 2, 30), vmode: true },
+    { t: 'box', u: unit('b', 5) },
+    { t: 'eject', v: -10000 },
+    // \newpage again: nothing on the page but the float \@startcolumn put on top
+    { t: 'eject', v: -10000 },
+    { t: 'eject', v: -10001 },
+    { t: 'box', u: unit('c', 10) },
+  ];
+  const pages = buildPages(stream, floatGeo);
+  assert.equal(pages.length, 3);
+  assert.deepEqual(pages[1].identity.map((u) => u.id), ['f1']);
+  assert.equal(pages[1].floatPage, true, 'a float page (\\@makefcolumn), not text with a top float');
+  assert.deepEqual(pages[2].identity.map((u) => u.blockId), ['c']);
+});
+
+test('the end of the document flushes top floats waiting for text as a float page', () => {
+  const stream = [
+    { t: 'box', u: unit('a', 90) },
+    { t: 'fm', f: float('f1', 2, 30), vmode: true },
+    { t: 'box', u: unit('b', 5) },
+    { t: 'eject', v: -10000 },
+  ];
+  const pages = buildPages(stream, floatGeo);
+  assert.deepEqual(pages.map((p) => p.identity.map((u) => u.blockId ?? u.id)), [['a', 'b'], ['f1']]);
+  assert.equal(pages[1].floatPage, true);
+});
+
 // A box split by its isolated compile at one offset, after text above it grew
 // (tex64-internal #127): its first part still ends the page, cut to the room
 // left, and nothing after it moves to another page.

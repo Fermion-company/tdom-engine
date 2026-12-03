@@ -411,7 +411,9 @@ class PageBuilder {
           }
           closing.push({ t: 'glue', a: 0, st: FIL, sto: 2, sh: 0, sho: 0 });
         }
-        closing.push({ t: 'eject', v: EJECT });
+        // (\clearpage: \newpage, then \@doclearpage puts the page's top and
+        // bottom floats back with the deferred ones and flushes them all)
+        closing.push({ t: 'eject', v: EJECT }, { t: 'eject', v: EJECT - 1 });
         this.pending.push(...closing);
         e = this.#nextItem();
         if (!e) break;
@@ -644,32 +646,61 @@ class PageBuilder {
 
   #handleEject(e) {
     if (e.v <= -10001) {
-      // \clearpage's second eject (\vbox{}\penalty-\@Mi): \@doclearpage
-      // DISCARDS the ejected material (it is only the empty marker vbox)
-      // when \footins is void, then flushes deferred floats as float pages.
-      if (this.feet.length) {
-        this.#firePage(this.contents.length, null);
-      } else {
-        // page-style event / tocline markers must survive the discard: they
-        // belong to whatever page comes next (the discarded material is
-        // invisible)
-        const evs = this.contents.filter((c) => c.e.t === 'ev' || c.e.t === 'tl');
-        this.contents = [];
-        this.#resetPage();
-        this.contents.push(...evs);
-      }
-      while (this.deferlist.length) {
-        if (!this.#tryFloatColumn(true)) break;
-      }
+      this.#doClearPage();
       return;
     }
-    // \newpage (-10000): forced break at this point. A boxless page is
-    // suppressed, but its event markers carry over to the next real page.
-    if (this.hasBox || this.feet.length || this.toplist.length || this.botlist.length) {
+    // \newpage (-10000): forced break at this point. TeX discards the
+    // penalty while the page holds no box (page_contents below box_there:
+    // nothing, or inserts only), whatever floats wait in \@toplist; the
+    // page's event markers carry over to the next real page. (A page of top
+    // floats alone fired here, so a \clearpage after a page break printed
+    // them as a text page instead of the float page \@doclearpage makes.)
+    if (this.hasBox) {
       // If an earlier breakpoint wins, TeX puts this still-unconsumed
       // penalty back after the carried material so it can end that page too.
       const fired = this.#evalBreak(this.contents.length, EJECT, e);
       if (!fired) this.#firePage(this.contents.length, null);
+    }
+  }
+
+  /**
+   * \clearpage's second eject (\vbox{}\penalty-\@Mi): LaTeX's \@doclearpage.
+   * With \footins void it DISCARDS the ejected material (only the empty
+   * marker vbox), puts the floats of the page back in front of the deferred
+   * ones (\xdef\@deferlist{\@toplist\@botlist\@deferlist}) and makes float
+   * pages of them with no minimum fill (\@makefcolumn). With footnotes it
+   * first ships the page as it is (\vbox{\box\@cclv\vfil}\@makecol\@opcol,
+   * no \@startcolumn) and clears again. (Flushing only \@deferlist dropped
+   * a float the page break before had put in \@toplist: tex64-internal #125.)
+   */
+  #doClearPage() {
+    if (this.feet.length) {
+      const placed = this.contents.slice();
+      placed.push({ e: { t: 'glue', a: 0, st: FIL, sto: 2, sh: 0, sho: 0 } });
+      if (this.dumpRec) {
+        this.dumpRec.push(dumpPageRecord(placed, null, this.goal, this.total, this.shrink, this.shrinkInf, this.stretch));
+      }
+      this.#emitPage(placed, this.feet.slice());
+      this.#startColumnState();
+      this.#resetPage();
+    } else {
+      // page-style event / tocline markers must survive the discard: they
+      // belong to whatever page comes next (the discarded material is
+      // invisible)
+      const evs = this.contents.filter((c) => c.e.t === 'ev' || c.e.t === 'tl');
+      this.contents = [];
+      this.#resetPage();
+      this.contents.push(...evs);
+    }
+    this.deferlist = [...this.toplist, ...this.botlist, ...this.deferlist];
+    this.toplist = [];
+    this.botlist = [];
+    this.colroom = this.colht;
+    // (\@kludgeins goes with the discarded page)
+    this.enlargeAmount = 0;
+    this.enlargeStar = false;
+    while (this.deferlist.length) {
+      if (!this.#tryFloatColumn(true)) break;
     }
   }
 
