@@ -162,6 +162,7 @@ import { coldResumeAhead, rescueWaitMs, waitForRescueChange, wakeRescues } from 
 import { fnv1a } from '../hash.js';
 import { buildJobBlockBody } from './job-body.js';
 import { classifyPlainPreviewEdit } from './plain-preview.js';
+import { printedProseEdit, proseEdit } from './printed-edit.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -200,17 +201,6 @@ const OWED_QUIET_MS = Number(process.env.TDOM_OWED_QUIET_MS) >= 0 && process.env
 // suffix, off the hot path.
 const DEF_RE =
   /\\(def|edef|gdef|xdef|newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|let|futurelet|newenvironment|renewenvironment|newcounter|newtheorem|newlength|newsavebox|setlength|addtolength|makeatletter|catcode|pagestyle|onecolumn|twocolumn)\b/;
-
-// An edit that types or deletes prose only: no character that can change
-// what TeX does with the text around it (a control sequence, a group, a
-// comment, a parameter, math or alignment). A head drawn from a band can
-// only have been changed by the body through such characters.
-const NOT_PROSE = /[\\%{}#^_~&$]/;
-function proseEdit(editContext) {
-  if (!editContext || typeof editContext.replacement !== 'string' || typeof editContext.before !== 'string') return false;
-  return !NOT_PROSE.test(editContext.replacement) &&
-    !NOT_PROSE.test(editContext.before.slice(editContext.start, editContext.end));
-}
 
 export class CheckpointEngine {
   constructor({ workDir, docDir, overlayDir = null }) {
@@ -2824,7 +2814,10 @@ export class CheckpointEngine {
         noteSpecs: (pages, sameLayout) => this.#noteSpecs(pages, sameLayout),
         noteFurnitureInputs: (pages) => this.#noteFurnitureInputs(pages, {
           definitions: rebooted || (!!diff?.bounds && hasDefinitionEdit(oldBlocks, this.blocks, diff.bounds, DEF_RE)),
-          touched: rebooted || !proseEdit(editContext),
+          // (the edited block is read only once a band has been shown:
+          // until then no band is kept on it)
+          touched: rebooted || !(this.hfShownBands?.size
+            ? printedProseEdit(this.blocks, editContext, this.file) : proseEdit(editContext)),
           dirty: rebooted ? null : dirtySource,
         }),
         paginateNow: () => this.#paginateNow(),
@@ -3162,8 +3155,9 @@ export class CheckpointEngine {
       // (a page count that changes changes LastPage on every page: a change
       // only where the head or foot prints it)
       const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      // `touched`: besides, an edit that was not prose (a control sequence,
-      // a group, a comment character typed or deleted) reached this page:
+      // `touched`: besides, an edit that was not printed body text (a
+      // control sequence, a group, a comment character typed or deleted, or
+      // letters in a command's argument: printed-edit.js) reached this page:
       // what the head reads may have changed (#bandStays)
       inputs.set(n, { key, lp, since: changed ? rev : was.since,
         touched: changed || n >= touchedFrom ? rev : was.touched ?? was.since });
@@ -3225,9 +3219,10 @@ export class CheckpointEngine {
    * types, a band this sheet has already shown: it stays as long as nothing
    * its head and foot are made from has changed since (`hfInputs` since: the
    * spec's style, folio, marks, floats, body furniture definitions, an edit
-   * that defines something) and only prose was typed on it or before it
-   * (`touched`: no control sequence, group or comment character went in or
-   * out, proseEdit), under the same root and geometry. v0.1.32 kept
+   * that defines something) and only printed body text was typed on it or
+   * before it (`touched`: prose typed where its text is printed, not in the
+   * argument of a command that may store it: printed-edit.js), under the
+   * same root and geometry. v0.1.32 kept
    * such a band; withdrawn until the head job had re-verified it, a head with
    * a rule went from the first keystroke after a Build or an opening until
    * the typing stopped (tex64-internal #139). A band whose inputs changed
