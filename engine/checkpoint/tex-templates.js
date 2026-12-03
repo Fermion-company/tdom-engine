@@ -364,11 +364,16 @@ export function buildDriverSource({
   // (daemon.lua tdom_float_mark). In vertical mode the marker is a node of
   // the list; \lastskip is put back after it (the \lastskip primer, dropped
   // by the harvest) so a following \addvspace or \addpenalty merges as in
-  // print. In a paragraph it rides \vadjust to below its line.
+  // print. In a paragraph it rides \vadjust out of it, marked `par:`: LaTeX
+  // applies it to the page that is current when the macro is read, the one
+  // the material before the paragraph is on, and the harvest moves it to
+  // before the paragraph's \parskip (daemon.lua extract_items). Below its
+  // line, a paragraph that crossed a page applied it to the next page, which
+  // then took no top float (tex64-internal #130, audit).
   L.push('\\def\\TDOM@floatmark#1{\\ifvmode{\\skip@\\lastskip\\special{tdom:#1}\\ifdim\\skip@=\\z@\\else' +
     '\\directlua{tdom_prime_lastskip(\\number\\skip@,\\number\\gluestretch\\skip@,\\number\\glueshrink\\skip@,' +
     '\\number\\gluestretchorder\\skip@,\\number\\glueshrinkorder\\skip@)}\\fi}' +
-    '\\else\\ifhmode\\vadjust{\\special{tdom:#1}}\\fi\\fi}');
+    '\\else\\ifhmode\\vadjust{\\special{tdom:par:#1}}\\fi\\fi}');
   L.push('\\let\\TDOM@suppressfloats\\suppressfloats');
   L.push('\\def\\suppressfloats{\\@ifnextchar[\\TDOM@sfopt{\\TDOM@floatmark{sf:}\\TDOM@suppressfloats}}');
   L.push('\\def\\TDOM@sfopt[#1]{\\TDOM@floatmark{sf:#1}\\TDOM@suppressfloats[#1]}');

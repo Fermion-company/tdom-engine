@@ -174,6 +174,31 @@ PARA-C \filler{c}{4} ENDMARK`), ['FIGBOT', 'PARA-B', 'PARA-C', 'ENDMARK']],
 \end{figure}
 
 PARA-B \filler{b}{2} ENDMARK`), ['PARA-A', 'FIGSUP', 'PARA-B', 'ENDMARK']],
+  // (#130, audit) \suppressfloats read in a paragraph applies to the page the
+  // paragraph starts on: crossing onto the next page, the float after it
+  // still takes that page's top; on one page, it stays off that page's top
+  ['suppressfloats[t] in a paragraph that crosses a page', doc('article', '', String.raw`PARA-A \filler{a}{20} AEND
+
+PARA-X \filler{x}{12} XMID \suppressfloats[t] \filler{y}{3} XEND
+
+\begin{figure}[t]
+\centering\rule{5cm}{2cm}
+\caption{FIGS1 caption}
+\end{figure}
+
+PARA-C \filler{c}{60} CEND
+
+PARA-D \filler{d}{6} ENDMARK`), ['FIGS1', 'XMID', 'XEND', 'PARA-C', 'ENDMARK']],
+  ['suppressfloats[t] in a paragraph on one page', doc('article', '', String.raw`PARA-A \filler{a}{4} AEND
+
+PARA-X \filler{x}{3} XMID \suppressfloats[t] \filler{y}{2} XEND
+
+\begin{figure}[tb]
+\centering\rule{5cm}{2cm}
+\caption{FIGS2 caption}
+\end{figure}
+
+PARA-C \filler{c}{4} ENDMARK`), ['FIGS2', 'XEND', 'PARA-C', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

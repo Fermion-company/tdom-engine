@@ -1722,6 +1722,9 @@ local function extract_items(head, parentBox)
         items[#items + 1] = { k = 'fb', below = tonumber(below) or 0, above = tonumber(above) or 0 }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:sf:') then
         items[#items + 1] = { k = 'sf', a = n.data:match('^tdom:sf:(%a?)') or '' }
+      elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:par:sf:') then
+        -- read in a paragraph: it belongs before the paragraph (moved below)
+        items[#items + 1] = { k = 'sf', a = n.data:match('^tdom:par:sf:(%a?)') or '', par = (not parentBox) or nil }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:enlarge') then
         local sp, star = n.data:match('^tdom:enlarge:(-?%d+):(%d)')
         items[#items + 1] = { k = 'enlarge', a = bp(tonumber(sp) or 0), star = tonumber(star) }
@@ -1744,6 +1747,30 @@ local function extract_items(head, parentBox)
       for i = before + 1, #items do top_epochs[i] = epoch end
     end
     n = n.next
+  end
+  -- \suppressfloats read in a paragraph applies to the page the material
+  -- before the paragraph is on (LaTeX sets the flag as it reads the macro,
+  -- before the paragraph's lines reach the page): its mark, which \vadjust
+  -- put below its line, goes to before the paragraph's \parskip
+  -- (tex-templates.js TDOM@floatmark; tex64-internal #130, audit)
+  if not parentBox then
+    for i = 1, #items do
+      local it = items[i]
+      if it.par then
+        it.par = nil
+        local j = i - 1
+        while j >= 1 and not (items[j].k == 'glue' and items[j].sub == 3) do j = j - 1 end
+        if j < 1 then j = 1 end
+        if j < i then
+          table.remove(items, i)
+          table.insert(items, j, it)
+          if top_epochs[i] ~= nil and #top_epochs >= i then
+            local e = table.remove(top_epochs, i)
+            table.insert(top_epochs, j, e)
+          end
+        end
+      end
+    end
   end
   return items
 end
