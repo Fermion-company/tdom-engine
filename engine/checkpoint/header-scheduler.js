@@ -168,7 +168,6 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
   if (!current()) return false;
   const names = new Set(engine.hfWatchContents?.trim().split('\n').filter(Boolean));
   let folio = engine.hfWatchFolio;
-  let marks = false;
   for (const { hdeps, fdeps, hr, fr } of map.values()) {
     for (const name of hdeps ?? []) names.add(name);
     for (const name of fdeps ?? []) names.add(name);
@@ -179,14 +178,17 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
     if ((hr | fr) & HF_MARKS) {
       names.add('leftmark');
       names.add('rightmark');
-      marks = true;
     }
   }
-  // and what such a definition calls (`\def\rightmark{Upper \regionname}`):
-  // watched, the state records it too and the page's replay has it; until
-  // then a call to it fails in the job and the head is withheld (daemon.lua
-  // hf_slot_evidence; Astra audit 2)
-  if (marks) for (const name of definitionCalls(engine.currentSpecs?.specs, ['leftmark', 'rightmark'])) names.add(name);
+  // and what such a definition calls (`\def\rightmark{Upper \regionname}`),
+  // as soon as the marks are watched: once a page's head is replayed from
+  // the body's definition it reads no raw mark (Astra audit 3). Watched, the
+  // state records it too, and the page's head is replayed once all it calls
+  // is recorded (page-metadata.js bodyMarks); until then it is set from the
+  // page's marks, as v0.1.32 did.
+  if (names.has('leftmark') || names.has('rightmark')) {
+    for (const name of definitionCalls(engine.currentSpecs?.specs, ['leftmark', 'rightmark'])) names.add(name);
+  }
   names.delete('$font');
   names.delete('$color');
   const contents = names.size ? [...names].sort().join('\n') + '\n' : '';

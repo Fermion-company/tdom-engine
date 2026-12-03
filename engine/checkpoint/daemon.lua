@@ -637,9 +637,6 @@ function tdom_boot(port, workdir, counters)
       if JOB then
         JOB.had_error = true
         JOB.error = tostring(status.lasterrorstring or 'unknown')
-        -- (counted: a head job's slot that raised one is not established,
-        -- hf_slot_evidence)
-        JOB.errors = (JOB.errors or 0) + 1
       elseif SPARE.loading or SPARE.warming then
         SPARE.failed = true -- (a font could not be loaded, or the warm-up stumbled: this spare does no more of either)
       end
@@ -2548,12 +2545,6 @@ local function hf_slot_evidence()
   local initialized = {}
   for name in pairs(HF_STYLE_WRITES) do initialized[name] = true end
   if not hf_trace_end(names, initialized) then tdom_hf_read(64) end
-  -- A TeX error while the page's style or this slot was set leaves what the
-  -- slot shows unestablished: an undefined macro the replayed state calls
-  -- (a body `\def\rightmark{Upper \regionname}` whose \regionname the
-  -- watch does not hold yet: Astra audit 2) gave half a head, and no read
-  -- of it was traced.
-  if JOB and (JOB.hfStyleErred or (JOB.errors or 0) > (JOB.hfSlotErrors or 0)) then tdom_hf_read(64) end
   local deps = {}
   local blocked = {}
   for name in pairs(names) do
@@ -2572,12 +2563,10 @@ local function hf_slot_evidence()
 end
 
 function tdom_hf_style_begin()
-  if JOB then JOB.hfStyleErrors = JOB.errors or 0 end
   hf_trace_begin(0)
 end
 
 function tdom_hf_style_end()
-  if JOB then JOB.hfStyleErred = (JOB.errors or 0) > (JOB.hfStyleErrors or 0) end
   HF_STYLE_NAMES, HF_STYLE_WRITES = {}, {}
   for name in pairs(HF_REPLAY_READS) do HF_STYLE_NAMES[name] = true end
   for name in pairs(HF_REPLAY_WRITES) do HF_STYLE_WRITES[name] = true end
@@ -2586,7 +2575,6 @@ function tdom_hf_style_end()
 end
 
 function tdom_hf_slot_begin()
-  if JOB then JOB.hfSlotErrors = JOB.errors or 0 end
   hf_trace_begin(HF_STYLE_READS)
 end
 

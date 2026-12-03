@@ -199,48 +199,58 @@ export function computeToc(pages, blocks, initialStyle) {
 // the page prints after that definition (tex64-internal #138). What the
 // page prints is the definition TeX had executed at its boundary: the
 // furniture state, where the watch holds the mark (rememberFurnitureReads
-// adds them for a head that reads the marks; pageSpecs `mdef`). Until the
-// watch holds it, the source is read for a definition (any \renewcommand-,
-// \def- or xparse-style one, not in a verbatim, a \verb or a comment): a
-// defining macro called there is only seen in the state (`\appendixhead`).
-const MARK_DEFINITION = /\\(?:(?:re|provide)?newcommand\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand|[gex]?def|let)\s*\{?\s*\\(left|right)mark(?![A-Za-z@])/g;
-const LITERAL_TEXT = /\\begin\s*\{(verbatim\*?|Verbatim\*?|[BL]Verbatim\*?|lstlisting|minted|comment)\}[\s\S]*?\\end\s*\{\1\}|\\verb\*?([^\sA-Za-z@*])[^\r\n]*?\2/g;
-function markDefinitions(text) {
-  let found = '';
-  if (!/mark/.test(text ?? '')) return found;
-  const code = text.replace(LITERAL_TEXT, '').replace(/(^|[^\\])%.*$/gm, '$1');
-  for (const m of code.matchAll(MARK_DEFINITION)) {
-    const which = m[1] === 'left' ? 'l' : 'r';
-    if (!found.includes(which)) found += which;
-  }
-  return found;
-}
+// adds them for a head that reads the marks, and what their recorded
+// definitions call; pageSpecs `mdef`). The job replays it only when what it
+// prints is closed on that page: the recorded definition, and every macro it
+// calls, all the way down, is a definition without parameters the state
+// recorded for the page and the job replays (furniturePage), made of
+// letters, other characters, spaces, braces and such macros alone. Anything
+// else (a macro of the format's or a package's, a primitive, a name built
+// with \csname such as etoolbox's `\csuse{districtNorth}`, a macro with
+// parameters, an xparse command, `\let`, an active `~`, a definition the
+// state did not record or a guarded state) could print what the job cannot
+// know: the page's head is then set from the page's marks, as v0.1.32
+// (ca21f57) did, never withheld and never half of the definition (Astra
+// audits 1-3). The source's text is not read for definitions.
 const MARK_NAMES = { l: 'leftmark', r: 'rightmark' };
+// (in a recorded replacement text: a control word, or anything TeX could
+// expand or that is not a plain character: a control symbol, `~`, `$`, `&`,
+// `^`, `_`, `#`, `%`)
+const CONTROL_WORD = /\\([A-Za-z@]*)/g;
+const NOT_PLAIN = /[~$&^_#%]/;
+
+/** Is the definition of `name` the page's state `state` recorded closed (see
+ * above): replayed, and calling nothing but closed definitions? */
+function closedDefinition(state, name, done = new Map()) {
+  if (done.has(name)) return done.get(name);
+  // (a macro that calls itself never stops: not closed)
+  done.set(name, false);
+  const record = state.values.find(([n]) => n === name);
+  let closed = !!record && HF_MACRO_RECIPES.has(record[2]) && typeof record[3] === 'string' &&
+    !state.uncertain.includes(name) && (!state.covered || state.covered.includes(name)) && !NOT_PLAIN.test(record[3]);
+  if (closed) {
+    for (const [, word] of record[3].matchAll(CONTROL_WORD)) {
+      if (!word || !closedDefinition(state, word, done)) {
+        closed = false;
+        break;
+      }
+    }
+  }
+  done.set(name, closed);
+  return closed;
+}
 
 /** The marks the body has defined anew for a page whose furniture state is
- * `state` (one with no values counts: nothing was defined): from the state
- * where the watch holds the mark (`watched`), else from the text
- * (`scanned`). */
-function bodyMarks(state, watched, scanned) {
+ * `state` and whose head the job can replay (see above): where the watch
+ * holds the mark (`watched`) and the state recorded a closed definition. */
+function bodyMarks(state, watched) {
   let out = '';
+  if (!state || state.guarded) return out;
   for (const which of ['l', 'r']) {
     const name = MARK_NAMES[which];
-    const known = !!state && !!watched?.includes(name) && (!state.covered || state.covered.includes(name));
-    const recorded = known && (state.values.some(([n]) => n === name) || state.uncertain.includes(name));
-    // (a guarded state may have been sampled past a definition the page
-    // still saw: the text's stands too)
-    const defined = known ? recorded || (!!state.guarded && scanned.includes(which)) : scanned.includes(which);
-    if (defined) out += which;
+    if (watched?.includes(name) && closedDefinition(state, name)) out += which;
   }
   return out;
-}
-
-/** How a page's slots get the mark `name` the body defined anew: the
- * definition the state recorded, replayed (furniturePage), when TeX could
- * record it; else nothing is established of what it prints. */
-function replayedMark(s, name) {
-  const record = !s.state?.guarded && s.state?.values.find(([n]) => n === name);
-  return !!record && HF_MACRO_RECIPES.has(record[2]) && !s.state.uncertain.includes(name);
 }
 
 export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watched = null } = {}) {
@@ -256,15 +266,6 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
     }
   }
   const sourceOrder = furniture ? new Map(blocks.map((block, index) => [block.id, index])) : null;
-  // (the marks the body has redefined by the last block of each page)
-  let markDefs = '';
-  let markDefUpTo = -1;
-  const markDefsBy = (index) => {
-    for (; markDefUpTo < index && markDefUpTo < blocks.length - 1;) {
-      for (const which of markDefinitions(blocks[++markDefUpTo]?.text)) if (!markDefs.includes(which)) markDefs += which;
-    }
-    return markDefs;
-  };
   const pageWitnesses = [];
   const specs = [];
   let style = initialStyle;
@@ -358,9 +359,6 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
       guarded: pageReadUnproved || (!boundary && !!last && !lastOnBlock),
     });
     for (const [kind, args] of fancy) chain = fnv1a(`${chain}|${kind}${args}`);
-    // (the text's definitions by the page's last block; the state's are
-    // read below, once the states are known: bodyMarks)
-    const mdef = furniture && lastBlock ? [...markDefsBy(sourceOrder.get(lastBlock))].sort().join('') : '';
     const pageStyle = thisstyle ?? style;
     const pageFolio = base + offset;
     if (!page.floatPage) floatLists = (page.topFloats?.length ? 't' : '') + (page.botFloats?.length ? 'b' : '');
@@ -379,7 +377,6 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
       tpl: fnv1a(`${pageStyle}|${chain}|${Math.abs(pageFolio % 2)}`),
       tplBody: chain,
       ...(fancy.length ? { fancy } : {}),
-      ...(mdef ? { mdef } : {}),
       ...(unknown ? { ctr: 'unknown' } : {}),
       ...(counted.length ? { ctrb: counted, ctrEvidence } : {}),
     });
@@ -425,11 +422,12 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
     }
   }
   for (const [i, spec] of specs.entries()) {
-    const mdef = furniture ? bodyMarks(pageStates[i], watched, spec.mdef ?? '') : '';
+    // (the marks the body defined anew, once the states are known: bodyMarks)
+    const mdef = furniture ? bodyMarks(pageStates[i], watched) : '';
     if (mdef) {
       spec.mdef = mdef;
       spec.tpl = fnv1a(`${spec.tpl}|${mdef}`);
-    } else delete spec.mdef;
+    }
   }
   const last = specs[specs.length - 1];
   const lp = last ? formatFolio(last.folio, last.fmt) : '';
@@ -487,14 +485,13 @@ function slotLines(L, s, key, trace = false, alternate = false) {
   const read = (v) => (trace ? `\\directlua{tdom_hf_read(1)}${v}` : v);
   L.push(`\\global\\c@page=${s.folio}`);
   L.push(`\\gdef\\thepage{\\csname @${s.fmt}\\endcsname\\c@page}`);
-  // (a mark the body defined anew, pageSpecs mdef: the definition the state
-  // recorded stands, replayed by furniturePage; traced, a replay that did
-  // not give it leaves the slot unestablished. One not recorded leaves it
-  // unestablished when read, as a raw mark does.)
+  // (a mark the body defined anew, pageSpecs mdef: the closed definition
+  // the state recorded stands, replayed by furniturePage; traced, a replay
+  // that did not give it leaves the slot unestablished. Any other page
+  // prints its marks, as v0.1.32 did.)
   for (const [which, value] of [['l', s.lmark], ['r', s.rmark]]) {
     const name = MARK_NAMES[which];
     if (!s.mdef?.includes(which)) L.push(`\\def\\${name}{${read(value)}}`);
-    else if (!replayedMark(s, name)) L.push(`\\def\\${name}{\\directlua{tdom_hf_read(32)}}`);
     else if (trace) L.push(`\\let\\TDOM@body${name}\\${name}\\def\\${name}{\\directlua{tdom_hf_body_mark("${name}")}\\TDOM@body${name}}`);
   }
   L.push(`\\TDOM@hffloats{${s.fl ?? ''}${s.fl === 'p' ? s.flCarry ?? '' : ''}}`);
