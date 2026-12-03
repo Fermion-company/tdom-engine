@@ -1432,7 +1432,7 @@ function tryCommitProvisionalStages() {
   if (residentPageCountAuthoritative && shown && committing.every(stage => {
     const page = pageDivs.get(stage.dl.page);
     return !page.classList.contains('is-final') || Number(page.dataset.canonPresentedRev) >= stage.sourceRev;
-  })) fulfillCanonicalDisplay();
+  }) && !sightOwesFurniture(sight ?? pagesInSight())) fulfillCanonicalDisplay();
   if (liveSearch.query) scheduleLiveSearchRefresh();
   if (committing.some(stage => stage.dl.page === directEditor?.pageNumber)) {
     repositionDirectEditor();
@@ -1711,6 +1711,25 @@ function retryCommitAfterCanonicalStall() {
   if (provisionalStages.size || provisionalRemovedPages.size) tryCommitProvisionalStages();
 }
 
+// A sheet in sight whose head or foot its resident list does not describe
+// (display-list.js hfUnknown) still needs this revision's exact page, unless
+// that page already shows on it: its body is committed, its furniture is
+// not (tex64-internal #139: the demand was released with the body, the next
+// compile fell back from the display cadence to the authority's, and the
+// booklet's head and foot came about a minute after v0.1.32's). An opening
+// nobody has edited asks as v0.1.32 asked.
+function sightOwesFurniture(sight) {
+  // (typeof: the viewer's transactions also run without the opening's state, tests/helpers)
+  const opened = typeof documentStartSrcRev === 'undefined' ? null : documentStartSrcRev;
+  if (!Number.isSafeInteger(opened) || !(appliedSrcRev > opened)) return false;
+  for (const page of sight) {
+    const div = pageDivs.get(page);
+    if (!div?.provisionalDl?.hfUnknown) continue;
+    if (Number(div.dataset.canonPresentedRev) >= appliedSrcRev) continue;
+    return true;
+  }
+  return false;
+}
 let lastCanonicalDisplayDemand = '';
 let currentCanonicalDisplayDemand = null;
 let canonicalDisplayRequests = Promise.resolve();

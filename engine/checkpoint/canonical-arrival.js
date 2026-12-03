@@ -359,7 +359,7 @@ function blockFirstPage(pages, id) {
 /** Where a layout breaks its pages: each page's first and last line (F6:
  * a binding is verified again when they move under the same source). */
 const breakKeys = new WeakMap();
-function layoutBreaks(pages) {
+export function layoutBreaks(pages) {
   let key = breakKeys.get(pages);
   if (key !== undefined) return key;
   const unit = (d) => (d?.u ? `${d.u.blockId}:${d.u.li ?? ''}` : '');
@@ -526,6 +526,28 @@ export function bindSettledFurniture(engine, helpers) {
   if (prior && noted?.pages === engine.pages && prior.gen.layoutSig === noted.sig && prior.gen.breaks === layoutBreaks(noted.pages) &&
       prior.gen.root === rootKey(engine)) return null;
   return bindCanonicalFurniture(engine, { id: info.id, rev: info.rev, pageCount: info.pageCount }, helpers);
+}
+
+/** Whether the latest generation is one bindSettledFurniture will bind as
+ * soon as the engine is idle (the conditions it and bindCanonicalFurniture
+ * check, the header map of this layout current): its bands are as good as
+ * being checked (engine-v3.js hfPending). Between a generation landing and
+ * its binding, the status said done for a moment and then working again
+ * (tex64-internal #139). */
+export function bindingDue(engine) {
+  if (engine.opening || engine.mode !== 'structured' || engine.previewPolicy !== 'structured' || engine.tateExact) return false;
+  const info = engine.canonical?.info?.();
+  if (!info?.id || info.error || info.rev !== engine.srcRev || engine.pages?.length !== info.pageCount) return false;
+  const noted = engine.currentSpecs;
+  if (!noted || noted.pages !== engine.pages || !mapCurrent(engine, noted)) return false;
+  const prior = engine.hfBindings?.get(info.id);
+  if (prior && prior.gen.layoutSig === noted.sig && prior.gen.breaks === layoutBreaks(noted.pages) &&
+      prior.gen.root === rootKey(engine)) return false;
+  const memo = engine.hfBindingDue;
+  if (memo?.id === info.id && memo.rev === engine.srcRev) return memo.due;
+  const due = engine.canonical.sourceMatches(engine.getSource(), info.id);
+  engine.hfBindingDue = { id: info.id, rev: engine.srcRev, due };
+  return due;
 }
 
 // F6: a page's correspondence. The resident page's first and last lines
