@@ -3,7 +3,8 @@ import { performance } from 'node:perf_hooks';
 import { fnv1a } from '../hash.js';
 import { stripComments } from './safety.js';
 
-// The floats the resident driver captures (tex-templates.js, figure and table).
+// Float environments by name, for a block whose galley has not shown its
+// floats yet (holdsFloats below).
 const FLOAT_ENV_RE = /\\begin\s*\{(?:figure|table|algorithm)\*?\}/;
 
 /**
@@ -126,13 +127,17 @@ export async function typesetBlock(engine, idx, callbacks) {
     TRACE?.('rescue(context)', T0);
     return g;
   }
-  // The isolated rescue places figure and table floats through the real
-  // output routine of its own run, so its galley has none: a figure that
-  // failed in-chain once (a timeout on a busy machine) vanished from the
-  // resident pages for the rest of the session and everything after it
-  // moved up. Such a block tries the chain again and, failing, keeps its
-  // last good galley.
-  const holdsFloats = FLOAT_ENV_RE.test(stripComments(block.text));
+  // The isolated rescue places floats through the real output routine of
+  // its own run, so its galley has none: a figure that failed in-chain once
+  // (a timeout on a busy machine) vanished from the resident pages for the
+  // rest of the session and everything after it moved up. Such a block tries
+  // the chain again and, failing, keeps its last good galley. A block holds
+  // floats when its galley carries one: every float the driver captures at
+  // \@xfloat (figure*, \newfloat, newfloat, the float option of tcolorbox
+  // and listings) counts, not only the environments a name list knew
+  // (tex64-internal #126, audit). The names stay for a block that has no
+  // galley yet, or whose galley was made before the float was typed.
+  const holdsFloats = (block.galley?.floats?.length ?? 0) > 0 || FLOAT_ENV_RE.test(stripComments(block.text));
   if (engine.poisoned.get(block.id) === sig && !holdsFloats) {
     return rescueSafely('previous in-chain failure');
   }

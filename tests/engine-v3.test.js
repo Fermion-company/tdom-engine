@@ -277,6 +277,46 @@ test('a figure that failed in-chain keeps its float instead of a rescue that dro
   }
 });
 
+// (tex64-internal #126, audit) The same for a float no name list knows: the
+// block holds floats because its galley carries one (typeset-dispatch.js).
+test('a float.sty float that failed in-chain keeps its float too', opts, async () => {
+  const work = WORK + '-newfloat-poison';
+  rmSync(work, { recursive: true, force: true });
+  const e = new CheckpointEngine({ workDir: work });
+  try {
+    await e.open([
+      '\\documentclass{article}',
+      '\\usepackage{float}',
+      '\\newfloat{program}{tbp}{lop}',
+      '\\floatname{program}{Program}',
+      '\\begin{document}',
+      'Text before the program.',
+      '',
+      '\\begin{program}[htbp]',
+      '  \\centering',
+      '  \\rule{4cm}{2cm}',
+      '  \\caption{A listing}',
+      '\\end{program}',
+      '',
+      'Text after it.',
+      '\\end{document}',
+      '',
+    ].join('\n'));
+    const program = () => e.blocks.find((b) => /\\begin\{program\}/.test(b.text));
+    assert.equal(program().galley.floats.length, 1, 'the program is a captured float');
+    const src = e.getSource();
+    const at = src.indexOf('A listing') + 'A listing'.length;
+    const block = program();
+    e.poisoned.set(block.id, fnv1a(src.slice(block.start, at) + 's' + src.slice(at, block.end)));
+    await e.edit(at, at, 's');
+    assert.ok(!program().rescued, 'not replaced by the isolated rescue');
+    assert.equal(program().galley.floats.length, 1, 'the float is still there');
+  } finally {
+    await e.close();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('the table of contents typesets live with page numbers', opts, () => {
   const toc = eng.blocks.find((b) => /\\tableofcontents/.test(b.text));
   assert.ok(toc?.galley, 'toc block typeset');

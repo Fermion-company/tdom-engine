@@ -196,3 +196,28 @@ test('a split box is split again each time the float above it grows', { skip: !t
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// tex64-internal #126 (audit): the isolated compile of a splitting block
+// that runs as a child of the real-output root (TDOM_ISO_REAL_FORK, the
+// app's runner) places its floats through LaTeX's own \@xfloat and
+// \end@float. Since the driver captures floats there, the per-environment
+// originals that run put back no longer existed: \figure was \relax, the
+// float's space was lost and everything after the box sat 51bp too high.
+// (A float LaTeX puts at the top of the page the block starts on is above
+// the part that page shows, as before: only its space is kept.)
+test('a float in the same block as a splitting box keeps its space (real-output fork)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-realfork-'));
+  const was = process.env.TDOM_ISO_REAL_FORK;
+  process.env.TDOM_ISO_REAL_FORK = '1';
+  const source = doc(tcb, `PARA-A \\filler{a}{10}\n\n${figure('FIGR1')}\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{50} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`);
+  try {
+    const paper = await provisionalPaper(root, 'open', source);
+    const exact = exactLines(path.join(root, 'exact'), source);
+    assert.deepEqual(overflowing(paper), [], 'no part runs past the foot of the text');
+    assert.deepEqual(paperDifferences(paper.pages, exact, ['PARA-C', 'ENDMARK']), [], dumpLines(paper.pages));
+  } finally {
+    if (was === undefined) delete process.env.TDOM_ISO_REAL_FORK;
+    else process.env.TDOM_ISO_REAL_FORK = was;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

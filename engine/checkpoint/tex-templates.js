@@ -590,16 +590,14 @@ export function buildIsoCompileSource({
       L.push('\\output={\\global\\setbox\\voidb@x\\box255}');
       L.push('\\hbox to0pt{}\\penalty-10000');
     } else {
-      // the driver's float capture (figure/table → \TDOMfloatbox +
-      // tdom_float) belongs to the resident's own float protocol; an
+      // the driver's float capture (\@xfloat and \end@float → \TDOMfloatbox
+      // + tdom_float) belongs to the resident's own float protocol; an
       // isolated real-output run must place floats like the cold compile
-      // does, through LaTeX's original environments
-      for (const env of ['figure', 'table']) {
-        L.push(
-          `\\expandafter\\let\\csname ${env}\\expandafter\\endcsname\\csname TDOMorig${env}\\endcsname` +
-            `\\expandafter\\let\\csname end${env}\\endcsname\\end@float`
-        );
-      }
+      // does, through LaTeX's own \@xfloat, \end@float and \@xdblfloat.
+      // (Since the capture moved there, the per-environment originals the
+      // lines here put back no longer existed: \figure became \relax in
+      // these runs. tex64-internal #126, audit.)
+      L.push('\\let\\@xfloat\\TDOM@xfloat\\let\\end@float\\TDOM@endfloat\\let\\@xdblfloat\\TDOM@xdblfloat');
     }
     // re-assert the job cwd right before the ship: package code in the
     // block body can wander the process cwd, and the PDF output file
