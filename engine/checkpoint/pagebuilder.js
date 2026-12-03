@@ -474,6 +474,17 @@ class PageBuilder {
         case 'eject':
           this.#handleEject(e);
           break;
+        case 'sf':
+          // \suppressfloats: the current page takes no more top floats
+          // ([t]), bottom floats ([b]) or floats at all (no argument);
+          // \@flstop looks at the first letter only
+          if (e.a?.[0] === 't') this.topnum = 0;
+          else if (e.a?.[0] === 'b') this.botnum = 0;
+          else if (!e.a) this.colnum = 0;
+          break;
+        case 'fb':
+          this.#floatBarrier(e);
+          break;
         case 'enlarge':
           // \enlargethispage at this stream position: the CURRENT page's
           // goal grows; #startColumnState resets it for the next page
@@ -678,6 +689,29 @@ class PageBuilder {
       if (!fired) this.#firePage(this.contents.length, null);
       this.ltEject = null;
     }
+  }
+
+  /**
+   * placeins' \FloatBarrier: when floats are held (the page's bottom floats,
+   * unless [below], or deferred ones), \newpage and look again; still held,
+   * \clearpage. Then \suppressfloats[t] (unless [above]), so a later float
+   * cannot go to the top of the page above the barrier. The second look
+   * waits in the queue behind the \newpage, as TeX reads it after the
+   * output routine has run.
+   */
+  #floatBarrier(e) {
+    const held = () => (!e.below && this.botlist.length > 0) || this.deferlist.length > 0;
+    // (\newpage is \vfil\penalty-\@M: the page's bottom floats stay at its foot)
+    const vfil = { t: 'glue', a: 0, st: FIL, sto: 2, sh: 0, sho: 0 };
+    if (!e.stage && held()) {
+      this.pending.unshift(vfil, { t: 'eject', v: EJECT }, { ...e, stage: 1 });
+      return;
+    }
+    if (e.stage === 1 && held()) {
+      this.pending.unshift(vfil, { t: 'eject', v: EJECT }, { t: 'eject', v: EJECT - 1 }, { ...e, stage: 2 });
+      return;
+    }
+    if (!e.above) this.topnum = 0;
   }
 
   /**

@@ -141,6 +141,39 @@ TABX 表の一行目\\
 \end{table}
 
 PARA-B 後ろの段落。\filler{b}{1}`), ['PARA-A', 'TABX', 'CAPX', 'PARA-B']],
+  // ---- #130: placeins' \FloatBarrier
+  ['a FloatBarrier after two queued floats', doc('article', '\\usepackage{placeins}', twoFloats + '\n\\FloatBarrier\n\nPARA-C \\filler{c}{12} ENDMARK'),
+    ['FIGB1', 'FIGB2', 'PARA-C', 'ENDMARK']],
+  ['a FloatBarrier with no float held', doc('article', '\\usepackage{placeins}', String.raw`PARA-A \filler{a}{3}
+
+\FloatBarrier
+
+PARA-C \filler{c}{3} ENDMARK`), ['PARA-A', 'PARA-C', 'ENDMARK']],
+  ['placeins [section] after two queued floats', doc('article', '\\usepackage[section]{placeins}', twoFloats + '\n\\section{NEXTSEC}\n\nPARA-C \\filler{c}{12} ENDMARK'),
+    ['FIGB1', 'FIGB2', 'NEXTSEC', 'PARA-C', 'ENDMARK']],
+  ['a FloatBarrier holding a bottom float', doc('article', '\\usepackage{placeins}', String.raw`PARA-A \filler{a}{6}
+
+\begin{figure}[b]
+\centering
+\rule{5cm}{3cm}
+\caption{FIGBOT}
+\end{figure}
+
+PARA-B \filler{b}{2}
+
+\FloatBarrier
+
+PARA-C \filler{c}{4} ENDMARK`), ['FIGBOT', 'PARA-B', 'PARA-C', 'ENDMARK']],
+  ['suppressfloats[t] keeps a float off the top', doc('article', '', String.raw`PARA-A \filler{a}{6}
+
+\suppressfloats[t]
+\begin{figure}[tb]
+\centering
+\rule{5cm}{3cm}
+\caption{FIGSUP}
+\end{figure}
+
+PARA-B \filler{b}{2} ENDMARK`), ['PARA-A', 'FIGSUP', 'PARA-B', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

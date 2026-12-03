@@ -349,6 +349,22 @@ export function buildDriverSource({
   // (a two-column page's starred float keeps LaTeX's own \@xfloat: that
   // document is drawn from the canonical, canonical-anchor.js)
   L.push('\\let\\TDOM@xdblfloat\\@xdblfloat\\def\\@xdblfloat{\\let\\@xfloat\\TDOM@xfloat\\TDOM@xdblfloat}');
+  // \suppressfloats and placeins' \FloatBarrier act on the float queue,
+  // which the page builder keeps (pagebuilder.js): a marker in the stream
+  // (daemon.lua tdom_float_mark). In vertical mode the marker is a node of
+  // the list; \lastskip is put back after it (the \lastskip primer, dropped
+  // by the harvest) so a following \addvspace or \addpenalty merges as in
+  // print. In a paragraph it rides \vadjust to below its line.
+  L.push('\\def\\TDOM@floatmark#1{\\ifvmode{\\skip@\\lastskip\\special{tdom:#1}\\ifdim\\skip@=\\z@\\else' +
+    '\\directlua{tdom_prime_lastskip(\\number\\skip@,\\number\\gluestretch\\skip@,\\number\\glueshrink\\skip@,' +
+    '\\number\\gluestretchorder\\skip@,\\number\\glueshrinkorder\\skip@)}\\fi}' +
+    '\\else\\ifhmode\\vadjust{\\special{tdom:#1}}\\fi\\fi}');
+  L.push('\\let\\TDOM@suppressfloats\\suppressfloats');
+  L.push('\\def\\suppressfloats{\\@ifnextchar[\\TDOM@sfopt{\\TDOM@floatmark{sf:}\\TDOM@suppressfloats}}');
+  L.push('\\def\\TDOM@sfopt[#1]{\\TDOM@floatmark{sf:#1}\\TDOM@suppressfloats[#1]}');
+  // (placeins: [below] empties \@fb@botlist, [above] \@fb@topbarrier)
+  L.push('\\ifdefined\\@fb@topbarrier\\def\\FloatBarrier{\\par' +
+    '\\TDOM@floatmark{fb:\\ifx\\@fb@botlist\\@empty1\\else0\\fi:\\ifx\\@fb@topbarrier\\@empty1\\else0\\fi}}\\fi');
   // \tableofcontents reads the toc the orchestrator maintains; never write
   L.push('\\renewcommand\\@starttoc[1]{{\\makeatletter\\@input{\\jobname.#1}}}');
   // live bibliography: define \b@<key> as \bibitem runs so \cite resolves

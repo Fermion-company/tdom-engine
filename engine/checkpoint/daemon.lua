@@ -303,6 +303,16 @@ function tdom_enlarge(sp, star)
   node.write(m)
 end
 
+-- \suppressfloats and placeins' \FloatBarrier act on the float queue of the
+-- page they are read on, which the page builder keeps (pagebuilder.js):
+-- they travel to it as markers in the stream ('sf:<t|b|>', 'fb:<below>:<above>',
+-- tex-templates.js TDOM@floatmark).
+function tdom_float_mark(data)
+  local m = node.new('whatsit', node.subtype('special'))
+  m.data = 'tdom:' .. tostring(data)
+  node.write(m)
+end
+
 function tdom_prime_lastskip(sp, stretch, shrink, stretch_order, shrink_order)
   sp = tonumber(sp) or 0
   if sp == 0 then return end
@@ -1703,6 +1713,11 @@ local function extract_items(head, parentBox)
         local pen, witness = n.data:match('^tdom:eject:(%-?%d+):?(%d*)$')
         if witness and witness ~= '' then items[#items + 1] = { k = 'ev', n = tonumber(witness) } end
         items[#items + 1] = { k = 'eject', v = tonumber(pen) or -10000 }
+      elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:fb:') then
+        local below, above = n.data:match('^tdom:fb:(%d):(%d)')
+        items[#items + 1] = { k = 'fb', below = tonumber(below) or 0, above = tonumber(above) or 0 }
+      elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:sf:') then
+        items[#items + 1] = { k = 'sf', a = n.data:match('^tdom:sf:(%a?)') or '' }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:enlarge') then
         local sp, star = n.data:match('^tdom:enlarge:(-?%d+):(%d)')
         items[#items + 1] = { k = 'enlarge', a = bp(tonumber(sp) or 0), star = tonumber(star) }

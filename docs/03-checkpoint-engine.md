@@ -228,6 +228,7 @@ foreground verification の現在の初期 budget は、galley divergence 用が
 - `\topskip`、`\maxdepth`、`\skip\footins`、footnote rule。脚注区切りの幅・伸縮は各ページの最初の脚注で一度だけ改ページ判断へ計上する。
 - LaTeX float placement の主要経路。
 - `\newpage` / `\clearpage` などの eject marker。本文の無いページ（box が無い。脚注だけ・上部 float だけのページも）の `\newpage`（-10000）は TeX と同じく捨てる。`\clearpage` の 2 回目の eject（-10001）は `\@doclearpage` と同じに、そのページの上部・下部の float を保留の float の前へ戻し、最小充填なしの float ページですべて出す（脚注があれば先にそのページを `\vfil` 付きで出す）。文書の終わりも `\clearpage` として扱う（`#doClearPage`）。
+- `\suppressfloats` と placeins の `\FloatBarrier` は stream の marker（`sf`、`fb`。driver の `\TDOM@floatmark` が置き、harvest は直後の `\lastskip` primer を捨てる）で届き、page builder がその位置で LaTeX と同じに判断する。`\FloatBarrier` は、そのページの下部 float（`[below]` でなければ）か保留の float があれば `\newpage` して見直し、まだあれば `\clearpage`、最後に `\suppressfloats[t]`（`[above]` でなければ）（`#floatBarrier`）。
 - 分割された箱（breakable tcolorbox・longtable など、isolated compile が実ページで割ったもの）。最初の部分は割ったときの入口 offset（`splitOff`）でそのページを埋める。上の本文が伸びて入らなくなっても、新しい offset で割り直した結果が届くまで、その部分は本文域の下端で切って（隠れた行は次の結果で戻る）このページに置き、後ろのページを動かさない。
 - 分割された箱の続きのページ。各続きのページで、そのページの上部・下部の float が取る高さ（`\@colroom`）をページごとに記録し（`page.rooms`、`continuationRooms`）、isolated compile はその高さで割る（docs/08）。longtable の改ページはそれ自身の output routine で `\@startcolumn` を通らないので、その改ページ（`lt` の eject）の次のページには保留の float を置かない。
 - raggedbottom / flushbottom の glue distribution。LuaTeX-ja の `\fnfixbottom`（jsclasses が立てる）が真なら、脚注のある頁は `\skip\footins` の前に `\vskip\z@\@plus.0001fil` を置き、`\@textbottom` を置かない（lltjcore.sty の `\@makecol` の patch と同じ。脚注は本文の直後ではなく版面の下端に来る）。driver が `fnfixbottom` を測る。
