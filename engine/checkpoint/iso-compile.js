@@ -16,7 +16,7 @@ export async function isoCompile(
   const neg = engine.isoFailCache.get(negKey);
   if (neg) throw new Error(neg);
   const text = engine.store.get(engine.file);
-  const { ck0, runner, labelSnap, jobdir, pdf, statePath, splitMode, strut, entryOff, isoTex } =
+  const { ck0, runner, labelSnap, jobdir, pdf, statePath, splitMode, strut, entryOff, rooms, isoTex } =
     prepareIsoCompileJob({
       block,
       idx,
@@ -112,6 +112,7 @@ export async function isoCompile(
     splitMode,
     strut,
     entryOff,
+    rooms,
     labelSnap,
     isoCompileCold,
   }).catch((err) => {

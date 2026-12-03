@@ -87,6 +87,7 @@ export function isoGalley(iso) {
     fonts: {},
     tdomRefVals: iso.refVals ?? {},
     tdomPageOff: iso.compiledOff ?? 0,
+    tdomPageRooms: iso.compiledRooms ?? [],
     tdomIsoChunks: iso.chunks,
   };
 }

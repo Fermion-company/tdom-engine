@@ -517,6 +517,7 @@ export function buildIsoCompileSource({
   prevLastskip,
   realOutput,
   strut,
+  rooms = [],
   runner = ck0 ? 'fork-absorb' : 'cold',
   defsPrelude = '',
 }) {
@@ -745,6 +746,28 @@ export function buildIsoCompileSource({
   );
   L.push('\\holdinginserts=1');
   L.push('\\maxdeadcycles=200');
+  // The room the provisional pages give a splitting block on each page it
+  // continues on (pagebuilder.js continuationRooms): the floats placed at
+  // the top or bottom of those pages take that much of \textheight. Each
+  // shipped page sets the next one's \@colroom (the \vsize of the output
+  // routine's end, the standard one and longtable's) short by its amount;
+  // \@startcolumn, which the standard routine runs after it, starts again
+  // from \@colht and is shortened the same. (Split for full pages, the part
+  // below a float that came to the top of its page ran past the foot of
+  // the paper: tex64-internal #129.)
+  if (realOutput && rooms.length) {
+    L.push('\\makeatletter\\newdimen\\TDOM@room\\TDOM@room\\z@');
+    L.push(`\\def\\TDOM@rooms{${rooms.map((r) => `{${Number(r).toFixed(2)}bp}`).join('')}}`);
+    L.push('\\def\\TDOM@nextroom{\\global\\advance\\@colroom\\TDOM@room' +
+      '\\ifx\\TDOM@rooms\\@empty\\global\\TDOM@room\\z@\\else\\expandafter\\TDOM@takeroom\\TDOM@rooms\\@nil\\fi' +
+      '\\global\\advance\\@colroom-\\TDOM@room}');
+    L.push('\\def\\TDOM@takeroom#1#2\\@nil{\\gdef\\TDOM@rooms{#2}\\global\\TDOM@room#1\\relax}');
+    // (names of their own: the page counter probes wrap \\@outputpage as \\TDOM@outputpage)
+    L.push('\\let\\TDOM@roomoutputpage\\@outputpage\\def\\@outputpage{\\TDOM@roomoutputpage\\TDOM@nextroom}');
+    L.push('\\let\\TDOM@roomstartcolumn\\@startcolumn' +
+      '\\def\\@startcolumn{\\TDOM@roomstartcolumn\\global\\advance\\@colroom-\\TDOM@room}');
+    L.push('\\makeatother');
+  }
   if (!realOutput) {
     // TeX must consume its output box before Lua takes ownership of the
     // nodes; assigning tex.box[255] bypasses that output-routine invariant.

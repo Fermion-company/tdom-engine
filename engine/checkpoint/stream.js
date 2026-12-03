@@ -106,7 +106,7 @@ export function buildStream(block, chunks) {
       const f = makeFloat(it.n);
       if (f) stream.push({ t: 'fm', f, vmode: true });
     } else if (it.k === 'eject') {
-      stream.push({ t: 'eject', v: it.v ?? -10000 });
+      stream.push(it.lt ? { t: 'eject', v: it.v ?? -10000, lt: 1 } : { t: 'eject', v: it.v ?? -10000 });
     } else if (it.k === 'enlarge') {
       // \enlargethispage marker: grows the CURRENT page's goal in the page
       // builder at exactly this stream position

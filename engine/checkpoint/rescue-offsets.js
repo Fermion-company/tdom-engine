@@ -1,6 +1,16 @@
 import { fnv1a } from '../hash.js';
 import { opensPackageBreakable } from './rescue-classifier.js';
 import { opensOnFreshPage } from './util/galley.js';
+import { continuationRooms } from './pagebuilder.js';
+
+const sameRooms = (a, b) => {
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) if (Math.abs((a[i] ?? 0) - (b[i] ?? 0)) > 0.001) return false;
+  return true;
+};
+// (a split that moves the floats that shorten its own pages could keep
+// asking for another one: a few per source of the block)
+const ROOM_RESCUES = 3;
 
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
   if (engine.mode !== 'structured') return;
@@ -45,11 +55,27 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     // compile that never lands (failed, superseded) would otherwise lock
     // the stale galley in forever (found via stress seed-21 burst 2)
     const have = block.galley?.tdomPageOff ?? block.pageOffset ?? 0;
-    if (Math.abs(want - have) <= 0.001) {
+    const items = block.galley?.items ?? [];
+    // a split one: the room the floats leave it on the pages it continues
+    // on (tex64-internal #129)
+    let roomsMoved = false;
+    if (items.some((it) => it.k === 'eject') && th > 0) {
+      const wantRooms = continuationRooms(prov, block.id, th);
+      const haveRooms = block.galley?.tdomPageRooms ?? [];
+      if (!sameRooms(wantRooms, haveRooms)) {
+        const sig = fnv1a(block.text);
+        const tries = block.roomRescues?.sig === sig ? block.roomRescues.n : 0;
+        if (tries < ROOM_RESCUES) {
+          block.roomRescues = { sig, n: tries + 1 };
+          block.pageRooms = wantRooms;
+          roomsMoved = true;
+        }
+      }
+    }
+    if (Math.abs(want - have) <= 0.001 && !roomsMoved) {
       block.pageOffset = want;
       continue;
     }
-    const items = block.galley?.items ?? [];
     const boxH = (block.galley?.h ?? 0) + (block.galley?.d ?? 0);
     // offset-independence shortcuts: a leading eject counts only when the
     // galley was compiled at the page TOP — there the break is intrinsic
@@ -57,8 +83,8 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     // eject usually means "didn't fit at that offset" (split spill), which
     // is exactly the offset-DEPENDENT case.
     if (
-      (items[0]?.k === 'eject' && have <= 0.26) ||
-      (!items.some((it) => it.k === 'eject') && boxH <= th - want && boxH <= th - have)
+      !roomsMoved && ((items[0]?.k === 'eject' && have <= 0.26) ||
+      (!items.some((it) => it.k === 'eject') && boxH <= th - want && boxH <= th - have))
     ) {
       block.pageOffset = want;
       continue;

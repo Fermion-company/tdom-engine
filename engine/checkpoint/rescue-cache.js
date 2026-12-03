@@ -1,5 +1,5 @@
 import { fnv1a } from '../hash.js';
-import { trailingGlueSpec, compileOffset } from './util/galley.js';
+import { trailingGlueSpec, compileOffset, compileRooms } from './util/galley.js';
 
 /**
  * The glue the isolated compile re-creates before the block (iso-context.js
@@ -39,8 +39,10 @@ export function rescueCacheKey(block, idx, { blocks, labelTable, preHash, tocHas
   );
   // same 0.25bp quantum as the iso strut — see #isoCompile
   const pageOff = compileOffset(block);
+  // (the rooms of the pages it continues on, when floats take some of them)
+  const rooms = compileRooms(block);
   return fnv1a(
-    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash)])
+    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...(rooms.some((room) => room !== 0) ? [rooms] : [])])
   );
 }
 

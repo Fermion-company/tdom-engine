@@ -40,6 +40,45 @@ function overflowing(paper) {
 // past the foot of the text, and what follows the box is where LuaLaTeX puts
 // it. A longtable breaks its pages with its own output routine, which places
 // no deferred float on them.
+const statics = [
+  ['a breakable box continuing below a float that went to the next page',
+    doc(tcb, `PARA-A \\filler{a}{29}\n\n${figure('FIGK1')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{30} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'PARA-C', 'ENDMARK']],
+  ['a breakable box from the foot of page 1 onto a page with a float on top',
+    doc(tcb, `PARA-A \\filler{a}{24}\n\n${figure('FIGK1')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{30} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'PARA-C', 'ENDMARK']],
+  ['a longtable continuing below a float that went to the next page',
+    doc('\\usepackage{longtable}', `PARA-A \\filler{a}{24}\n\n${figure('FIGK1')}\n\n\\begin{longtable}{ll}\n${rows(60)}\n\\end{longtable}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'CELLR1X', 'CELLR30X', 'CELLR60X', 'PARA-C', 'ENDMARK']],
+  ['a breakable box over three pages, a float on top of the second',
+    doc(tcb, `PARA-A \\filler{a}{29}\n\n${figure('FIGK1', '5cm')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{60} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'PARA-C', 'ENDMARK']],
+  ['a breakable box with no float (unchanged)',
+    doc(tcb, `PARA-A \\filler{a}{20}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{36} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['PARA-C', 'ENDMARK']],
+];
+
+for (const [name, source, markers] of statics) {
+  test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-'));
+    try {
+      const paper = await provisionalPaper(root, 'open', source);
+      const exact = exactLines(path.join(root, 'exact'), source);
+      assert.deepEqual(overflowing(paper), [], 'no part runs past the foot of the text');
+      // (the cells of a longtable are pictures on the provisional paper: their
+      // markers are only looked for where they are text)
+      const visible = markers.filter((m) => !/^CELL/.test(m));
+      assert.deepEqual(paperDifferences(paper.pages, exact, visible), [], dumpLines(paper.pages));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+// tex64-internal #127 (#105's extra page): typing above such a box moves its
+// entry; until the split made for the new entry arrives, its first part
+// still ends its page (pagebuilder.js splitOff): the page count does not
+// change on the way.
 const typed = ' and more words typed here so that the paragraph gains one more line now';
 const flicks = [
   ['typing above a breakable box', doc(tcb, String.raw`PARA-A \filler{a}{6} TYPEHERE

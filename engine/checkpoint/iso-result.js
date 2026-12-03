@@ -5,7 +5,7 @@ import { IsoPageCache } from './iso-page-cache.js';
 
 export async function readIsoCompileResult(
   engine,
-  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, strut, entryOff, labelSnap, isoCompileCold }
+  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, strut, entryOff, rooms = [], labelSnap, isoCompileCold }
 ) {
   const st = JSON.parse(readFileSync(statePath, 'utf8'));
   if ((st.discarded ?? 0) > 0) {
@@ -41,6 +41,8 @@ export async function readIsoCompileResult(
   // real shipped pages (material taller than the page inside an
   // output-hijack env): one full-textheight chunk per page + a forced
   // break — the preview page sequence mirrors print exactly
+  const longtable = splitMode && (/\\begin\{longtable\}/.test(block.text) ||
+    (block.structuralSinks ?? []).includes('longtable'));
   for (let k = 1; k <= ships; k++) {
     const svg = readFileSync(svgPaths[k - 1], 'utf8');
     // A BLANK shipped page is a break, not content: with the real output
@@ -83,13 +85,18 @@ export async function readIsoCompileResult(
       // offset it can overshoot by up to half a quantum and be pushed to
       // the next page whole. One quantum off its height (0.09mm of an open
       // bottom edge) keeps it on the page it was split for.
+      // A later page the provisional builder gives less room (floats at its
+      // top or bottom: rooms, pagebuilder.js continuationRooms) was split
+      // for that room, and its column is that much shorter (tex64-internal #129).
       const topskipW = typeof geo.topskip === 'object' ? geo.topskip?.w ?? 0 : geo.topskip ?? 0;
       const cut = k === 1 && strut > 0.01 ? strut + topskipW : 0;
-      const h = (geo.textheight ?? st.h) - cut - (cut > 0 ? 0.25 : 0);
+      const room = k > 1 ? Math.max(0, rooms[k - 2] ?? 0) : 0;
+      const h = (geo.textheight ?? st.h) - cut - (cut > 0 ? 0.25 : 0) - room;
       chunks.push({ key, svg: cropSvgAt(svg, x0, y0 + cut, cw, h), wBp: cw, logicalWBp: w, xBp, hBp: h,
         editPage: k, editX: x0, editY: y0 + cut });
       items.push({ k: 'box', h, d: 0, chunk: key, coff: 0 });
-      items.push({ k: 'eject', v: -10000 });
+      // (a longtable breaks its pages with its own output routine: pagebuilder.js ltEject)
+      items.push(longtable ? { k: 'eject', v: -10000, lt: 1 } : { k: 'eject', v: -10000 });
       continue;
     }
     const h = geo.textheight ?? st.h;
@@ -161,6 +168,7 @@ export async function readIsoCompileResult(
     refs: st.refs ?? [],
     refVals: Object.fromEntries((st.refs ?? []).map((k) => [k, labelSnap.get(k)])),
     compiledOff,
+    compiledRooms: rooms,
     state,
     chunks,
   };

@@ -119,3 +119,6 @@ export {
 export const opensOnFreshPage = (block) => /\\printindex\b/.test(block?.text ?? '');
 /** The on-page offset a block's isolated compile starts at (0.25bp grid). */
 export const compileOffset = (block) => (opensOnFreshPage(block) ? 0 : Math.round((block?.pageOffset ?? 0) * 4) / 4);
+/** The room the floats take on each page a splitting block continues on
+ * (pagebuilder.js continuationRooms), the same grid. */
+export const compileRooms = (block) => (block?.pageRooms ?? []).map((room) => Math.round(room * 4) / 4);

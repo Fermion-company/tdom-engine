@@ -101,12 +101,17 @@ export function buildPages(stream, geo, incr = null) {
     for (const [k, v] of prevRun.blockEntry) {
       if (!builder.blockEntry.has(k)) builder.blockEntry.set(k, v);
     }
+    for (const [k, v] of prevRun.blockEntryPage ?? []) {
+      if (!builder.blockEntryPage.has(k)) builder.blockEntryPage.set(k, v);
+    }
   }
   pages.blockEntry = builder.blockEntry;
+  pages.blockEntryPage = builder.blockEntryPage;
   pages.__run = {
     geo,
     pages,
     blockEntry: builder.blockEntry,
+    blockEntryPage: builder.blockEntryPage,
     snapshots: builder.snapshots,
     sawParityEvent: builder.sawParityEvent,
   };
@@ -148,6 +153,7 @@ class PageBuilder {
     this.pendingFolio = null;
     this.footruleUnit = footruleUnitFor(geo);
     this.blockEntry = new Map(); // blockId -> \pagetotal at its first node
+    this.blockEntryPage = new Map(); // blockId -> the page that first node was given on
     // break-decision dump for offline referees (tools/compare-breaks.mjs):
     // when the host installs __TDOM_PAGE_DUMP__, every fired page's contents
     // (the pre-output body stream, natural glue values) is recorded
@@ -212,6 +218,9 @@ class PageBuilder {
     this.footSeen = false;
     this.best = null; // {index into contents, cost}
     this.lastPen = 0; // most recent penalty passed (for @nobreak emulation)
+    // \@colroom when each block's first box came to this page: the room a
+    // page-splitting block had on the pages it continues on (blockRooms)
+    this.roomAt = new Map();
   }
 
   // Daemon dimensions are rounded to six decimal bp. Recover each TeX
@@ -441,6 +450,7 @@ class PageBuilder {
       const pastGoal = !this.shrinkInf && this.total - this.shrink > this.goal + 0.01;
       if (e.first && e.bid && !pastGoal && !this.blockEntry.has(e.bid)) {
         this.blockEntry.set(e.bid, this.textheight - this.goal + this.total + this.depth);
+        this.blockEntryPage.set(e.bid, this.pages.length + 1);
       }
       switch (e.t) {
         case 'box':
@@ -550,6 +560,8 @@ class PageBuilder {
       else if (this.topskip.sh) this.shrinkInf = true;
       this.hasBox = true;
     }
+    const bid = e.u.blockId;
+    if (bid !== undefined && !this.roomAt.has(bid)) this.roomAt.set(bid, this.colroom);
     this.totalSp += sp(this.depth) + sp(e.u.h);
     this.depth = e.u.d;
     this.prevdepth = e.u.d; // uncapped, unlike \pagedepth
@@ -658,8 +670,13 @@ class PageBuilder {
     if (this.hasBox) {
       // If an earlier breakpoint wins, TeX puts this still-unconsumed
       // penalty back after the carried material so it can end that page too.
+      // (a longtable's page break, stream.js `lt`: its own output routine
+      // ships the page with \@makecol\@outputpage and no \@startcolumn, so
+      // no deferred float comes to the next page while it goes on)
+      this.ltEject = e.lt ? e : null;
       const fired = this.#evalBreak(this.contents.length, EJECT, e);
       if (!fired) this.#firePage(this.contents.length, null);
+      this.ltEject = null;
     }
   }
 
@@ -932,15 +949,17 @@ class PageBuilder {
     this.#emitPage(placed, feetOnPage);
 
     // \@opcol: fresh column state, then \@startcolumn (float pages +
-    // deferred float retry), then text resumes
+    // deferred float retry), then text resumes. Not for the page a longtable
+    // breaks itself (#handleEject ltEject), when that break is the one taken.
+    const startColumn = !this.ltEject || pending === this.ltEject;
     this.#startColumnState();
     this.#resetPage();
-    while (this.#tryFloatColumn(false)) {
+    while (startColumn && this.#tryFloatColumn(false)) {
       /* successive float pages */
     }
     // \@startcolumn: retry the deferred floats for the new column (skipped
     // while finishing — the end-of-document path flushes via float pages)
-    if (this.deferlist.length && !this.finishing) {
+    if (startColumn && this.deferlist.length && !this.finishing) {
       const defer = this.deferlist;
       this.deferlist = [];
       for (const f of defer) this.#addToNextCol(f);
@@ -1080,6 +1099,7 @@ class PageBuilder {
     this.pageFeet = feet;
     this.pageTop = toplist.slice();
     this.pageBot = botlist.slice();
+    this.pageRooms = this.roomAt;
     this.pageEvs = placed.filter((c) => c.e.t === 'ev').map((c) => ({ bid: c.e.bid, i: c.e.i }));
     this.pageTls = placed.filter((c) => c.e.t === 'tl').map((c) => ({ bid: c.e.bid, i: c.e.i }));
 
@@ -1273,11 +1293,13 @@ class PageBuilder {
       topFloats: this.pageTop ?? [],
       botFloats: this.pageBot ?? [],
       ...(this.pageFloatPage ? { floatPage: true } : {}),
+      ...(this.pageRooms?.size ? { rooms: this.pageRooms } : {}),
       evs: this.pageEvs ?? [],
       tls: this.pageTls ?? [],
     };
     this.pageFeet = null;
     this.pageFloatPage = false;
+    this.pageRooms = null;
     this.pageTop = null;
     this.pageBot = null;
     this.pageEvs = null;
@@ -1450,4 +1472,36 @@ function clippedPart(u, avail) {
   let clipped = byHeight.get(h);
   if (!clipped) byHeight.set(h, (clipped = { ...u, h, ln: { ...u.ln, boxH: h } }));
   return clipped;
+}
+
+/**
+ * The room a page-splitting block has on each page it continues on, as the
+ * page builder gave it: what the floats at the top and bottom of that page
+ * (\@colroom) leave of \textheight, in bp, page by page after its first.
+ * Its isolated compile splits it to these (tex-templates.js, rooms).
+ */
+export function continuationRooms(pages, blockId, textheight) {
+  const deficit = (room) => Math.max(0, Math.round((textheight - room) * 4) / 4);
+  const rooms = [];
+  // (its isolated compile's page k is the k-th text page from the one it was
+  // given on, whether or not its first part is empty there; a float page
+  // the provisional pages put between two of its parts is not one of them)
+  const entryPage = pages.blockEntryPage?.get(blockId);
+  if (entryPage !== undefined) {
+    for (const page of pages) {
+      if (page.number <= entryPage || page.floatPage) continue;
+      const room = page.rooms?.get(blockId);
+      if (room === undefined) break;
+      rooms.push(deficit(room));
+    }
+    return rooms;
+  }
+  let seen = false;
+  for (const page of pages) {
+    const room = page.rooms?.get(blockId);
+    if (room === undefined) continue;
+    if (seen) rooms.push(deficit(room));
+    seen = true;
+  }
+  return rooms;
 }

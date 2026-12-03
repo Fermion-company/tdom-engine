@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { documentBounds } from '../segmenter.js';
 import { buildIsoCompileSource } from './tex-templates.js';
-import { trailingGlueSpec, compileOffset } from './util/galley.js';
+import { trailingGlueSpec, compileOffset, compileRooms } from './util/galley.js';
 
 export function prepareIsoCompileJob({
   block,
@@ -108,6 +108,7 @@ export function prepareIsoCompileJob({
   // dormant absorb (runaway → discard → failed compile)
   const maxStrut = Math.max(0, (geometry?.textheight ?? Infinity) - 1);
   const strut = Math.min(Math.max(0, entryOff - topskipW), maxStrut);
+  const rooms = compileRooms(block);
   const prevLsSp = idx > 0 ? prevVec[prevVec.length - 1] ?? 0 : 0;
   const prevLastskip =
     idx > 0 ? trailingGlueSpec(blocks[idx - 1].galley, prevLsSp) : trailingGlueSpec(null, 0);
@@ -124,6 +125,7 @@ export function prepareIsoCompileJob({
     prevLastskip,
     realOutput,
     strut,
+    rooms,
     runner,
     defsPrelude,
   });
@@ -137,6 +139,7 @@ export function prepareIsoCompileJob({
     splitMode,
     strut,
     entryOff,
+    rooms,
     isoTex,
   };
 }
