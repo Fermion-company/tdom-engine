@@ -194,47 +194,102 @@ for (const [name, text, anchor, typed] of storedCases) {
   });
 }
 
-// The rule's lexical side (printed-edit.js): where typed letters are the
-// block's own running text, and where anything may take or store them.
-test('body prose: where typing is proved to be the running text', async () => {
-  const { topLevelProseAt, printedProseEdit } = await import('../engine/checkpoint/printed-edit.js');
+// (Astra audit 3 of #139) the stored title, as an optional argument that
+// runs across lines past a commented `]`, and in an `lrbox` a macro opens
+// (`\starttitle`), on its line or in a paragraph of its own after it: the
+// band goes with the keystroke, as ca21f57's did. It kept "Spring" until the
+// exact paper came. (printed-edit.js: a pure-text paragraph TeX started at
+// the document's own level)
+const titleDoc = (preamble, head, body) => String.raw`\documentclass{article}
+\usepackage[letterpaper]{geometry}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\newcommand{\editionname}{Draft}
+${preamble}
+\fancyhead[L]{Field report --- ${head}}
+\begin{document}
+${body}
+\section*{Field observations}
+${lorem('a', 20)}
+
+${lorem('c', 40)}
+\end{document}
+`;
+const boxed = String.raw`\newsavebox{\reportbox}
+\newcommand{\starttitle}{\begin{lrbox}{\reportbox}}\newcommand{\stoptitle}{\end{lrbox}}`;
+const titleCases = [
+  ['an optional argument across lines, past a commented `]`',
+    titleDoc(String.raw`\newcommand{\issuedfor}[1][Draft]{\gdef\editionname{#1}}`, '\\editionname', '\\issuedfor[Western % formerly West]\nNorthern Spring]')],
+  ['an lrbox a macro opened on its line', titleDoc(boxed, '\\usebox{\\reportbox}', '\\starttitle Northern district Spring\\stoptitle')],
+  ['a paragraph of an lrbox a macro opened before it', titleDoc(boxed, '\\usebox{\\reportbox}', '\\starttitle\n\nNorthern district Spring\n\n\\stoptitle')],
+];
+for (const [name, text] of titleCases) {
+  test(`a head band goes when the stored title is typed in ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { engine, head } = await openWithHead(t, text);
+    const at = text.indexOf('Spring') + 'Spring'.length;
+    await engine.edit(at, at, 'field');
+    assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+  });
+}
+
+// The rule's sides (printed-edit.js): the edited block is a pure-text
+// paragraph, TeX ran that text in plain letters without an error, starting it
+// at the document's own level, and the block before it ended without one.
+test('pure-text paragraphs at the document level: where typing keeps the band', async () => {
+  const { pureTextAt, startsAtDocumentLevel, printedProseEdit } = await import('../engine/checkpoint/printed-edit.js');
   // (‸: where the letters are typed)
-  const at = (src) => topLevelProseAt(src.replace('‸', ''), 0, src.indexOf('‸'));
-  assert.equal(at('Some words ‸ here.'), true, 'the block\'s own running text');
-  assert.equal(at('In \\cite{x}, the survey team visited ‸ the valley.'), true, 'well after a command and its argument');
-  assert.equal(at('\\begin{document}\nSome words ‸ here.'), true, 'the document environment');
-  assert.equal(at('Some \\textbf{bold ‸ words} here.'), false, 'an argument, even one printed where it stands');
-  assert.equal(at('A {\\bfseries plain ‸ group} here.'), false, 'a plain group');
-  assert.equal(at('\\issuedfor*{Spring‸}'), false, 'a starred command\'s argument');
-  assert.equal(at('\\begin{lrbox}{\\reportbox}Spring‸\\end{lrbox}'), false, 'a saved box');
-  assert.equal(at('\\begin{center}\nSome long centred words ‸ here\n\\end{center}'), false, 'any environment');
-  assert.equal(at('\\begin{verbatim}\n\\renewcommand{\\rightmark}{X‸}\n\\end{verbatim}'), false, 'a verbatim body');
-  assert.equal(at('Text % a comment ‸ here\nmore'), false, 'a comment');
-  assert.equal(at('\\item[a long label of many words ‸ here] text'), false, 'an optional argument');
-  assert.equal(at('\\issuedfor Spr‸ing field'), false, 'an undelimited argument\'s reach');
-  assert.equal(at('\\issuedfor* Spring fi‸eld'), false, 'nine characters after the star');
-  assert.equal(at('\\issuedfor* Spring field ‸ notes'), true, 'beyond nine');
-  assert.equal(at('\\textbf{a} b‸ more'), false, 'just after a closed argument');
-  assert.equal(at('The \\LaTeX‸ system'), false, 'joining a control word\'s name');
-  assert.equal(at('Dr.~Sm‸ith'), false, 'an active character');
-  assert.equal(at('\\begin{lrbox}{\\b}x\\end{lrbox} and then many more words ‸ here'), true, 'after a closed environment');
-  assert.equal(at('Spr‸ing comes'), false, 'the first letters of a block: the block before may end with a command');
+  const at = (src) => pureTextAt(src.replace('‸', ''), src.indexOf('‸'));
+  assert.equal(at('Some words ‸ here.'), true, 'a pure-text paragraph');
+  assert.equal(at('Spr‸ing comes'), false, 'the first letters of a block: a paragraph hook may take them as arguments');
+  for (const [src, what] of [
+    ['Some words ‸ here and \\emph{more}.', 'a command anywhere in the block'],
+    ['Some words ‸ here and {more}.', 'a brace'],
+    ['Some words ‸ here and [more].', 'a bracket (an optional argument may run across lines)'],
+    ['Some words ‸ here % a comment', 'a comment'],
+    ['Some words ‸ here, Dr.~Smith.', 'an active character'],
+    ['Some words ‸ here and $x$.', 'math'],
+    ['Western % formerly West]\nNorthern Spr‸ing]', 'a commented `]` of an optional argument (Astra audit 3)'],
+  ]) assert.equal(at(src), false, what);
+  // (what the daemon reports for a block: where it started, and how its text ran)
+  const ran = (text, envir = 'document', nest = 0, group = 1, more = {}) =>
+    ({ galley: { closure: 'native', tdomSourceCatcodesSafe: true, tdomStart: { envir, nest, group, text }, ...more } });
+  const first = ran('First.');
+  const level = (block, text = 'Some words.') => startsAtDocumentLevel(block, first, text);
+  assert.equal(level(ran('Some words.')), true, 'the document environment, where the first block started');
+  assert.equal(level(ran('Some words.', 'lrbox', 0, 2)), false, 'an lrbox a macro opened before it');
+  assert.equal(level(ran('Some words.', 'document', 0, 2)), false, 'a group opened before it');
+  assert.equal(level(ran('Some words.', 'document', 1)), false, 'inside a box');
+  assert.equal(level(ran('Some words.'), 'Some other words.'), false, 'TeX has not run the text as it is now');
+  assert.equal(level(ran('Some words.', 'document', 0, 1, { closure: 'error' })), false, 'the text ran into an error');
+  assert.equal(level(ran('Some words.', 'document', 0, 1, { tdomSourceCatcodesSafe: false })), false, 'a character of it is not a letter, other or space there');
+  assert.equal(level(ran('Some words.', 'document', 0, 1, { tdomActive: '"' })), false, 'an active character (a babel shorthand)');
+  assert.equal(level({ galley: { closure: 'native', tdomSourceCatcodesSafe: true } }), false, 'not recorded');
+  assert.equal(startsAtDocumentLevel(ran('Some words.'), {}, 'Some words.'), false, 'the first block not recorded');
   // the edit context: prose characters, in a block of the edited file (the
   // blocks after the edit)
   const before = 'Introduction to the survey.\n\n\\issuedfor{Spring}\n\nThe body text of the report.';
-  const edit = (start, replacement) => {
+  const edit = (start, replacement, { envir = 'document', ran: runs = true, previous = 'native' } = {}) => {
     const after = before.slice(0, start) + replacement + before.slice(start);
     const ctx = { file: 'main.tex', start, end: start, replacement, before, after };
     const blocks = [];
     for (let from = 0; from < after.length;) {
       const end = after.indexOf('\n\n', from);
-      blocks.push({ start: from, end: end < 0 ? after.length : end });
+      const text = after.slice(from, end < 0 ? after.length : end);
+      const block = { start: from, end: end < 0 ? after.length : end, text,
+        ...ran(runs ? text : before.slice(from, from + text.length), blocks.length ? envir : 'document') };
+      if (blocks.length === 1) block.galley.closure = previous;
+      blocks.push(block);
       from = end < 0 ? after.length : end + 2;
     }
     return printedProseEdit(blocks, ctx, 'main.tex');
   };
   assert.equal(edit(before.indexOf('}'), 'field'), false, 'letters in \\issuedfor{...}');
   assert.equal(edit(before.indexOf('report'), 'more '), true, 'letters in the body');
+  assert.equal(edit(before.indexOf('report'), 'more ', { envir: 'lrbox' }), false, 'letters in the body, in an lrbox opened before');
+  assert.equal(edit(before.indexOf('report'), 'more ', { ran: false }), false, 'letters in the body, not yet run');
+  assert.equal(edit(before.indexOf('report'), 'more ', { previous: 'error' }), false, 'letters in the body, after a block that ran into an error');
   assert.equal(edit(before.indexOf('report'), '\\x'), false, 'a control sequence typed');
-  assert.equal(edit(before.indexOf('survey'), 'o'), true, 'letters in another block');
+  assert.equal(edit(before.indexOf('survey'), 'o'), true, 'letters in the first block');
 });

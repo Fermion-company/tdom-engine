@@ -3018,6 +3018,8 @@ function tdom_report()
     furnitureMs = JOB.furnitureSeconds and JOB.furnitureSeconds * 1000 or nil,
     closure = JOB.had_error and 'error' or 'native',
     closure_error = JOB.error,
+    -- where the block started: its environment, list nesting and group level
+    tdomStart = JOB.nest0 and { envir = JOB.envir0, nest = JOB.nest0, group = JOB.group0 } or nil,
     tdomSourceCatcodesSafe = JOB.sourceCatcodesSafe == true,
     tdomActive = JOB.activeChars ~= '' and JOB.activeChars or nil,
     tdomMathMacros = not JOB.had_error and JOB.mathMacros or nil,
@@ -4343,8 +4345,10 @@ function inject_job(body, ship)
     JOB.furnitureSeconds = nil
   end
   JOB.mathMacros = math_macro_templates(body)
-  -- where the block starts: tdom_report checks it ends there (tdom_open_ends)
+  -- where the block starts: tdom_report checks it ends there (tdom_open_ends),
+  -- and the galley tells it (`tdomStart`: printed-edit.js)
   JOB.nest0, JOB.envir0, JOB.body = tex.nest.ptr, token.get_macro('@currenvir'), body
+  JOB.group0 = tex.currentgrouplevel
   local hooks = tdom_env_hooks(body)
   local input = tdom_body_input(body)
   -- (the file's last line ends the body as the document's line does; the

@@ -74,6 +74,9 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
   holdExactGalley(block, galley, chunks);
   block.galley = galley;
   if (galley.furniture && !reusedStaleGalley) galley.furniture.source ??= block.text;
+  // (the source TeX started where `tdomStart` says: printed-edit.js. A cold
+  // preview started from another lineage's state)
+  if (galley.tdomStart && !reusedStaleGalley && !galley.tdomColdPreview) galley.tdomStart.text ??= block.text;
   // PDF literals/resources are not glyph runs: changing only a gradient or
   // underlay must invalidate its exact chunk even when every box is identical.
   // A cold preview (docs/10 §10.4b) paints graphics from another lineage's

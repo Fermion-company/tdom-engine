@@ -3155,11 +3155,9 @@ export class CheckpointEngine {
       // (a page count that changes changes LastPage on every page: a change
       // only where the head or foot prints it)
       const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      // `touched`: besides, an edit that was not prose in the block's own
-      // running text (a control sequence, a group, a comment character typed
-      // or deleted, or letters in any group, environment or argument's
-      // reach: printed-edit.js) reached this page: what the head reads may
-      // have changed (#bandStays)
+      // `touched`: besides, an edit other than prose typed in a pure-text
+      // paragraph TeX started at the document's own level (printed-edit.js)
+      // reached this page: what the head reads may have changed (#bandStays)
       inputs.set(n, { key, lp, since: changed ? rev : was.since,
         touched: changed || n >= touchedFrom ? rev : was.touched ?? was.since });
     }
@@ -3221,12 +3219,11 @@ export class CheckpointEngine {
    * its head and foot are made from has changed since (`hfInputs` since: the
    * spec's style, folio, marks, floats, body furniture definitions, an edit
    * that defines something) and only body prose was typed on it or before
-   * it (`touched`: prose typed in the block's own running text, outside
-   * every group, environment and argument's reach: printed-edit.js), under the
-   * same root and geometry. v0.1.32 kept
-   * such a band; withdrawn until the head job had re-verified it, a head with
-   * a rule went from the first keystroke after a Build or an opening until
-   * the typing stopped (tex64-internal #139). A band whose inputs changed
+   * it (`touched`: prose typed in a pure-text paragraph TeX started at the
+   * document's own level: printed-edit.js), under the same root and
+   * geometry. v0.1.32 kept such a band; withdrawn until the head job had
+   * re-verified it, a head with a rule went from the first keystroke after a
+   * Build or an opening until the typing stopped (tex64-internal #139). A band whose inputs changed
    * goes at once, as before. Map lookups only: nothing on the keystroke's
    * path is run for it. */
   #bandStays(page, meta, which) {

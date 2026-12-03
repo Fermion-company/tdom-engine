@@ -1,33 +1,43 @@
-// Is a keystroke typing ordinary top-level body prose? (tex64-internal #139,
+// Is a keystroke typing a pure-text paragraph? (tex64-internal #139,
 // engine-v3.js #bandStays.) While the author types, a head or foot band the
 // sheet has already shown stays only when the edit cannot have changed what
-// that head and foot read. That is so when the edit is prose — no control
-// sequence, group, comment, parameter, math or alignment character went in
-// or out — AND it is proved to stand in the block's own running text:
+// that head and foot read. That is so, by construction and without reading
+// the source near the caret, only when:
 //
-// - outside every brace group of the block (no argument of any command,
-//   `\emph` and `\textbf` included, and no plain group either),
-// - outside every environment the block opens (an `lrbox` stores what is
-//   typed in it, a verbatim-like one changes what the characters are),
-//   `document` aside,
-// - outside a comment and an optional argument, and
-// - not within reach of an undelimited argument: at least nine characters
-//   (TeX's most parameters) after the last control sequence, active or
-//   special character, star, closing bracket or closing brace, so that no
-//   command before it can have taken the typed letters as one of its
-//   arguments (`\issuedfor*{Spring}`, `\foo Spring`), and nine characters
-//   into the block (the block before may end with such a command).
+// - the edit is prose: no control sequence, group, comment, parameter,
+//   math or alignment character went in or out;
+// - the edited block, as it is after the edit, holds none of
+//   `\ { } [ ] % $ & # ^ _ ~` anywhere: nothing in it can take, store or
+//   reinterpret the letters (no command, argument, optional argument,
+//   environment, comment or active character);
+// - TeX ran that very text (the galley's `tdomStart`, daemon.lua inject_job,
+//   is for it), without an error, and every character of it was a letter,
+//   an "other" character or a space there (`tdomSourceCatcodesSafe`: no
+//   babel shorthand or other active character), as is every character typed;
+// - TeX started the block at the document's own level: in the `document`
+//   environment, on the main vertical list, at the group level the body's
+//   first block started at. An environment, box or group a macro opened
+//   before it (an `lrbox` opened by `\starttitle`) stores what is typed in
+//   it;
+// - the block before it ended without an error: a macro left reading its
+//   arguments at its end ran into the end of its input there; and
+// - the edit is at least nine characters into the block: a paragraph hook
+//   may take its first tokens as arguments (TeX's most parameters).
 //
 // Everything else withdraws the band, as v0.1.32 (ca21f57) did on every
-// keystroke. The rule names no command: a source classifier listing the
-// commands that print their argument had holes (Astra audits 1 and 2). Not
-// covered: a macro whose parameter text has a delimiter (`\def\foo#1.{...}`,
-// an xparse `u` argument) can take text further than nine characters.
-//
-// The scan reads the edited block from its start to the edit (a block is
-// balanced: segmenter.js splits only at depth 0), once per keystroke.
+// keystroke. Source scanners that classified the text around the caret had
+// holes three times (Astra audits 1-3: a starred command, a saved box, a
+// commented `]` in an optional argument, a macro-opened environment); this
+// rule reads no structure. It gives up the band in any paragraph holding a
+// command, a brace, a bracket, math or a `~`, in the first letters of a
+// paragraph, and while the block's galley is not yet the typed text's, where
+// v0.1.32 also withdrew it.
 
 const NOT_PROSE = /[\\%{}#^_~&$]/;
+// (anything that can make letters an argument, a stored value or not text)
+const MARKUP = /[\\{}[\]%$&#^_~]/;
+// (TeX's most parameters of a macro: each undelimited one takes a token)
+const REACH = 9;
 
 /** No character that can change what TeX does with the text around it went
  * in or out. */
@@ -37,118 +47,45 @@ export function proseEdit(editContext) {
     !NOT_PROSE.test(editContext.before.slice(editContext.start, editContext.end));
 }
 
-// (TeX's most parameters of a macro: each undelimited one takes a token)
-const REACH = 9;
-const ENV = /^\s*\{([^{}]*)\}/;
-// a run of characters that are only text (letters, digits, punctuation)
-const TEXT = /[^\\%{}[\]*~#&^_ \t\r\n]+/y;
-const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 64;
-
-/** Is offset `at` of `text` (the block from `from` on) in the block's own
- * running text, out of every argument's reach (see above)? */
-export function topLevelProseAt(text, from, at) {
-  let depth = 0;
-  const envs = [];
-  // characters since the last thing that can take an argument (the block
-  // before may end with a command)
-  let since = 0;
-  let after = false; // just after one (spaces aside): a `[` opens an optional argument
-  let i = from;
-  while (i < at) {
+/** Is `text` (a block's source, as it is after the edit) a pure-text
+ * paragraph, and is offset `at` of it nine characters in? */
+export function pureTextAt(text, at) {
+  if (MARKUP.test(text)) return false;
+  let seen = 0;
+  for (let i = 0; i < at && seen < REACH; i++) {
     const c = text.charCodeAt(i);
-    switch (c) {
-      case 32: case 9: case 13: case 10: // spaces
-        i++;
-        continue;
-      case 37: { // %: a comment to the end of the line
-        const eol = text.indexOf('\n', i);
-        if (eol < 0 || eol >= at) return false;
-        i = eol + 1;
-        continue;
-      }
-      case 92: { // \: a control sequence
-        let j = i + 1;
-        if (j < text.length && isLetter(text.charCodeAt(j))) {
-          while (j < text.length && isLetter(text.charCodeAt(j))) j++;
-          if (j - i === 6 || j - i === 4) {
-            const cs = text.slice(i + 1, j);
-            if (cs === 'begin' || cs === 'end') {
-              const m = ENV.exec(text.slice(j, j + 96));
-              if (m && j + m[0].length <= at && m[1] !== 'document') {
-                if (cs === 'begin') envs.push(m[1]);
-                else if (envs.at(-1) === m[1]) envs.pop();
-                else return false;
-              }
-            }
-          }
-          i = j;
-        } else {
-          i += 2;
-        }
-        since = 0;
-        after = true;
-        continue;
-      }
-      case 123: // {
-        depth++;
-        since = 0;
-        after = false;
-        i++;
-        continue;
-      case 125: // }
-        if (--depth < 0) return false;
-        since = 0;
-        after = true;
-        i++;
-        continue;
-      case 91: // [
-        if (after) {
-          // an optional argument: to its first `]` outside braces
-          let d = 0;
-          let k = i + 1;
-          for (; k < at; k++) {
-            const e = text.charCodeAt(k);
-            if (e === 123) d++;
-            else if (e === 125) d--;
-            else if (e === 93 && d === 0) break;
-          }
-          if (k >= at) return false;
-          i = k + 1;
-          since = 0;
-          after = true;
-          continue;
-        }
-        since++;
-        after = false;
-        i++;
-        continue;
-      case 42: case 93: case 126: case 35: case 38: case 94: case 95: // * ] ~ # & ^ _
-        since = 0;
-        after = true;
-        i++;
-        continue;
-      default: {
-        TEXT.lastIndex = i;
-        const end = TEXT.test(text) ? Math.min(TEXT.lastIndex, at) : i + 1;
-        since += end - i;
-        after = false;
-        i = end;
-      }
-    }
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) seen++;
   }
-  return depth === 0 && envs.length === 0 && since >= REACH;
+  return seen >= REACH;
 }
 
-/** A prose edit in the block's own running text (see above), in one block
- * of `blocks`. `rootFile`: the engine's root file name (blocks of the root
- * carry no `file`). */
+/** Did TeX start `block` where the body's first block started, and run
+ * `text` (its source now) there in plain letters without an error (see
+ * above)? */
+export function startsAtDocumentLevel(block, first, text) {
+  const g = block?.galley;
+  const at = g?.tdomStart;
+  const base = first?.galley?.tdomStart;
+  return !!at && !!base && at.text === text && g.closure === 'native' && g.tdomSourceCatcodesSafe === true &&
+    !g.tdomActive && at.envir === 'document' && at.nest === 0 && base.envir === 'document' && base.nest === 0 &&
+    Number.isInteger(at.group) && at.group === base.group;
+}
+
+/** A prose edit in a pure-text paragraph TeX started at the document's own
+ * level (see above), in one block of `blocks` (the blocks after the edit).
+ * `rootFile`: the engine's root file name (blocks of the root carry no
+ * `file`). */
 export function printedProseEdit(blocks, editContext, rootFile) {
   if (!proseEdit(editContext) || typeof editContext.after !== 'string') return false;
   const file = editContext.file === rootFile ? null : editContext.file ?? null;
   const start = editContext.start;
   const end = start + editContext.replacement.length;
-  const block = blocks.find((b) => (b.file ?? null) === file && !b.sourceParts &&
+  const i = blocks.findIndex((b) => (b.file ?? null) === file && !b.sourceParts &&
     start >= Number(b.start) && end <= Number(b.end));
-  if (!block) return false;
-  return topLevelProseAt(editContext.after, Number(block.start), start);
+  if (i < 0) return false;
+  const block = blocks[i];
+  const from = Number(block.start);
+  const text = editContext.after.slice(from, Number(block.end));
+  if (!pureTextAt(text, start - from) || !startsAtDocumentLevel(block, blocks[0], text)) return false;
+  return i === 0 || blocks[i - 1].galley?.closure === 'native';
 }
