@@ -13,7 +13,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
-import { texReady, provisionalLines, markerHits } from './helpers/paper-compare.js';
+import { texReady, provisionalLines, provisionalPaper, exactLines, paperDifferences, dumpLines, markerHits } from './helpers/paper-compare.js';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
@@ -99,3 +99,77 @@ ENDMARK
   const last = states.at(-1);
   assert.deepEqual(markers.map((m) => last[m]), [1, 1, 1, 1, 1, 1], JSON.stringify(states));
 });
+
+// A box a macro opens and a later block's macro closes (across a blank line)
+// is not an argument that took a closing token: nothing in the source of the
+// block ends it, and every version of the block ends inside it. Such blocks
+// are closed and shown (only an environment the block's own source ends
+// counts: tex64-internal #131, audit).
+const opened = [
+  ['a minipage and a \\vbox opened and closed by macros', String.raw`\documentclass{article}
+\newcommand\bmp{\begin{minipage}{8cm}}
+\newcommand\emp{\end{minipage}}
+\newcommand\bfr{\par\noindent\setbox0\vbox\bgroup\hsize=8cm }
+\newcommand\efr{\egroup\fbox{\box0}\par}
+\begin{document}
+PARA-A text before. AEND
+
+\noindent\bmp
+MINIA first paragraph in the minipage.
+
+MINIB second paragraph in the minipage.
+\emp
+
+PARA-B text between. BEND
+
+\bfr
+FRAMEA first paragraph in the frame.
+
+FRAMEB second paragraph in the frame.
+\efr
+
+PARA-C text after. ENDMARK
+\end{document}
+`],
+  ['an environment used by its commands, and a minipage in a center environment', String.raw`\documentclass{article}
+\newenvironment{boxed}{\par\noindent\setbox0\vbox\bgroup\hsize=8cm }{\egroup\fbox{\box0}\par}
+\begin{document}
+PARA-A text before. AEND
+
+\boxed
+FRAMEA first paragraph in the frame.
+
+FRAMEB second paragraph in the frame.
+\endboxed
+
+PARA-B text between. BEND
+
+\begin{center}
+CENTA line
+
+\begin{minipage}{6cm}
+MINIA text
+
+MINIB text
+\end{minipage}
+\end{center}
+
+PARA-C text after. ENDMARK
+\end{document}
+`],
+];
+
+for (const [name, source] of opened) {
+  test(`a box opened across blocks shows as LuaLaTeX prints it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-open-box-'));
+    try {
+      const paper = await provisionalPaper(root, 'open', source);
+      const exact = exactLines(path.join(root, 'exact'), source);
+      const held = paper.pages.flatMap((p) => p.other.filter((c) => c.op === 'pending-exact').map((c) => `p${p.page}: ${c.src}`));
+      assert.deepEqual(held, [], 'no block is held');
+      assert.deepEqual(paperDifferences(paper.pages, exact, ['PARA-A', 'PARA-B', 'PARA-C', 'ENDMARK']), [], dumpLines(paper.pages));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

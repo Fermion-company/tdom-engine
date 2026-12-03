@@ -492,7 +492,7 @@ isolated compile の dormant absorb には暴走上限（fires > 50）があり�
 
 ## 10.10 render、shipping、canonical
 
-block の終わりで、組み始めになかった box の中にいる、またはソースが `\end` で閉じている環境の中にまだいる（`\@currenvir`）場合、daemon は TeX のエラーと同じく閉じていないと報告する（`tdom_open_ends`。`\include` を `\end{figure}` の前の行に打ちかけると `\end` が引数になり、TeX はエラーを出さずに図の箱が開いたまま後ろの block を全部その箱へ組んでいた）。`sourceClosure()` は `\loop\if...\repeat` の条件終端を認識する。字句的に閉じていないソースは `closure-deferred` として resident のブロック・紙面を保持するが、最新 `srcRev` の canonical を display cadence で必ず予約する。これには `external-include` も含む。字句解析ではマクロ定義と実行を完全に区別できないため、正否とエラーは LuaLaTeX が決める。保留中の旧ブロック範囲は直接編集へ渡さず、旧紙面を現在のソースとして検証・cropしない。canonical の `runningRev`・`scheduledRev`・`fallbackReason` で予約と実行の対象を確認できる。エラー終了時の部分PDFは採用せず、最後に成功したPDFと世代を保持する。
+block の終わりで、ソースが `\end` で閉じている環境の中にまだいる（`\@currenvir`）場合、daemon は TeX のエラーと同じく閉じていないと報告する（`tdom_open_ends`。box の深さは見ない。macro が開いた box を後の block の macro が閉じる文書では、その block のどの版も箱の中で終わる。`\include` を `\end{figure}` の前の行に打ちかけると `\end` が引数になり、TeX はエラーを出さずに図の箱が開いたまま後ろの block を全部その箱へ組んでいた）。`sourceClosure()` は `\loop\if...\repeat` の条件終端を認識する。字句的に閉じていないソースは `closure-deferred` として resident のブロック・紙面を保持するが、最新 `srcRev` の canonical を display cadence で必ず予約する。これには `external-include` も含む。字句解析ではマクロ定義と実行を完全に区別できないため、正否とエラーは LuaLaTeX が決める。保留中の旧ブロック範囲は直接編集へ渡さず、旧紙面を現在のソースとして検証・cropしない。canonical の `runningRev`・`scheduledRev`・`fallbackReason` で予約と実行の対象を確認できる。エラー終了時の部分PDFは採用せず、最後に成功したPDFと世代を保持する。
 
 hot path の最後に `#shipUpdate(source)`、`canonical.schedule(source, srcRev)`、`#scheduleBackground(fgStop, dirtyBlocks, options)` が呼ばれる。
 

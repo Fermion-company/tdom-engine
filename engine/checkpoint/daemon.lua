@@ -2669,13 +2669,12 @@ end
 -- (`\include` typed on the line before `\end{figure}` reads `\end` as the
 -- file's name): TeX reports no error, and every later block is typeset into
 -- the box that stayed open, which never reaches the page. Such an end is not
--- a closed block (tex64-internal #131): still inside a box it was not in
--- when it started, or still in an environment its source ends.
+-- a closed block (tex64-internal #131): still in an environment its source
+-- ends. A box alone says nothing: a macro may open one that a later block's
+-- macro closes (`\newcommand\bmp{\begin{minipage}{8cm}}` across a blank
+-- line), and every version of that block would have been held (audit).
 function tdom_open_ends()
   if not JOB or JOB.had_error or not JOB.nest0 then return nil end
-  if tex.nest.ptr > JOB.nest0 then
-    return 'the block ends inside a box it opened (' .. tostring(tex.nest.ptr - JOB.nest0) .. ' deep)'
-  end
   local envir = token.get_macro('@currenvir')
   if envir and envir ~= JOB.envir0 and JOB.body and
       JOB.body:find('\\end%s*{%s*' .. envir:gsub('%p', '%%%0') .. '%s*}') then
