@@ -175,6 +175,11 @@ export function buildStream(block, chunks) {
           backend: galley?.backend ?? null,
         },
       };
+      // The first part of a split box ends a page in the run that split it,
+      // at the offset it was split for (pagebuilder.js splitOff)
+      if (it.chunk && !it.full && items[ii + 1]?.k === 'eject' && it.chunk === `${block.id}@p1`) {
+        unit.splitOff = galley.tdomPageOff ?? 0;
+      }
       stream.push({ t: 'box', u: unit });
       yOff += (it.h ?? 0) + (it.d ?? 0);
       if (it.fm) {

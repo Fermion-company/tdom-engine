@@ -520,6 +520,21 @@ class PageBuilder {
   }
 
   #contributeBox(e) {
+    // The first part of a box split by its isolated compile (stream.js
+    // splitOff) fills its page from the offset it was split at. When text
+    // above it has since grown, it no longer fits there until the split made
+    // for the new offset arrives; that part ends this page all the same,
+    // shown down to the foot of the text (its last lines hidden meanwhile),
+    // and the pages after it keep their places. Moved whole to the next page
+    // it put every later page one further on, and the page being typed on
+    // waited for the new split (tex64-internal #127, #105).
+    if (e.u.splitOff !== undefined && this.hasBox) {
+      // (in scaled points, as the page totals: the cut part fits to the sp)
+      const avail = (sp(this.goal) - this.totalSp - sp(this.depth) - 2) / SP_PER_BP;
+      const over = e.u.h - avail;
+      const drift = this.textheight - this.goal + this.total + this.depth - e.u.splitOff;
+      if (over > 0.01 && avail > 0 && over <= drift + 0.5) e = { t: 'box', u: clippedPart(e.u, avail) };
+    }
     if (!this.hasBox) {
       // \topskip: glue above the first box, natural = max(topskip - h, 0)
       const eff = Math.max(this.topskip.w - e.u.h, 0);
@@ -1392,4 +1407,16 @@ function sameIdentity(a, b) {
     if (da[i].u !== db[i].u || Math.abs(da[i].y - db[i].y) > 0.01) return false;
   }
   return true;
+}
+
+// A split part shown shorter than it is (#contributeBox): one unit object
+// per part and height, so pages stay identical from one build to the next.
+const CLIPPED = new WeakMap();
+function clippedPart(u, avail) {
+  const h = Math.floor(avail * 1000) / 1000;
+  let byHeight = CLIPPED.get(u);
+  if (!byHeight || byHeight.size > 32) CLIPPED.set(u, (byHeight = new Map()));
+  let clipped = byHeight.get(h);
+  if (!clipped) byHeight.set(h, (clipped = { ...u, h, ln: { ...u.ln, boxH: h } }));
+  return clipped;
 }

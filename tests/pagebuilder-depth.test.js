@@ -106,3 +106,35 @@ test('an exact page fit survives the six decimal bp wire format, but one scaled 
   assert.equal(firstPageSize(46 * boxHeightSp), 46);
   assert.equal(firstPageSize(46 * boxHeightSp - 1), 45);
 });
+
+// A box split by its isolated compile at one offset, after text above it grew
+// (tex64-internal #127): its first part still ends the page, cut to the room
+// left, and nothing after it moves to another page.
+test('the first part of a split box keeps its page when the text above it grows', () => {
+  const part = (id, h, splitOff) => {
+    const u = unit(id, h);
+    u.ln.gfxChunk = { blockId: id, yOff: 0, w: 300 };
+    if (splitOff !== undefined) u.splitOff = splitOff;
+    return u;
+  };
+  const geo = { textheight: 100, maxdepth: 10, topskip: { w: 0, st: 0, sh: 0, sto: 0, sho: 0 }, raggedbottom: 1 };
+  const first = part('box@p1', 100 - 50 - 0.25, 50);
+  const rest = [{ t: 'eject', v: -10000 }, { t: 'box', u: part('box@p2', 100) }, { t: 'eject', v: -10000 }, { t: 'box', u: unit('after', 20) }];
+  const at = (above) => buildPages([{ t: 'box', u: unit('above', above) }, { t: 'glue', a: 0 }, { t: 'box', u: first }, ...rest], geo);
+
+  const exact = at(50);
+  assert.equal(exact.length, 3);
+  assert.equal(exact[0].draw[1].u, first, 'split for this offset: shown whole');
+
+  const grown = at(53);
+  assert.equal(grown.length, 3, 'no page added while the new split is made');
+  assert.deepEqual(grown.map((p) => p.identity.map((u) => u.blockId)), [['above', 'box@p1'], ['box@p2'], ['after']]);
+  const shown = grown[0].draw[1].u;
+  assert.ok(shown.h <= 47 && shown.h > 46.99, `cut to the room left on its page: ${shown.h}`);
+  assert.equal(shown.ln.boxH, shown.h);
+  assert.equal(at(53)[0].draw[1].u, shown, 'the same unit from one build to the next');
+
+  // grown by more than the offset explains: the ordinary rule
+  const unexplained = buildPages([{ t: 'box', u: unit('above', 53) }, { t: 'glue', a: 0 }, { t: 'box', u: part('box@p1', 49.75, 55) }, ...rest], geo);
+  assert.equal(unexplained.length, 4);
+});
