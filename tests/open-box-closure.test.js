@@ -157,7 +157,36 @@ MINIB text
 PARA-C text after. ENDMARK
 \end{document}
 `],
+  // (Astra audit) a macro opens a minipage holding two side-by-side ones of
+  // the source: the source's `\end{minipage}`s close its own two, and the
+  // block still ends inside the macro's. Each `\end` the source has ran: it
+  // is not an argument that took one (daemon.lua tdom_open_ends counts them).
+  ['two minipages side by side in a minipage a macro opens', nested('')],
+  ['the same, the macro and the first inner minipage on one line', nested('', true)],
+  ['the same, with an `\end{minipage}` in a comment of the block', nested('% (\\end{minipage} closes each one)\n')],
 ];
+
+function nested(comment, oneLine = false) {
+  return String.raw`\documentclass{article}
+\newcommand{\startnote}{\noindent\begin{minipage}{\linewidth}}
+\newcommand{\stopnote}{\end{minipage}\par}
+\begin{document}
+PARA-A Introduction to the field guide.
+
+\startnote${oneLine ? '' : '\n'}\begin{minipage}{.45\linewidth}
+${comment}WEST. Observations from the west transect.
+\end{minipage}\hfill
+\begin{minipage}{.45\linewidth}
+EAST. Observations from the east transect.
+\end{minipage}
+
+NOTES. Both crews followed the same protocol.
+\stopnote
+
+PARA-C End of the field guide. ENDMARK
+\end{document}
+`;
+}
 
 for (const [name, source] of opened) {
   test(`a box opened across blocks shows as LuaLaTeX prints it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
@@ -167,7 +196,8 @@ for (const [name, source] of opened) {
       const exact = exactLines(path.join(root, 'exact'), source);
       const held = paper.pages.flatMap((p) => p.other.filter((c) => c.op === 'pending-exact').map((c) => `p${p.page}: ${c.src}`));
       assert.deepEqual(held, [], 'no block is held');
-      assert.deepEqual(paperDifferences(paper.pages, exact, ['PARA-A', 'PARA-B', 'PARA-C', 'ENDMARK']), [], dumpLines(paper.pages));
+      const markers = ['PARA-A', 'PARA-B', 'PARA-C', 'ENDMARK', 'WEST', 'EAST', 'NOTES'].filter((m) => source.includes(m));
+      assert.deepEqual(paperDifferences(paper.pages, exact, markers), [], dumpLines(paper.pages));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

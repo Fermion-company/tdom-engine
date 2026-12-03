@@ -2697,15 +2697,67 @@ end
 -- file's name): TeX reports no error, and every later block is typeset into
 -- the box that stayed open, which never reaches the page. Such an end is not
 -- a closed block (tex64-internal #131): still in an environment its source
--- ends. A box alone says nothing: a macro may open one that a later block's
--- macro closes (`\newcommand\bmp{\begin{minipage}{8cm}}` across a blank
--- line), and every version of that block would have been held (audit).
+-- ends, and fewer `\end{...}` of that environment ran than the source has —
+-- one of the source's was taken. Ending inside it says nothing alone: a
+-- macro may open an instance that a later block's macro closes, with the
+-- source's own `\end{minipage}`s closing the instances inside it (two
+-- side-by-side minipages in a macro-opened one: each ran; Astra audit), and
+-- a box alone says nothing either (`\newcommand\bmp{\begin{minipage}{8cm}}`
+-- across a blank line: audit). The `\end`s that ran are counted by an
+-- `env/<name>/after` hook (LaTeX's own, after the environment's group ends),
+-- added the first time a block's source ends that environment
+-- (tdom_env_hooks, inject_job).
+TDOM_ENV_HOOKED = TDOM_ENV_HOOKED or {}
+TDOM_ENV_NAMES = TDOM_ENV_NAMES or {}
+function tdom_env_after(i)
+  local name = TDOM_ENV_NAMES[i]
+  if JOB and JOB.envEnds and name then JOB.envEnds[name] = (JOB.envEnds[name] or 0) + 1 end
+end
+-- the source without its comments (a global: the main chunk is near Lua's
+-- limit of 200 local variables)
+function tdom_uncommented(body)
+  local out = {}
+  for line in (body .. '\n'):gmatch('(.-)\n') do
+    local i = 1
+    while true do
+      local p = line:find('%', i, true)
+      if not p then break end
+      local slashes = 0
+      while p - slashes - 1 >= 1 and line:sub(p - slashes - 1, p - slashes - 1) == '\\' do slashes = slashes + 1 end
+      if slashes % 2 == 0 then line = line:sub(1, p - 1) break end
+      i = p + 1
+    end
+    out[#out + 1] = line
+  end
+  return table.concat(out, '\n')
+end
+-- The hooks a job's source needs before it runs: one per environment it
+-- ends that has none yet (a name with no TeX special in it). Nil when the
+-- format has no hooks (the check is then not made).
+function tdom_env_hooks(body)
+  JOB.envEnds = nil
+  if not token.is_defined('AddToHook') then return nil end
+  JOB.envEnds = {}
+  local code = {}
+  for name in tdom_uncommented(body):gmatch('\\end%s*{%s*([^{}]-)%s*}') do
+    if not TDOM_ENV_HOOKED[name] and name ~= 'document' and name ~= '' and not name:find('[\\%%#$&^_~%s]') then
+      local i = #TDOM_ENV_NAMES + 1
+      TDOM_ENV_NAMES[i] = name
+      TDOM_ENV_HOOKED[name] = i
+      code[#code + 1] = '\\AddToHook{env/' .. name .. '/after}[tdom/open-ends]{\\directlua{tdom_env_after(' .. i .. ')}}'
+    end
+  end
+  return #code > 0 and table.concat(code) or nil
+end
 function tdom_open_ends()
-  if not JOB or JOB.had_error or not JOB.nest0 then return nil end
+  if not JOB or JOB.had_error or not JOB.nest0 or not JOB.envEnds then return nil end
   local envir = token.get_macro('@currenvir')
-  if envir and envir ~= JOB.envir0 and JOB.body and
-      JOB.body:find('\\end%s*{%s*' .. envir:gsub('%p', '%%%0') .. '%s*}') then
-    return 'the block ends inside the environment ' .. envir .. ' its source ends'
+  if not envir or envir == JOB.envir0 or not JOB.body then return nil end
+  local _, closes = tdom_uncommented(JOB.body):gsub('\\end%s*{%s*' .. envir:gsub('%p', '%%%0') .. '%s*}', '')
+  local ran = JOB.envEnds[envir] or 0
+  if closes > 0 and ran < closes then
+    return 'the block ends inside the environment ' .. envir .. ' its source ends (' ..
+      ran .. ' of its ' .. closes .. ' \\end ran)'
   end
   return nil
 end
@@ -4212,12 +4264,15 @@ function inject_job(body, ship)
   JOB.mathMacros = math_macro_templates(body)
   -- where the block starts: tdom_report checks it ends there (tdom_open_ends)
   JOB.nest0, JOB.envir0, JOB.body = tex.nest.ptr, token.get_macro('@currenvir'), body
+  local hooks = tdom_env_hooks(body)
   local input = tdom_body_input(body)
   -- (the file's last line ends the body as the document's line does; the
   -- \par after it must stand on the same line as the cleanup, or the end of
   -- that line would add a space to the paragraph)
   local lines = input and { '\\directlua{tdom_body_done()}\\par' } or input_lines(body)
   if not input then lines[#lines + 1] = '\\par' end
+  -- (the hooks run before the body: tdom_open_ends)
+  if hooks and not input then table.insert(lines, 1, hooks) end
   if ship then
     lines[#lines + 1] = '\\directlua{tdom_ship()}'
     lines[#lines + 1] = '\\shipout\\box255'
@@ -4243,6 +4298,7 @@ function inject_job(body, ship)
     if JOB.furnitureWatch then lines[#lines + 1] = '\\directlua{tdom_furniture_prepare()}' end
     lines[#lines + 1] = '\\directlua{tdom_report()}'
   end
+  if hooks and input then tex.sprint(hooks) end
   if input then tdom_sprint_body_input(input) end
   tex.print(lines)
 end
