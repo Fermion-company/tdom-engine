@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from '../fs.js';
 import path from 'node:path';
 import { normalizeHeaderFooterPayload, slotFingerprint } from './header-footer.js';
-import { HF_FOLIO, HF_PARITY, HF_PROBES, HF_PROBE_KEYS, HF_UNESTABLISHED, furnitureStateKey, hfProbedTemplates,
+import { HF_FOLIO, HF_MARKS, HF_PARITY, HF_PROBES, HF_PROBE_KEYS, HF_UNESTABLISHED, furnitureStateKey, hfProbedTemplates,
   probeContext } from './page-metadata.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
@@ -145,6 +145,13 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
     for (const name of hdeps ?? []) names.add(name);
     for (const name of fdeps ?? []) names.add(name);
     folio ||= !!((hr | fr) & (HF_FOLIO | HF_PARITY));
+    // a head that prints the marks prints \leftmark and \rightmark as the
+    // body has them defined at the page: watched, the state records a body
+    // definition (page-metadata.js bodyMarks, tex64-internal #138)
+    if ((hr | fr) & HF_MARKS) {
+      names.add('leftmark');
+      names.add('rightmark');
+    }
   }
   names.delete('$font');
   names.delete('$color');

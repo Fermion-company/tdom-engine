@@ -196,19 +196,54 @@ export function computeToc(pages, blocks, initialStyle) {
 // A body definition of \leftmark or \rightmark (a block of the body that
 // redefines what a running head prints instead of the mark): the job sets
 // its own \leftmark and \rightmark from the page's marks, which is not what
-// the page prints after that definition (tex64-internal #138).
-const MARK_DEFINITION = /\\(?:(?:re|provide)?newcommand\*?|DeclareRobustCommand\*?|[gex]?def|let)\s*\{?\s*\\(left|right)mark(?![A-Za-z@])/g;
+// the page prints after that definition (tex64-internal #138). What the
+// page prints is the definition TeX had executed at its boundary: the
+// furniture state, where the watch holds the mark (rememberFurnitureReads
+// adds them for a head that reads the marks; pageSpecs `mdef`). Until the
+// watch holds it, the source is read for a definition (any \renewcommand-,
+// \def- or xparse-style one, not in a verbatim, a \verb or a comment): a
+// defining macro called there is only seen in the state (`\appendixhead`).
+const MARK_DEFINITION = /\\(?:(?:re|provide)?newcommand\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand|[gex]?def|let)\s*\{?\s*\\(left|right)mark(?![A-Za-z@])/g;
+const LITERAL_TEXT = /\\begin\s*\{(verbatim\*?|Verbatim\*?|[BL]Verbatim\*?|lstlisting|minted|comment)\}[\s\S]*?\\end\s*\{\1\}|\\verb\*?([^\sA-Za-z@*])[^\r\n]*?\2/g;
 function markDefinitions(text) {
   let found = '';
   if (!/mark/.test(text ?? '')) return found;
-  for (const m of text.replace(/(^|[^\\])%.*$/gm, '$1').matchAll(MARK_DEFINITION)) {
+  const code = text.replace(LITERAL_TEXT, '').replace(/(^|[^\\])%.*$/gm, '$1');
+  for (const m of code.matchAll(MARK_DEFINITION)) {
     const which = m[1] === 'left' ? 'l' : 'r';
     if (!found.includes(which)) found += which;
   }
   return found;
 }
+const MARK_NAMES = { l: 'leftmark', r: 'rightmark' };
 
-export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}) {
+/** The marks the body has defined anew for a page whose furniture state is
+ * `state` (one with no values counts: nothing was defined): from the state
+ * where the watch holds the mark (`watched`), else from the text
+ * (`scanned`). */
+function bodyMarks(state, watched, scanned) {
+  let out = '';
+  for (const which of ['l', 'r']) {
+    const name = MARK_NAMES[which];
+    const known = !!state && !!watched?.includes(name) && (!state.covered || state.covered.includes(name));
+    const recorded = known && (state.values.some(([n]) => n === name) || state.uncertain.includes(name));
+    // (a guarded state may have been sampled past a definition the page
+    // still saw: the text's stands too)
+    const defined = known ? recorded || (!!state.guarded && scanned.includes(which)) : scanned.includes(which);
+    if (defined) out += which;
+  }
+  return out;
+}
+
+/** How a page's slots get the mark `name` the body defined anew: the
+ * definition the state recorded, replayed (furniturePage), when TeX could
+ * record it; else nothing is established of what it prints. */
+function replayedMark(s, name) {
+  const record = !s.state?.guarded && s.state?.values.find(([n]) => n === name);
+  return !!record && HF_MACRO_RECIPES.has(record[2]) && !s.state.uncertain.includes(name);
+}
+
+export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watched = null } = {}) {
   // events ride the node stream as markers, so each page's event list
   // (page.evs) is exact even when one block spans several pages
   const blockById = new Map(blocks.map((b) => [b.id, b]));
@@ -323,6 +358,8 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       guarded: pageReadUnproved || (!boundary && !!last && !lastOnBlock),
     });
     for (const [kind, args] of fancy) chain = fnv1a(`${chain}|${kind}${args}`);
+    // (the text's definitions by the page's last block; the state's are
+    // read below, once the states are known: bodyMarks)
     const mdef = furniture && lastBlock ? [...markDefsBy(sourceOrder.get(lastBlock))].sort().join('') : '';
     const pageStyle = thisstyle ?? style;
     const pageFolio = base + offset;
@@ -339,7 +376,7 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       // `t`/`b` for floats at its top/bottom (hfJobBody)
       fl: page.floatPage ? 'p' : floatLists,
       ...(page.floatPage && floatLists ? { flCarry: floatLists } : {}),
-      tpl: fnv1a(`${pageStyle}|${chain}|${Math.abs(pageFolio % 2)}${mdef ? `|${mdef}` : ''}`),
+      tpl: fnv1a(`${pageStyle}|${chain}|${Math.abs(pageFolio % 2)}`),
       tplBody: chain,
       ...(fancy.length ? { fancy } : {}),
       ...(mdef ? { mdef } : {}),
@@ -360,6 +397,7 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
   }
   let before = null;
   let left = null;
+  const pageStates = [];
   for (let i = 0; i < pageWitnesses.length;) {
     const { record, guarded } = pageWitnesses[i];
     if (record) {
@@ -369,6 +407,7 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       const filled = fillUncovered(observedState, bridge);
       const state = guarded ? { ...filled, guarded: true } : filled;
       before = filled;
+      pageStates[i] = state;
       if (state.guarded || state.values.length || state.uncertain.length || state.covered || state.bridged) specs[i].state = state;
       i++;
       continue;
@@ -380,9 +419,17 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
       ? agreeingState(before, after)
       : furnitureState([], false, ['$font', '$color'], []);
     for (; i < end; i++) {
-      if (pageWitnesses[i].guarded) specs[i].state = { ...state, guarded: true };
+      pageStates[i] = pageWitnesses[i].guarded ? { ...state, guarded: true } : state;
+      if (pageWitnesses[i].guarded) specs[i].state = pageStates[i];
       else if (state.guarded || state.values.length || state.uncertain.length || state.covered || state.bridged) specs[i].state = state;
     }
+  }
+  for (const [i, spec] of specs.entries()) {
+    const mdef = furniture ? bodyMarks(pageStates[i], watched, spec.mdef ?? '') : '';
+    if (mdef) {
+      spec.mdef = mdef;
+      spec.tpl = fnv1a(`${spec.tpl}|${mdef}`);
+    } else delete spec.mdef;
   }
   const last = specs[specs.length - 1];
   const lp = last ? formatFolio(last.folio, last.fmt) : '';
@@ -440,10 +487,16 @@ function slotLines(L, s, key, trace = false, alternate = false) {
   const read = (v) => (trace ? `\\directlua{tdom_hf_read(1)}${v}` : v);
   L.push(`\\global\\c@page=${s.folio}`);
   L.push(`\\gdef\\thepage{\\csname @${s.fmt}\\endcsname\\c@page}`);
-  // (a mark the body redefined: what it prints is not known here; read, it
-  // leaves the slot unestablished, as a raw mark does: pageSpecs mdef)
-  L.push(s.mdef?.includes('l') ? '\\def\\leftmark{\\directlua{tdom_hf_read(32)}}' : `\\def\\leftmark{${read(s.lmark)}}`);
-  L.push(s.mdef?.includes('r') ? '\\def\\rightmark{\\directlua{tdom_hf_read(32)}}' : `\\def\\rightmark{${read(s.rmark)}}`);
+  // (a mark the body defined anew, pageSpecs mdef: the definition the state
+  // recorded stands, replayed by furniturePage; traced, a replay that did
+  // not give it leaves the slot unestablished. One not recorded leaves it
+  // unestablished when read, as a raw mark does.)
+  for (const [which, value] of [['l', s.lmark], ['r', s.rmark]]) {
+    const name = MARK_NAMES[which];
+    if (!s.mdef?.includes(which)) L.push(`\\def\\${name}{${read(value)}}`);
+    else if (!replayedMark(s, name)) L.push(`\\def\\${name}{\\directlua{tdom_hf_read(32)}}`);
+    else if (trace) L.push(`\\let\\TDOM@body${name}\\${name}\\def\\${name}{\\directlua{tdom_hf_body_mark("${name}")}\\TDOM@body${name}}`);
+  }
   L.push(`\\TDOM@hffloats{${s.fl ?? ''}${s.fl === 'p' ? s.flCarry ?? '' : ''}}`);
   // reset then apply the page style (an unknown style leaves all empty),
   // then the one the output routine would take instead: a float page's
@@ -481,6 +534,9 @@ const HF_FLOATS = '\\def\\TDOM@hffloats#1{\\global\\@fcolmadefalse\\in@ p{#1}\\i
   '\\in@ t{#1}\\ifin@\\gdef\\f@nch@topfloat{\\TDOM@float}\\fi' +
   '\\in@ b{#1}\\ifin@\\gdef\\f@nch@botfloat{\\TDOM@float}\\fi}';
 
+// (what a slot read, daemon.lua tdom_hf_read: 1 the marks, 2 LastPage, 16
+// where floats landed)
+export const HF_MARKS = 1;
 export const HF_UNESTABLISHED = 8 | 32 | 64;
 export const HF_FOLIO = 128;
 export const HF_PARITY = 256;

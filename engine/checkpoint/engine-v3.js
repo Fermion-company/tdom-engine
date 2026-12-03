@@ -3077,7 +3077,7 @@ export class CheckpointEngine {
       noted.blocks = this.blocks;
       return noted;
     }
-    const specs = pageSpecs(pages, this.blocks, style, { furniture: recordsFurniture });
+    const specs = pageSpecs(pages, this.blocks, style, { furniture: recordsFurniture, watched: this.hfWatchNames });
     const sig = fnv1a(JSON.stringify(specs.map(({ state, ...spec }) => state ? { ...spec, state: furnitureStateKey(state) } : spec)));
     this.currentSpecs = { pages, blocks: this.blocks, specs, sig, epoch, style, pre, recordsFurniture };
     return this.currentSpecs;
