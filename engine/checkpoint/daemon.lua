@@ -318,6 +318,12 @@ end
 
 -- ---------------------------------------------------------------- json
 
+-- The encoder's helpers live in their own block: the main chunk is near
+-- Lua's limit of 200 local variables, and only jenc and jenc_wire are used
+-- outside it.
+local jenc, jenc_wire
+do
+
 -- A galley is tens of kilobytes of small tables, encoded once per JOB while
 -- the keystroke waits (5 ms of a 14 ms job on a 72-page book). The output
 -- is written into one list instead of a string per table, a string with
@@ -560,7 +566,7 @@ function jput(out, n, v)
   return n
 end
 
-local function jenc(v)
+function jenc(v)
   PACKING = false
   local out = {}
   jput(out, 0, v)
@@ -569,7 +575,7 @@ end
 
 -- A galley for the engine: jenc's bytes, with the rules of each run list
 -- written short where they repeat (see "rules on the wire").
-local function jenc_wire(v)
+function jenc_wire(v)
   PACKING = PACK_RULES
   local out = {}
   local ok, err = pcall(jput, out, 0, v)
@@ -579,6 +585,7 @@ local function jenc_wire(v)
 end
 
 -- ---------------------------------------------------------------- boot
+end -- json (the tests read the section above this line on its own)
 
 function tdom_boot(port, workdir, counters)
   PORT = port
