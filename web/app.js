@@ -10960,7 +10960,9 @@ function setZoom(z, origin = null, { fitPx = null, quiet = false } = {}) {
     clientY: origin.y,
     pageRect: anchorPage.getBoundingClientRect(),
   });
-  zoom = Math.min(3, Math.max(0.4, quiet ? Number(z) : Math.round(z * 100) / 100));
+  if (Number(fitPx) > 0) hostFitPx = Number(fitPx);
+  const [low, high] = zoomLimits();
+  zoom = Math.min(high, Math.max(low, quiet ? Number(z) : Math.round(z * 100) / 100));
   if (Number(fitPx) > 0) pagesEl.style.setProperty('--fit-width', `${Number(fitPx)}px`);
   pagesEl.style.setProperty('--zoom', zoom);
   document.getElementById('zoom-level').textContent = Math.round(zoom * 100) + '%';
@@ -10979,6 +10981,26 @@ function setZoom(z, origin = null, { fitPx = null, quiet = false } = {}) {
   }
   if (directEditor) scheduleDirectEditorVisuals(true);
   noteResizeAnchor();
+}
+
+// The host's static PDF viewer zooms between two paper widths, 100 % page
+// width × 0.4 … × 3 of that viewer (embedded: paper-width `minPaperPx` and
+// `maxPaperPx`, CSS px on the same scale as `fitPx`). Pinch, Cmd+wheel and the
+// toolbar keep this paper inside them too, so it is never wider or narrower
+// than the static viewer can show it after a swap (tex64-internal #133).
+// A host that does not send them: this paper's own range, zoom 0.4 … 3.
+let hostPaperRange = null;
+let hostFitPx = 0;
+function zoomLimits() {
+  if (hostPaperRange && hostFitPx > 0) return [hostPaperRange.min / hostFitPx, hostPaperRange.max / hostFitPx];
+  return [0.4, 3];
+}
+/** Takes the host's range; returns whether it changed. */
+function setHostPaperRange(min, max) {
+  const next = Number(min) > 0 && Number(max) >= Number(min) ? { min: Number(min), max: Number(max) } : null;
+  const changed = next?.min !== hostPaperRange?.min || next?.max !== hostPaperRange?.max;
+  hostPaperRange = next;
+  return changed;
 }
 
 // The paper point at the viewport centre, noted at rest (after a scroll, a
@@ -12057,11 +12079,13 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // reader chose there) this paper's width. A swap of the two surfaces
       // then changes no width the reader did not.
       else if (d.action === 'paper-width' && Number(d.fitPx) > 0) {
+        // (the static viewer's range, when the host sends it: setZoom zoomLimits)
+        const ranged = setHostPaperRange(d.minPaperPx, d.maxPaperPx);
         const paperPx = Number(d.paperPx) > 0 ? Number(d.paperPx) : Number(d.fitPx) * zoom;
         // (the same widths again, as a held frame is told on each of its moves: nothing to do)
         const same = pagesEl.style.getPropertyValue('--fit-width') === `${Number(d.fitPx)}px` &&
           Math.abs(paperPx / Number(d.fitPx) - zoom) < 1e-6;
-        if (!same) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
+        if (!same || ranged) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
       }
       else if (d.action === 'goto-page') scrollToPage(Number(d.page));
       else if (d.action === 'goto-sync') scrollToSync(d);

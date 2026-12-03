@@ -337,6 +337,38 @@ test('the host\'s fit width is this paper\'s zoom 1, taken without moving a Jump
   assert.deepEqual(calls, ['dismiss'], 'the reader\'s own zoom still is one');
 });
 
+// tex64-internal #133: pinch, Cmd+wheel and the toolbar keep the paper inside
+// the host's static viewer range (paper-width minPaperPx/maxPaperPx, paper
+// widths in px); a host that does not send it keeps this paper's 0.4 … 3.
+test('the zoom stays inside the paper widths the host\'s static viewer allows', () => {
+  const style = new Map();
+  const context = {
+    pagesEl: { clientHeight: 0, clientWidth: 900, style: { setProperty: (k, v) => style.set(k, v) } },
+    document: { getElementById: () => ({ textContent: '' }) }, localStorage: { setItem() {} },
+    dismissSyncMarker() {}, directEditor: null, noteResizeAnchor() {}, findZoomAnchorPage: () => null, zoom: 1,
+  };
+  vm.createContext(context);
+  vm.runInContext(span('function setZoom(', '\n// The paper point at the viewport centre, noted') +
+    '\nthis.setZoom = setZoom; this.setHostPaperRange = setHostPaperRange;', context);
+  context.setZoom(1, null, { fitPx: 860, quiet: true });
+  context.setZoom(5);
+  assert.equal(style.get('--zoom'), 3, 'no range from the host: zoom 3 at most');
+  context.setZoom(0.1);
+  assert.equal(style.get('--zoom'), 0.4);
+  // the static viewer's 100 % is a 600 px page: 240 … 1800 px
+  assert.equal(context.setHostPaperRange(240, 1800), true);
+  context.setZoom(5);
+  assert.equal(style.get('--zoom'), 1800 / 860, 'as wide as the static viewer at 300 %');
+  context.setZoom(0.1);
+  assert.equal(style.get('--zoom'), 240 / 860, 'as narrow as the static viewer at 40 %');
+  context.setZoom(1.5);
+  assert.equal(style.get('--zoom'), 1.5, 'inside the range: as asked');
+  assert.equal(context.setHostPaperRange(240, 1800), false, 'the same range again changes nothing');
+  assert.equal(context.setHostPaperRange(undefined, undefined), true);
+  context.setZoom(2.5);
+  assert.equal(style.get('--zoom'), 2.5, 'the range dropped: this paper\'s own again');
+});
+
 // The engine serves the viewer's own files from an allowlist (server.js): a
 // script the page loads but the list leaves out answers 404 in the app, and
 // whatever it holds silently does nothing there (view-anchor.js did, while
