@@ -168,11 +168,14 @@ PARA-C text after. ENDMARK
   // ran: a count that cannot leave out what may be text is not made
   ['the same, with an `\\end{minipage}` printed by \\verb', nested('', false, 'WEST. Use \\verb|\\end{minipage}| here. Observations from the west transect.')],
   ['the same, with an `\\end{minipage}` printed in a verbatim', nested('', false, 'WEST. Example:\n\\begin{verbatim}\n\\end{minipage}\n\\end{verbatim}\nObservations from the west transect.')],
+  // (Astra audit 3) an inline literal whose delimiter no list holds: an
+  // `\end` that is not the first thing on its line is not counted
+  ['the same, with an `\\end{minipage}` printed by \\lstinline*...*', nested('', false, 'WEST shows \\lstinline*\\end{minipage}* here. Observations from the west transect.', '\\usepackage{listings}\n')],
 ];
 
-function nested(comment, oneLine = false, west = 'WEST. Observations from the west transect.') {
+function nested(comment, oneLine = false, west = 'WEST. Observations from the west transect.', packages = '') {
   return String.raw`\documentclass{article}
-\newcommand{\startnote}{\noindent\begin{minipage}{\linewidth}}
+${packages}\newcommand{\startnote}{\noindent\begin{minipage}{\linewidth}}
 \newcommand{\stopnote}{\end{minipage}\par}
 \begin{document}
 PARA-A Introduction to the field guide.
