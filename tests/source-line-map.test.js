@@ -87,6 +87,10 @@ for (const [name, after, expected] of [
   ['a commented draft', ['% ' + printedQuestion, labelled], 3],
   ['a draft in the comment environment', [String.raw`\begin{comment}`, printedQuestion, String.raw`\end{comment}`, labelled], 5],
   ['nested false branches', [String.raw`\iffalse`, String.raw`\iftrue`, printedQuestion, String.raw`\fi`, String.raw`\else`, labelled, String.raw`\fi`], 7],
+  // (tokens with nothing between them inside a false branch: tex64-internal #133)
+  ['a false branch holding \\ifx\\a\\b\\fi', [String.raw`\iffalse`, printedQuestion, String.raw`\ifx\a\b\fi`, String.raw`\fi`, labelled], 6],
+  ['a false branch holding \\ifx\\a\\b\\else\\fi on its own line', [String.raw`\iffalse`, String.raw`\ifx\a\b\else\fi`, printedQuestion, String.raw`\fi`, labelled], 6],
+  ['a false branch whose \\fi follows a control word directly', [String.raw`\iffalse`, printedQuestion + String.raw`\relax\fi`, labelled], 4],
   ['a draft after end of document', [labelled, String.raw`\end{document}`, printedQuestion], 2],
   ['an escaped backslash before a real comment', [String.raw`\\% ` + printedQuestion, labelled], 3],
   ['an escaped percent before real ink', ['% ' + printedQuestion, String.raw`\% ` + labelled], 3],

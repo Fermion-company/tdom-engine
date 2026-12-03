@@ -115,10 +115,14 @@ function printingLines(source) {
     }
     if (hidden) {
       // The next conditional token may share this line with skipped prose.
+      // (The peek reads that token: the scan goes back to it, also when
+      // nothing stands between, as in \ifx\a\b\fi, where it skipped the
+      // \fi and hid the rest of the file.)
       tokens.lastIndex = copied;
       const next = tokens.exec(source);
       const stop = next?.index ?? source.length;
       if (copied < stop) hide(copied, stop);
+      else tokens.lastIndex = copied;
     }
   }
   parts.push(source.slice(copied));
