@@ -9,7 +9,11 @@ const sameRooms = (a, b) => {
   return true;
 };
 // (a split that moves the floats that shorten its own pages could keep
-// asking for another one: a few per source of the block)
+// asking for another one: a few in a row. The count starts again once a split
+// matches the rooms the pages give it — a fixed point — so a later change of
+// the floats (a figure made taller, then taller again) is split for as often
+// as it happens; only splits that keep moving their own floats run out of
+// tries. Counted per source of the block, as before: tex64-internal #129, audit.)
 const ROOM_RESCUES = 3;
 
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
@@ -62,7 +66,9 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     if (items.some((it) => it.k === 'eject') && th > 0) {
       const wantRooms = continuationRooms(prov, block.id, th);
       const haveRooms = block.galley?.tdomPageRooms ?? [];
-      if (!sameRooms(wantRooms, haveRooms)) {
+      if (sameRooms(wantRooms, haveRooms)) {
+        block.roomRescues = null;
+      } else {
         const sig = fnv1a(block.text);
         const tries = block.roomRescues?.sig === sig ? block.roomRescues.n : 0;
         if (tries < ROOM_RESCUES) {

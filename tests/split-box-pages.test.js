@@ -9,7 +9,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
-import { texReady, provisionalPaper, exactLines, paperDifferences, dumpLines } from './helpers/paper-compare.js';
+import { texReady, provisionalPaper, provisionalLines, exactLines, paperDifferences, dumpLines } from './helpers/paper-compare.js';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
@@ -126,3 +126,73 @@ for (const [name, source] of flicks) {
     }
   });
 }
+
+// tex64-internal #129 (audit): the rooms reach the isolated compile as a
+// comma list. Given as a list of braced groups, the second continuation
+// page read its room digit by digit (`Illegal unit`), was split as tall as
+// the text area and cut to the room: the material below the cut was lost and
+// the document came out a page short. A longtable that starts on a page whose
+// top a float takes puts \@colroom back to \@colht (\LT@start): that page's
+// room is taken off again after it, or the next page was split that much too
+// tall and cut to the room.
+const tall = (name) => figure(name, '8cm');
+const ltRows = (n) => Array.from({ length: n }, (_, i) => `ROW${String(i + 1).padStart(3, '0')}X & v${i + 1}\\\\`).join('\n');
+const ltUnder = (n) => doc('\\usepackage{longtable}', `PARA-A \\filler{a}{29} AEND\n\n${figure('FIGL1', '6cm')}\n\n` +
+  `\\begin{longtable}{ll}\nHEADCOL & value\\\\\\hline\\endhead\n${ltRows(n)}\n\\end{longtable}\n\nPARA-C \\filler{c}{10} ENDMARK`);
+const auditStatics = [
+  ['a breakable box running under two tall floats, one on top of each page it continues on',
+    doc(tcb, `PARA-A \\filler{a}{24} AEND\n\n${tall('FIGK1')}\n${tall('FIGK2')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{60} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'FIGK2', 'PARA-C', 'ENDMARK']],
+  ['a framed box running under two tall floats',
+    doc('\\usepackage{framed}', `PARA-A \\filler{a}{24} AEND\n\n${tall('FIGK1')}\n${tall('FIGK2')}\n\n\\begin{framed}\nPARA-B \\filler{b}{60} BOXEND\n\\end{framed}\n\nPARA-C \\filler{c}{4} ENDMARK`),
+    ['FIGK1', 'FIGK2', 'PARA-C', 'ENDMARK']],
+  ['a longtable starting below a float on top of its page, over three pages', ltUnder(75),
+    ['FIGL1', 'PARA-C', 'ENDMARK']],
+  ['a longtable starting below a float on top of its page, over four pages', ltUnder(90),
+    ['FIGL1', 'PARA-C', 'ENDMARK']],
+];
+
+for (const [name, source, markers] of auditStatics) {
+  test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-'));
+    try {
+      const paper = await provisionalPaper(root, 'open', source);
+      const exact = exactLines(path.join(root, 'exact'), source);
+      assert.deepEqual(overflowing(paper), [], 'no part runs past the foot of the text');
+      assert.deepEqual(paperDifferences(paper.pages, exact, markers), [], dumpLines(paper.pages));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+// tex64-internal #129 (audit): the float above a split box is made taller
+// three times in a row. Each change moves the rooms of the box's pages, and
+// each is split for: the count of splits that did not match their rooms
+// starts again once one matches (rescue-offsets.js ROOM_RESCUES). It ran out
+// on the third change and the box kept the rooms of the second.
+test('a split box is split again each time the float above it grows', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-rooms-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  let source = doc(tcb, `PARA-A \\filler{a}{29}\n\n${figure('FIGK1')}\n\n\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{30} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`);
+  try {
+    await engine.open(source);
+    await drain(engine, 120_000);
+    const g = engine.geometry ?? {};
+    const textBottom = 72 + (g.topmargin ?? 0) + (g.headheight ?? 0) + (g.headsep ?? 0) + (g.textheight ?? 0);
+    for (const [from, to] of [['3cm', '4cm'], ['4cm', '5cm'], ['5cm', '6cm']]) {
+      const at = source.indexOf(`\\rule{5cm}{${from}}`) + '\\rule{5cm}{'.length;
+      await engine.edit(at, at + from.length, to);
+      source = source.slice(0, at) + to + source.slice(at + from.length);
+      await drain(engine, 120_000);
+      const paper = { pages: provisionalLines(engine), textBottom };
+      const exact = exactLines(path.join(root, `exact-${to}`), source);
+      assert.deepEqual(overflowing(paper), [], `${to}: no part runs past the foot of the text`);
+      assert.deepEqual(paperDifferences(paper.pages, exact, ['FIGK1', 'PARA-C', 'ENDMARK']), [], `${to}\n${dumpLines(paper.pages)}`);
+    }
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

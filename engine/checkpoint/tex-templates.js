@@ -674,8 +674,15 @@ export function buildIsoCompileSource({
   L.push(
     '\\directlua{' +
       'tdom_iso = { labels = {}, counters = {}, toclines = {}, refs = {}, ntl = 0, fires = 0, ships = 0, ' +
-      'events = {}, nev = 0, shipitems = {} } ' +
+      'events = {}, nev = 0, shipitems = {}, goals = {}, errors = 0 } ' +
       'tdom_iso_in_acl = false ' +
+      // the TeX errors of the run, and the goal each shipped page was broken
+      // for (pre_output_filter, the rooms block below): the harvest trusts a split only
+      // when both agree with what it was asked for (iso-result.js)
+      'if luatexbase and luatexbase.add_to_callback then ' +
+      'pcall(luatexbase.add_to_callback, "show_error_hook", function() tdom_iso.errors = tdom_iso.errors + 1 end, "tdom-iso-errors") end ' +
+      'function tdom_iso_goal(h) local k = tdom_iso.ships + 1 ' +
+      'tdom_iso.goals[k] = math.max(tdom_iso.goals[k] or 0, tonumber(h) or 0) end ' +
       // amsmath hands \ltx@label the key WITH braces — strip one pair
       'function tdom_iso_unbrace(s) ' +
       'if s and s:sub(1, 1) == "{" and s:sub(-1) == "}" then return s:sub(2, -2) end ' +
@@ -781,17 +788,35 @@ export function buildIsoCompileSource({
   // from \@colht and is shortened the same. (Split for full pages, the part
   // below a float that came to the top of its page ran past the foot of
   // the paper: tex64-internal #129.)
+  // The list is comma-separated: a delimited argument that is one braced
+  // group loses its braces, so a list of groups read `{a}{b}` as `a` and then
+  // `b`'s digits one by one (`Illegal unit` on the third page, its part cut
+  // for a room it was never split for: tex64-internal #129, audit).
+  // longtable's \LT@start puts \@colroom back to \@colht on the page the table
+  // starts on; the room of that page is taken off again after it, or the next
+  // page's \@colroom (the \vsize its own routine sets) came out that much
+  // too tall.
+  // Each shipped page's goal (the height TeX packs \box255 to as it fires
+  // the output routine: pre_output_filter's size) is reported, so the
+  // harvest can check the pages were split for the rooms it cuts them to
+  // (iso-result.js). (Not \box255 itself: a longtable's routine repacks it
+  // to its material, which may be a little taller than the goal where the
+  // page builder used the glue's shrink.)
   if (realOutput && rooms.length) {
     L.push('\\makeatletter\\newdimen\\TDOM@room\\TDOM@room\\z@');
-    L.push(`\\def\\TDOM@rooms{${rooms.map((r) => `{${Number(r).toFixed(2)}bp}`).join('')}}`);
+    L.push(`\\def\\TDOM@rooms{${rooms.map((r) => `${Number(r).toFixed(2)}bp,`).join('')}}`);
     L.push('\\def\\TDOM@nextroom{\\global\\advance\\@colroom\\TDOM@room' +
       '\\ifx\\TDOM@rooms\\@empty\\global\\TDOM@room\\z@\\else\\expandafter\\TDOM@takeroom\\TDOM@rooms\\@nil\\fi' +
       '\\global\\advance\\@colroom-\\TDOM@room}');
-    L.push('\\def\\TDOM@takeroom#1#2\\@nil{\\gdef\\TDOM@rooms{#2}\\global\\TDOM@room#1\\relax}');
+    L.push('\\def\\TDOM@takeroom#1,#2\\@nil{\\gdef\\TDOM@rooms{#2}\\global\\TDOM@room#1\\relax}');
     // (names of their own: the page counter probes wrap \\@outputpage as \\TDOM@outputpage)
     L.push('\\let\\TDOM@roomoutputpage\\@outputpage\\def\\@outputpage{\\TDOM@roomoutputpage\\TDOM@nextroom}');
     L.push('\\let\\TDOM@roomstartcolumn\\@startcolumn' +
       '\\def\\@startcolumn{\\TDOM@roomstartcolumn\\global\\advance\\@colroom-\\TDOM@room}');
+    L.push('\\ifdefined\\LT@start\\let\\TDOM@roomLTstart\\LT@start' +
+      '\\def\\LT@start{\\TDOM@roomLTstart\\global\\advance\\@colroom-\\TDOM@room}\\fi');
+    L.push('\\directlua{if luatexbase and luatexbase.add_to_callback then ' +
+      'pcall(luatexbase.add_to_callback, "pre_output_filter", function(head, group, size) tdom_iso_goal(size) return true end, "tdom-iso-goals") end}');
     L.push('\\makeatother');
   }
   if (!realOutput) {
@@ -941,8 +966,11 @@ export function buildIsoCompileSource({
       'for _, k in ipairs(tdom_iso.refs) do table.insert(rfs, jq(k)) end ' +
       'local cnts = {} ' +
       'for k, v in pairs(tdom_iso.counters) do table.insert(cnts, jq(k) .. ":" .. v) end ' +
+      'local gls = {} ' +
+      'for i = 1, tdom_iso.ships do table.insert(gls, bp(tdom_iso.goals[i] or 0)) end ' +
       'f:write(\'{"w":\' .. bp(b.width) .. \',"h":\' .. bp(b.height) .. \',"d":\' .. bp(b.depth) .. ' +
       '\',"ships":\' .. tdom_iso.ships .. ' +
+      '\',"errors":\' .. tdom_iso.errors .. \',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
       '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
       '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. ' +
