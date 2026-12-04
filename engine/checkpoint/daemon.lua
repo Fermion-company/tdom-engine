@@ -2309,13 +2309,6 @@ function tdom_hf_state(values, uncertain, covered)
     if Furniture().fingerprint(name) ~= fingerprint then HF_VALUES[name] = true end
   end
 end
--- A mark macro the body defined anew, replayed for the page from its state
--- (page-metadata.js slotLines), is read: what it prints is established only
--- when the replay gave the definition the state recorded. (\leftmark and
--- \rightmark are otherwise the job's own: HF_JOB_STATE.)
-function tdom_hf_body_mark(name)
-  if HF_VALUES[name] then tdom_hf_read(32) end
-end
 
 local function hf_trace_begin(initial)
   if not HF_TRACE_ENABLED then return end

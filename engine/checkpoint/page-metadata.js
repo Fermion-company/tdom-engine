@@ -193,67 +193,7 @@ export function computeToc(pages, blocks, initialStyle) {
  * float state (probeContext), which of the other components its head and
  * foot change with (docs/10 §10.7a F2).
  */
-// A body definition of \leftmark or \rightmark (a block of the body that
-// redefines what a running head prints instead of the mark): the job sets
-// its own \leftmark and \rightmark from the page's marks, which is not what
-// the page prints after that definition (tex64-internal #138). What the
-// page prints is the definition TeX had executed at its boundary: the
-// furniture state, where the watch holds the mark (rememberFurnitureReads
-// adds them for a head that reads the marks, and what their recorded
-// definitions call; pageSpecs `mdef`). The job replays it only when what it
-// prints is closed on that page: the recorded definition, and every macro it
-// calls, all the way down, is a definition without parameters the state
-// recorded for the page and the job replays (furniturePage), made of
-// letters, other characters, spaces, braces and such macros alone. Anything
-// else (a macro of the format's or a package's, a primitive, a name built
-// with \csname such as etoolbox's `\csuse{districtNorth}`, a macro with
-// parameters, an xparse command, `\let`, an active `~`, a definition the
-// state did not record or a guarded state) could print what the job cannot
-// know: the page's head is then set from the page's marks, as v0.1.32
-// (ca21f57) did, never withheld and never half of the definition (Astra
-// audits 1-3). The source's text is not read for definitions.
-const MARK_NAMES = { l: 'leftmark', r: 'rightmark' };
-// (in a recorded replacement text: a control word, or anything TeX could
-// expand or that is not a plain character: a control symbol, `~`, `$`, `&`,
-// `^`, `_`, `#`, `%`)
-const CONTROL_WORD = /\\([A-Za-z@]*)/g;
-const NOT_PLAIN = /[~$&^_#%]/;
-
-/** Is the definition of `name` the page's state `state` recorded closed (see
- * above): replayed, and calling nothing but closed definitions? */
-function closedDefinition(state, name, done = new Map()) {
-  if (done.has(name)) return done.get(name);
-  // (a macro that calls itself never stops: not closed)
-  done.set(name, false);
-  const record = state.values.find(([n]) => n === name);
-  let closed = !!record && HF_MACRO_RECIPES.has(record[2]) && typeof record[3] === 'string' &&
-    !state.uncertain.includes(name) && (!state.covered || state.covered.includes(name)) && !NOT_PLAIN.test(record[3]);
-  if (closed) {
-    for (const [, word] of record[3].matchAll(CONTROL_WORD)) {
-      if (!word || !closedDefinition(state, word, done)) {
-        closed = false;
-        break;
-      }
-    }
-  }
-  done.set(name, closed);
-  return closed;
-}
-
-/** The marks the body has defined anew for a page whose furniture state is
- * `state` and whose head the job can replay (see above): where the watch
- * holds the mark (`watched`) and the state recorded a closed definition. */
-function bodyMarks(state, watched) {
-  let out = '';
-  if (!state || state.guarded) return out;
-  for (const which of ['l', 'r']) {
-    const name = MARK_NAMES[which];
-    if (watched?.includes(name) && closedDefinition(state, name)) out += which;
-  }
-  return out;
-}
-
-export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watched = null } = {}) {
+export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}) {
   // events ride the node stream as markers, so each page's event list
   // (page.evs) is exact even when one block spans several pages
   const blockById = new Map(blocks.map((b) => [b.id, b]));
@@ -394,7 +334,6 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
   }
   let before = null;
   let left = null;
-  const pageStates = [];
   for (let i = 0; i < pageWitnesses.length;) {
     const { record, guarded } = pageWitnesses[i];
     if (record) {
@@ -404,7 +343,6 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
       const filled = fillUncovered(observedState, bridge);
       const state = guarded ? { ...filled, guarded: true } : filled;
       before = filled;
-      pageStates[i] = state;
       if (state.guarded || state.values.length || state.uncertain.length || state.covered || state.bridged) specs[i].state = state;
       i++;
       continue;
@@ -416,17 +354,8 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true, watch
       ? agreeingState(before, after)
       : furnitureState([], false, ['$font', '$color'], []);
     for (; i < end; i++) {
-      pageStates[i] = pageWitnesses[i].guarded ? { ...state, guarded: true } : state;
-      if (pageWitnesses[i].guarded) specs[i].state = pageStates[i];
+      if (pageWitnesses[i].guarded) specs[i].state = { ...state, guarded: true };
       else if (state.guarded || state.values.length || state.uncertain.length || state.covered || state.bridged) specs[i].state = state;
-    }
-  }
-  for (const [i, spec] of specs.entries()) {
-    // (the marks the body defined anew, once the states are known: bodyMarks)
-    const mdef = furniture ? bodyMarks(pageStates[i], watched) : '';
-    if (mdef) {
-      spec.mdef = mdef;
-      spec.tpl = fnv1a(`${spec.tpl}|${mdef}`);
     }
   }
   const last = specs[specs.length - 1];
@@ -485,15 +414,8 @@ function slotLines(L, s, key, trace = false, alternate = false) {
   const read = (v) => (trace ? `\\directlua{tdom_hf_read(1)}${v}` : v);
   L.push(`\\global\\c@page=${s.folio}`);
   L.push(`\\gdef\\thepage{\\csname @${s.fmt}\\endcsname\\c@page}`);
-  // (a mark the body defined anew, pageSpecs mdef: the closed definition
-  // the state recorded stands, replayed by furniturePage; traced, a replay
-  // that did not give it leaves the slot unestablished. Any other page
-  // prints its marks, as v0.1.32 did.)
-  for (const [which, value] of [['l', s.lmark], ['r', s.rmark]]) {
-    const name = MARK_NAMES[which];
-    if (!s.mdef?.includes(which)) L.push(`\\def\\${name}{${read(value)}}`);
-    else if (trace) L.push(`\\let\\TDOM@body${name}\\${name}\\def\\${name}{\\directlua{tdom_hf_body_mark("${name}")}\\TDOM@body${name}}`);
-  }
+  L.push(`\\def\\leftmark{${read(s.lmark)}}`);
+  L.push(`\\def\\rightmark{${read(s.rmark)}}`);
   L.push(`\\TDOM@hffloats{${s.fl ?? ''}${s.fl === 'p' ? s.flCarry ?? '' : ''}}`);
   // reset then apply the page style (an unknown style leaves all empty),
   // then the one the output routine would take instead: a float page's
@@ -531,9 +453,6 @@ const HF_FLOATS = '\\def\\TDOM@hffloats#1{\\global\\@fcolmadefalse\\in@ p{#1}\\i
   '\\in@ t{#1}\\ifin@\\gdef\\f@nch@topfloat{\\TDOM@float}\\fi' +
   '\\in@ b{#1}\\ifin@\\gdef\\f@nch@botfloat{\\TDOM@float}\\fi}';
 
-// (what a slot read, daemon.lua tdom_hf_read: 1 the marks, 2 LastPage, 16
-// where floats landed)
-export const HF_MARKS = 1;
 export const HF_UNESTABLISHED = 8 | 32 | 64;
 export const HF_FOLIO = 128;
 export const HF_PARITY = 256;

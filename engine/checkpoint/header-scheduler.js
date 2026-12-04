@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from '../fs.js';
 import path from 'node:path';
 import { normalizeHeaderFooterPayload, slotFingerprint } from './header-footer.js';
-import { HF_FOLIO, HF_MARKS, HF_PARITY, HF_PROBES, HF_PROBE_KEYS, HF_UNESTABLISHED, furnitureStateKey, hfProbedTemplates,
+import { HF_FOLIO, HF_PARITY, HF_PROBES, HF_PROBE_KEYS, HF_UNESTABLISHED, furnitureStateKey, hfProbedTemplates,
   probeContext } from './page-metadata.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
@@ -136,33 +136,6 @@ function readdirSafe(dir) {
   try { return readdirSync(dir); } catch { return []; }
 }
 
-/** The macros the recorded definitions of `roots` call, and the ones those
- * call, as the pages' states recorded them (page-metadata.js pageSpecs). */
-function definitionCalls(specs, roots) {
-  const recorded = new Map();
-  for (const spec of specs ?? []) {
-    for (const [name, , kind, value] of spec.state?.values ?? []) {
-      if (typeof value !== 'string') continue;
-      if (!recorded.has(name)) recorded.set(name, new Set());
-      recorded.get(name).add(kind === 'let' ? `\\${value}` : value);
-    }
-  }
-  const seen = new Set(roots);
-  const todo = [...roots];
-  while (todo.length) {
-    for (const value of recorded.get(todo.pop()) ?? []) {
-      for (const [, name] of value.matchAll(/\\([A-Za-z@]+)/g)) {
-        if (!seen.has(name)) {
-          seen.add(name);
-          todo.push(name);
-        }
-      }
-    }
-  }
-  for (const root of roots) seen.delete(root);
-  return seen;
-}
-
 async function rememberFurnitureReads(engine, map, awaitGalley, ck,
   current = () => !engine.closed && !engine.opening && engine.checkpoints.get(0) === ck) {
   if (!current()) return false;
@@ -172,22 +145,6 @@ async function rememberFurnitureReads(engine, map, awaitGalley, ck,
     for (const name of hdeps ?? []) names.add(name);
     for (const name of fdeps ?? []) names.add(name);
     folio ||= !!((hr | fr) & (HF_FOLIO | HF_PARITY));
-    // a head that prints the marks prints \leftmark and \rightmark as the
-    // body has them defined at the page: watched, the state records a body
-    // definition (page-metadata.js bodyMarks, tex64-internal #138)
-    if ((hr | fr) & HF_MARKS) {
-      names.add('leftmark');
-      names.add('rightmark');
-    }
-  }
-  // and what such a definition calls (`\def\rightmark{Upper \regionname}`),
-  // as soon as the marks are watched: once a page's head is replayed from
-  // the body's definition it reads no raw mark (Astra audit 3). Watched, the
-  // state records it too, and the page's head is replayed once all it calls
-  // is recorded (page-metadata.js bodyMarks); until then it is set from the
-  // page's marks, as v0.1.32 did.
-  if (names.has('leftmark') || names.has('rightmark')) {
-    for (const name of definitionCalls(engine.currentSpecs?.specs, ['leftmark', 'rightmark'])) names.add(name);
   }
   names.delete('$font');
   names.delete('$color');
