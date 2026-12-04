@@ -2248,6 +2248,14 @@ export class CanonicalRenderer {
     return this.#resolveGeneration(id)?.furniture?.get(page) ?? null;
   }
 
+  /** Whether generation `id` was typeset under this renderer's own job name
+   * (`canon`, #runLatex), where the project's \jobname prints that name: not
+   * an imported Build, the project's own compile. Unknown: true. */
+  typesetUnderOwnName(id) {
+    const generation = this.#resolveGeneration(id);
+    return !generation || !Object.hasOwn(generation, 'importedBuildProfile');
+  }
+
   /** Resolve the PDF content transform shared by all text on one page.
    *
    * SyncTeX itself knows neither the page dictionary's `/Rotate` nor PDF

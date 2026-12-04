@@ -32,6 +32,7 @@ export function asyncRepaginate(
     return displayList(page, bodyContext);
   }, { limit: EAGER_PAGES, focus: engine.owedFocus ?? null,
     bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp),
+    slotsOf: engine.furnitureSlots ? (page) => engine.furnitureSlots(page.number, page) : null,
     bodyContext: `${engine.closureDeferred?.residentSrcRev ?? engine.srcRev}/${pages.length}` });
   const builtAt = performance.now();
   engine.pages = pages;
@@ -40,7 +41,9 @@ export function asyncRepaginate(
   // too: the header map used to keep the layout of the last keystroke until
   // the next one (scheduleHeaders runs only when the page specs changed).
   const changedFurniture = noted && noted.sig !== engine.hfSig && noted.sig !== engine.hfFailedSig;
-  if (patches.length || pages.length !== prevPageCount || changedFurniture) scheduleHeaders();
+  // (a head or foot taken off an owed page changes no page's layout)
+  const relaid = patches.some((patch) => patch.type !== 'withdraw-furniture');
+  if (relaid || pages.length !== prevPageCount || changedFurniture) scheduleHeaders();
   if (patches.length && engine.onAsyncPatches) {
     engine.rev++;
     // A late exact render or chain pass can be the first update that uses a

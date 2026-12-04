@@ -14,6 +14,7 @@ import path from 'node:path';
 import { buildPagePatches, pagesOwed, EAGER_PAGES } from '../engine/checkpoint/page-patches.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
+import { eventViewer, pageList } from './helpers/provisional-viewer.js';
 
 // a page whose content is `content`; its list is built by `list`
 const page = (number, content) => ({ number, content });
@@ -124,6 +125,129 @@ test('a list built under other headers is built again, within the limit', () => 
   assert.equal(pages[0].owed.hash, 'h:a1');
   result = buildPagePatches(pages, pages, 'hf2', (p) => { built.push(p.number); return other(p); }, { limit: 10, owedToo: true });
   assert.deepEqual(sent(result), [1, 2, 5]);
+});
+
+// What each page's list draws of its head, foot and folio (engine-v3.js
+// furnitureSlots: a band's version, an entry's signature, or '-'), and the
+// lists built with it, as #displayList keeps it (not sent).
+const slotted = (slotsOf) => {
+  const built = [];
+  const sig = (slots) => `${slots.h}|${slots.f}|${slots.folio}`;
+  const list = (p) => {
+    built.push(p.number);
+    const slots = slotsOf(p);
+    const dl = { page: p.number, hash: `h:${p.content}:${sig(slots)}`, hfSig: sig(slots), commands: [p.content] };
+    Object.defineProperty(dl, 'hfSlots', { value: { h: slots.h, f: slots.f, folio: slots.folio }, enumerable: false });
+    return dl;
+  };
+  return { built, list, hfSig: (p) => sig(slotsOf(p)) };
+};
+const withdrawn = (result) => result.patches.filter((patch) => patch.type === 'withdraw-furniture')
+  .map((patch) => [patch.page, patch.slots]);
+
+// Astra round 8: in a 12-sheet field book, a key in the section title of
+// sheet 10 after the bands of the exact PDF had come back answered with sheets
+// 1–4 (each band had expired, so every sheet needed its list, and the four
+// nearest the first went first); sheet 10 kept its old head and body until
+// the pump (306 ms), and a changed running title stayed on the sheets after
+// the first four through four keys (681 ms).
+test('the edited page goes first, and the head and foot an owed page no longer has are taken away at once', () => {
+  let slots = () => ({ h: 'b1', f: 'b2', folio: '', since: 0 });
+  const { built, list, hfSig } = slotted((p) => slots(p));
+  let pages = Array.from({ length: 8 }, (_, i) => page(i + 1, `a${i + 1}`));
+  buildPagePatches(pages, [], hfSig, list);
+  // a key on page 6: the bands of every page are of the source before it
+  slots = () => ({ h: '-', f: '-', folio: '#true', since: 4 });
+  built.length = 0;
+  let next = pages.map((p) => (p.number === 6 ? page(6, 'b6') : p));
+  let result = buildPagePatches(next, pages, hfSig, list, { limit: 2, focus: 6, slotsOf: (p) => slots(p) });
+  assert.deepEqual(built, [5, 6], 'the edited page and its nearest neighbour');
+  assert.deepEqual(sent(result), [5, 6]);
+  assert.deepEqual(withdrawn(result), [[1, 'hf'], [2, 'hf'], [3, 'hf'], [4, 'hf'], [7, 'hf'], [8, 'hf']],
+    'the others lose their bands now, with no list built');
+  const patch = result.patches.find((p) => p.type === 'withdraw-furniture' && p.page === 1);
+  assert.deepEqual(patch, { type: 'withdraw-furniture', page: 1, slots: 'hf', shown: 'h:a1:b1|b2|', since: 4 },
+    'taken from the list the viewers hold, with the revision the page\'s head and foot are of');
+  assert.equal(next[0].owed.hash, 'h:a1:b1|b2|~hf', 'what the viewers show now');
+  pages = next;
+  // the next key on page 6: nothing is taken twice
+  next = pages.map((p) => (p.number === 6 ? page(6, 'c6') : p));
+  result = buildPagePatches(next, pages, hfSig, list, { limit: 2, focus: 6, slotsOf: (p) => slots(p) });
+  assert.deepEqual(withdrawn(result), []);
+  pages = next;
+  // the pump sends every owed page's own list
+  result = buildPagePatches(pages, pages, hfSig, list, { limit: 10, owedToo: true, slotsOf: (p) => slots(p) });
+  assert.deepEqual(sent(result), [1, 2, 3, 4, 7, 8]);
+  assert.deepEqual(withdrawn(result), []);
+
+  // without what the lists on screen draw, nothing is taken (as before)
+  slots = () => ({ h: 'b9', f: 'b9', folio: '', since: 5 });
+  next = pages.map((p) => (p.number === 6 ? page(6, 'd6') : p));
+  result = buildPagePatches(next, pages, hfSig, list, { limit: 2, focus: 6 });
+  assert.deepEqual(withdrawn(result), []);
+});
+
+test('an owed page keeps a provisional folio its foot will replace, and loses one its page no longer prints', () => {
+  let slots = () => ({ h: '-', f: '-', folio: '#true', since: 0 });
+  const { list, hfSig } = slotted((p) => slots(p));
+  let pages = Array.from({ length: 4 }, (_, i) => page(i + 1, `a${i + 1}`));
+  buildPagePatches(pages, [], hfSig, list);
+  // the foot's band lands: page 1's own list brings it, the others keep their folio until theirs
+  slots = () => ({ h: 'b3', f: 'b4', folio: '', since: 0 });
+  let result = buildPagePatches(pages, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(sent(result), [1]);
+  assert.deepEqual(withdrawn(result), [], 'nothing shown is wrong yet: a slot that drew nothing, a folio its foot replaces');
+  buildPagePatches(pages, pages, hfSig, list, { limit: 10, owedToo: true, slotsOf: (p) => slots(p) });
+  // \pagestyle{empty} from page 1 on: no head, no foot, no folio
+  slots = () => ({ h: '-', f: '-', folio: '', since: 2 });
+  result = buildPagePatches(pages, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(withdrawn(result), [[2, 'hf'], [3, 'hf'], [4, 'hf']]);
+  buildPagePatches(pages, pages, hfSig, list, { limit: 10, owedToo: true, slotsOf: (p) => slots(p) });
+  // a provisional folio the page no longer prints
+  slots = () => ({ h: '-', f: '-', folio: '#true', since: 3 });
+  buildPagePatches(pages, pages, hfSig, list, { limit: 10, owedToo: true, slotsOf: (p) => slots(p) });
+  slots = () => ({ h: '-', f: '-', folio: '', since: 4 });
+  result = buildPagePatches(pages, pages, hfSig, list, { limit: 1, focus: 4, slotsOf: (p) => slots(p) });
+  assert.deepEqual(withdrawn(result), [[1, '#'], [2, '#'], [3, '#']]);
+});
+
+// The viewer side (web/app.js withdrawFurniturePatches): the list it holds
+// for the page, without the slots, through the report and the async patches.
+test('the viewer takes the head, foot or folio off the list it holds for an owed page, and only off that list', () => {
+  const band = (n, which, generation = 3) => ({ op: 'chunk', chunk: `__hf-${n}-${which}`, x: 0, y: which === 'h' ? 0 : 700, w: 600, h: 100,
+    sy: 0, ch: 100, cv: n * 2 + (which === 'h' ? 0 : 1), hfSlot: which, hfGeneration: generation, src: '_hf' });
+  const banded = (n) => ({ ...pageList(n), hash: `p${n}`, hfSince: 2, commands: [{ op: 'glyphs', src: `b${n}`, text: `page ${n}` }, band(n, 'h'), band(n, 'f')] });
+  const v = eventViewer([banded(1), banded(2), banded(3), { ...pageList(4), hash: 'p4', commands: [{ op: 'glyphs', src: 'b4', text: 'page 4' }, { op: 'folio', x: 300, y: 750, text: '4' }] }]);
+  const update = (rev, srcRev, ...patches) => v.receivePreviewEvent({ kind: 'update', documentEpoch: 1, report: { rev, srcRev, stats: { pageCount: 4 }, patches } });
+  const async = (rev, srcRev, ...patches) => v.receivePreviewEvent({ kind: 'patches', documentEpoch: 1, rev, srcRev, pageCount: 4, patches });
+  const slotsOn = (n) => v.provisionalDisplayLists.get(n).commands.filter((c) => c.src === '_hf' || c.op === 'folio').map((c) => c.op === 'folio' ? '#' : c.hfSlot).join('');
+  try {
+    const held2 = v.provisionalDisplayLists.get(2);
+    update(3, 3,
+      { type: 'replace-page', page: 3, displayList: { ...pageList(3), hash: 'q3', commands: [{ op: 'glyphs', src: 'b3', text: 'page 3 edited' }] } },
+      { type: 'withdraw-furniture', page: 1, slots: 'hf', shown: 'p1', since: 3 },
+      // (a list the viewer does not hold: it keeps its own)
+      { type: 'withdraw-furniture', page: 2, slots: 'h', shown: 'another list' });
+    const one = v.provisionalDisplayLists.get(1);
+    assert.equal(slotsOn(1), '', 'page 1 shows no head and no foot');
+    assert.deepEqual(one.commands, [{ op: 'glyphs', src: 'b1', text: 'page 1' }], 'its body as it was');
+    assert.deepEqual([one.hash, one.hfUnknown, one.hfSince], ['p1~hf', 'hf', 3]);
+    assert.equal(v.pageDirtyRev.get(1), 3, 'the page is of the report\'s source now');
+    assert.equal(v.provisionalDisplayLists.get(2), held2, 'page 2 keeps the list it holds');
+    assert.equal(slotsOn(3), '');
+    // the async channel: the foot alone, then the folio of a page that prints none
+    async(4, 3, { type: 'withdraw-furniture', page: 2, slots: 'f', shown: 'p2' }, { type: 'withdraw-furniture', page: 4, slots: '#', shown: 'p4' });
+    assert.equal(slotsOn(2), 'h', 'page 2 keeps its head and loses its foot');
+    assert.equal(v.provisionalDisplayLists.get(2).hash, 'p2~f');
+    assert.equal(slotsOn(4), '');
+    // the staged pages are the lists held
+    for (const n of [1, 2, 4]) {
+      const shownList = v.provisionalStages.get(n)?.dl ?? v.pageDivs.get(n)?.provisionalDl;
+      assert.equal(shownList, v.provisionalDisplayLists.get(n), `page ${n} is staged with the list held`);
+    }
+  } finally {
+    v.teardown();
+  }
 });
 
 const texReady = spawnSync('lualatex', ['--version']).status === 0;

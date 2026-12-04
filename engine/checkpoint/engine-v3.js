@@ -181,9 +181,9 @@ const BOOT_TIMEOUT = 60_000;
 // 23 is usual). The pages they bring are far from the edit.
 const WARM_SNAPSHOT_QUIET_MS = 150;
 const NO_FURNITURE = { h: null, f: null, folio: false };
-const OPENING_FURNITURE = { choice: NO_FURNITURE, sig: 0 };
+const OPENING_FURNITURE = { choice: NO_FURNITURE, sig: 0, slots: null };
 // (a sheet whose placement is not verified: nothing of its furniture, whatever is cached)
-const UNPLACED_FURNITURE = { choice: NO_FURNITURE, sig: '-|-|' };
+const UNPLACED_FURNITURE = { choice: NO_FURNITURE, sig: '-|-|', slots: { h: '-', f: '-', folio: '' } };
 // A furniture witness replay whose typeset failed without an edit (a fork
 // failure) is tried again this many times, this long apart, then settled.
 const WITNESS_RETRIES = 2;
@@ -3090,6 +3090,16 @@ export class CheckpointEngine {
     return stamp ? `${sig}${stamp}` : sig;
   }
 
+  /** What page `n`'s display list, built again, draws of its head and its
+   * foot (the slots of furnitureSig: `b<version>`, `e<entry>` or `-`) and
+   * of the provisional folio, with the revision its stamp names (`since`):
+   * page-patches.js withdraws from an owed page what its list on screen
+   * draws and this does not. Null while the document opens. */
+  furnitureSlots(n, page = this.pages[n - 1]) {
+    const { slots } = this.#validatedFurniture(n, page);
+    return slots && { ...slots, since: this.hfInputs?.get(n)?.since ?? 0 };
+  }
+
   /** The source revision since which what page `n`'s head and foot print
    * is unchanged, as a display-list stamp ('' while nothing has changed
    * since the source the engine began comparing with: #noteFurnitureInputs). */
@@ -3182,7 +3192,8 @@ export class CheckpointEngine {
       const c = choice[which];
       return c?.band ? `b${c.band.v}` : c?.entry ? `e${pageHfSig(this.hf, n, which)}` : '-';
     };
-    const result = { choice, sig: `${slot('h')}|${slot('f')}|${choice.folio ? `#${choice.folio}` : ''}` };
+    const slots = { h: slot('h'), f: slot('f'), folio: choice.folio ? `#${choice.folio}` : '' };
+    const result = { choice, sig: `${slots.h}|${slots.f}|${slots.folio}`, slots };
     if (key) current.pages.set(key, result);
     return result;
   }
@@ -3907,6 +3918,7 @@ export class CheckpointEngine {
       const { patches, later } = buildPagePatches(this.pages, this.pages, (page) => this.furnitureSig(page.number, page),
         (page, bodyContext) => this.#displayList(page, bodyContext), { limit: OWED_SLICE_PAGES, focus: this.owedFocus ?? null,
           bodyChanged: (page, stamp) => displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], stamp),
+          slotsOf: (page) => this.furnitureSlots(page.number, page),
           owedToo: true, bodyContext: `${this.closureDeferred?.residentSrcRev ?? this.srcRev}/${this.pages.length}` });
       if (patches.length && this.onAsyncPatches) {
         this.rev++;
@@ -4174,10 +4186,10 @@ export class CheckpointEngine {
   #displayList(page, bodyContext) {
     const blocks = this.blocksById;
     const noted = this.currentSpecs;
-    const { choice, sig } = this.#validatedFurniture(page.number, page);
+    const { choice, sig, slots } = this.#validatedFurniture(page.number, page);
     // (the slots this list does not describe: web/app.js furnitureHolds)
     const unknown = (which) => this.opening || !choice[which] || choice[which].entry?.[`${which}g`] ? which : '';
-    return buildDisplayList(page, {
+    const dl = buildDisplayList(page, {
       geometry: this.geometry,
       chunks: this.chunks,
       opening: !!this.opening,
@@ -4193,5 +4205,8 @@ export class CheckpointEngine {
       pageSpec: noted?.pages[page.number - 1] === page ? noted.specs[page.number - 1] : null,
       bodyContext,
     });
+    // (what it draws of the head, foot and folio, furnitureSlots; not sent)
+    Object.defineProperty(dl, 'hfSlots', { value: slots, enumerable: false });
+    return dl;
   }
 }

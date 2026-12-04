@@ -64,6 +64,17 @@ function blockIdsOn(page) {
   return ids;
 }
 
+/** The first page that holds one of the edited blocks (`dirtySource`), or null. */
+export function editFocusPage(pages, dirtySource) {
+  if (!dirtySource?.size) return null;
+  for (const page of pages) {
+    const here = blockIdsOn(page);
+    const [few, many] = dirtySource.size <= here.size ? [dirtySource, here] : [here, dirtySource];
+    for (const id of few) if (many.has(id)) return page.number;
+  }
+  return null;
+}
+
 export function editPageRenderIds(blocks, pages, dirtySource, { includeAdjacent = false } = {}) {
   // Only the document's own blocks tie pages together. A draw can also name
   // something every page carries (the running head's source): counted as a

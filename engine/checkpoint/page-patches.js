@@ -15,6 +15,25 @@ export const EAGER_PAGES = EAGER !== undefined && EAGER !== '' && Number(EAGER) 
 // What the viewers show of a page: the hash of the list they were last sent
 // for its number. Kept on a page whose own list is not built yet (`owed`).
 const shownOf = (page) => (page.owed && page.owed.number === page.number ? page.owed.hash : page.dl?.hash);
+// … and what that list draws of the page's head, foot and folio
+// (engine-v3.js furnitureSlots), when it is known.
+const shownSlotsOf = (page) => (page.owed && page.owed.number === page.number ? page.owed.slots : page.dl?.hfSlots) ?? null;
+
+/**
+ * What of the head, foot and folio the viewers show (`shown`) a page no
+ * longer has (`now`, engine-v3.js furnitureSlots): 'h' and 'f' for a slot that
+ * drew something and now draws something else or nothing, '#' for a
+ * provisional folio that the page now numbers otherwise or not at all, with
+ * nothing in its foot. A foot that now draws (its band or entry) brings its
+ * own folio with the page's list.
+ */
+function withdrawnSlots(shown, now) {
+  if (!shown || !now) return '';
+  let gone = '';
+  for (const which of ['h', 'f']) if (shown[which] && shown[which] !== '-' && shown[which] !== now[which]) gone += which;
+  if (shown.folio && shown.folio !== now.folio && now.f === '-') gone += '#';
+  return gone;
+}
 
 /** Whether any page's display list is still to be built and sent. */
 export function pagesOwed(pages) {
@@ -32,10 +51,19 @@ export function pagesOwed(pages) {
  * already owed are left to the pump unless `owedToo` (the pump's own call):
  * a keystroke that follows one which moved every page builds its own page,
  * not three more of the pages still on their way.
+ *
+ * With `slotsOf` (engine-v3.js furnitureSlots), an owed page whose head,
+ * foot or folio on screen is no longer the page's gets them taken away now
+ * (`withdraw-furniture`: the slots, and the hash of the list they are taken
+ * from; web/app.js withdrawFurniturePatches), not with its list after the
+ * typing pauses: the bands of an exact PDF of the source before the key went
+ * from the edited sheet, and stayed on the eight sheets after the first four
+ * until the pump (Astra round 8: a head of the source before, 306 to 681 ms).
  */
 export function buildPagePatches(pages, prevPages, hfSig, displayList,
-  { limit = Infinity, focus = null, owedToo = false, bodyContext, bodyChanged } = {}) {
+  { limit = Infinity, focus = null, owedToo = false, bodyContext, bodyChanged, slotsOf = null } = {}) {
   const prevHashes = new Map(prevPages.map((p) => [p.number, shownOf(p)]));
+  const prevSlots = slotsOf ? new Map(prevPages.map((p) => [p.number, shownSlotsOf(p)])) : null;
   const patches = [];
   const dirtyPages = [];
   const sigOf = typeof hfSig === 'function' ? hfSig : () => hfSig;
@@ -61,7 +89,22 @@ export function buildPagePatches(pages, prevPages, hfSig, displayList,
   }
   for (const page of pages) {
     if (later?.has(page)) {
-      if (!owed(page)) page.owed = { number: page.number, hash: prevHashes.get(page.number) ?? null };
+      if (!owed(page)) {
+        page.owed = { number: page.number, hash: prevHashes.get(page.number) ?? null };
+        if (prevSlots) page.owed.slots = prevSlots.get(page.number) ?? null;
+      }
+      const shown = page.owed.slots;
+      const showing = !!shown && (shown.h !== '-' || shown.f !== '-' || !!shown.folio);
+      const now = slotsOf && showing && page.owed.hash != null ? slotsOf(page) : null;
+      const gone = withdrawnSlots(shown, now);
+      if (gone) {
+        patches.push({ type: 'withdraw-furniture', page: page.number, slots: gone, shown: page.owed.hash,
+          ...(now.since ? { since: now.since } : {}) });
+        // (what the viewers show now: that list without those slots)
+        page.owed.hash = `${page.owed.hash}~${gone}`;
+        page.owed.slots = { h: gone.includes('h') ? '-' : shown.h, f: gone.includes('f') ? '-' : shown.f,
+          folio: gone.includes('#') ? '' : shown.folio };
+      }
       continue;
     }
     if (stale(page)) page.dl = displayList(page, bodyContext);

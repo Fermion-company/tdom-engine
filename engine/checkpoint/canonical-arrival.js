@@ -13,6 +13,8 @@ import { betweenUpdates, mapCurrent, rootKey } from './header-scheduler.js';
 import { floatProbe, HF_FOLIO, HF_PARITY, HF_UNESTABLISHED, probeContext } from './page-metadata.js';
 import { formatFolio } from './util/tex.js';
 import { walkItemRuns } from './util/galley.js';
+import { projectPackageText } from './rescue-classifier.js';
+import { stripComments } from './safety.js';
 
 const PAPER_EPSILON_PT = 0.5;
 
@@ -474,6 +476,98 @@ function markCutPages(binding, map) {
   binding.gen.cutMarked = true;
 }
 
+// A head or foot that prints the project's job name (or its file's) prints
+// another one outside the project's own compile: the resident typesets under
+// `driver` (boot-root.js), the canonical compile under `canon` (canonical.js
+// #runLatex). A band cut from the canonical PDF after a key showed "canon |
+// 2 North Basin" where LuaLaTeX prints "field-survey | 2 North Basin" (Astra
+// round 8). A Build the host imports is the project's own compile.
+const RESIDENT_JOB = 'driver';
+const JOB_NAME_RE = /\\(?:jobname|c_sys_jobname_str)(?![A-Za-z@_:])/;
+const FILE_NAME_RE = /\\(?:CurrentFile(?:Path)?(?:Used)?|currfile[a-z]*)(?![A-Za-z@])/;
+const NO_NAMES = Object.freeze({ job: false, file: false });
+const blockNames = new WeakMap(); // a block -> { text, use }
+
+function textNames(text) {
+  if (!JOB_NAME_RE.test(text) && !FILE_NAME_RE.test(text)) return NO_NAMES;
+  const clean = stripComments(text);
+  return { job: JOB_NAME_RE.test(clean), file: FILE_NAME_RE.test(clean) };
+}
+
+/** Whether the project's source names its job (`job`: \jobname) or its file
+ * (`file`: \CurrentFile, currfile's \currfilename …): its preamble, the
+ * packages that loads from the project, and its blocks (the files it
+ * includes among them), each read once. */
+export function namesUsed(engine) {
+  const preamble = engine.lastPreamble ?? engine.bootPreamble ?? null;
+  // (a document not split into blocks yet: its whole source)
+  if (preamble == null) return textNames(engine.getSource?.() ?? '');
+  let head = engine.hfPreambleNames;
+  if (head?.preamble !== preamble || head.docDir !== engine.docDir) {
+    let text = preamble;
+    try {
+      text += '\n' + projectPackageText(preamble, engine);
+    } catch {
+      // (a package that cannot be read names nothing we can see)
+    }
+    engine.hfPreambleNames = head = { preamble, docDir: engine.docDir, use: textNames(text) };
+  }
+  let { job, file } = head.use;
+  for (const block of Array.isArray(engine.blocks) ? engine.blocks : []) {
+    if (job && file) break;
+    const text = block?.text ?? '';
+    let memo = blockNames.get(block);
+    if (memo?.text !== text) blockNames.set(block, memo = { text, use: textNames(text) });
+    job ||= memo.use.job;
+    file ||= memo.use.file;
+  }
+  return job || file ? { job, file } : NO_NAMES;
+}
+
+const residentJobSlots = new WeakMap(); // a slot's items -> whether their text shows RESIDENT_JOB
+function showsResidentJob(items) {
+  if (!items || typeof items !== 'object') return false;
+  let shows = residentJobSlots.get(items);
+  if (shows === undefined) residentJobSlots.set(items, shows = slotText(items).includes(RESIDENT_JOB));
+  return shows;
+}
+
+/** Whether slot `which` of page `n` may print the name `names` says the
+ * project uses (namesUsed): it uses its file's; or its job's, and the slot's
+ * runs, typeset under `driver`, show that name, or are not there as text (no
+ * entry, a picture). */
+function slotPrintsName(engine, n, which, names) {
+  if (names.file) return true;
+  if (!names.job) return false;
+  const entry = engine.hf?.get(n);
+  return !entry || !!entry[`${which}g`] || showsResidentJob(entry[which]);
+}
+
+/** Whether page `n` may print, in its head or foot, the name a compile under
+ * another name than the project's gets wrong (`names`: what the project used
+ * when the picture was made; null when it was made under the project's own
+ * name). */
+export function printsOtherName(engine, n, names) {
+  return !!names && (names.job || names.file) && ['h', 'f'].some((which) => slotPrintsName(engine, n, which, names));
+}
+
+/** Whether entry slot `which` (both when none is named) of page `n` prints
+ * the resident's job name for the project's: its runs show `driver` and the
+ * project names its job. Withheld (entryShown), as a head the runs could not
+ * establish is. */
+function entryPrintsResidentJob(engine, entry, which) {
+  if (!entry) return false;
+  if (!(which ? [which] : ['h', 'f']).some((slot) => showsResidentJob(entry[slot]))) return false;
+  return namesUsed(engine).job;
+}
+
+/** The names a picture of the furniture made now, outside the project's own
+ * compile, may print wrong (printsOtherName): furniture-render.js. */
+export function namesNow(engine) {
+  const names = namesUsed(engine);
+  return names.job || names.file ? names : null;
+}
+
 /**
  * F3: a canonical generation of the source the resident layout is of binds,
  * at its arrival or once that layout agrees with it, each page to its
@@ -498,9 +592,13 @@ export function bindCanonicalFurniture(engine, info, { noteSpecs, asyncRepaginat
   const prior = engine.hfBindings?.get(info.id);
   const breaks = layoutBreaks(noted.pages);
   if (prior && prior.gen.layoutSig === noted.sig && prior.gen.breaks === breaks && prior.gen.root === root) return prior;
+  // (what the project names that this generation's pages print otherwise:
+  // one compiled under the renderer's own job name, not an imported Build)
+  const renamed = engine.canonical.typesetUnderOwnName?.(info.id) ?? true;
   const gen = {
     id: info.id, rev: info.rev, srcHash: engine.canonical.compilationIdentity(source).srcHash, srcLength: source.length,
     root, layoutSig: noted.sig, breaks, folioCut: folioUnknownFrom(engine), filled: false,
+    names: renamed ? namesNow(engine) : null,
   };
   const binding = { gen, pages: new Map(), layout: noted.pages, checking: true };
   const geometry = geometryKey(engine.geometry);
@@ -872,6 +970,9 @@ export function bandShown(engine, page, meta, which = meta?.which ?? null) {
   const rec = meta?.rec;
   if (rec?.render) return renderShown(engine, page, rec, which);
   if (!rec || !page || rec.n !== page.number) return false;
+  // (a page that prints the project's job or file name, cut from a PDF
+  // compiled under another: never drawn)
+  if (printsOtherName(engine, rec.n, rec.gen?.names)) return false;
   const spec = notedSpec(engine, page);
   if (!spec) return false;
   if (rec.geometry !== geometryKey(engine.geometry)) return false;
@@ -897,6 +998,8 @@ export function bandShown(engine, page, meta, which = meta?.which ?? null) {
  * source may have introduced a body dependency the old trace never saw. */
 function renderShown(engine, page, rec, which) {
   if (rec.n !== page.number || rec.geometry !== geometryKey(engine.geometry) || rec.root !== rootKey(engine)) return false;
+  // (rendered in the resident, under `driver`)
+  if (printsOtherName(engine, rec.n, rec.names)) return false;
   const spec = notedSpec(engine, page);
   if (!spec || folioKey(spec) !== folioKey(rec.spec)) return false;
   const slots = rec.apart && which ? [which] : ['h', 'f'];
@@ -922,7 +1025,9 @@ export function furnitureRenderKey(engine, spec) {
 export function entryShown(engine, page, which = null) {
   const now = notedSpec(engine, page);
   if (!now) return false;
-  const reads = entryReads(engine.hf?.get(page.number));
+  const entry = engine.hf?.get(page.number);
+  if (entryPrintsResidentJob(engine, entry, which)) return false;
+  const reads = entryReads(entry);
   if (!slotsEstablished(engine, now, reads, which)) return false;
   if (runsCurrent(engine, page)) return true;
   const made = engine.hfIdentity;
@@ -1118,7 +1223,7 @@ function canonicalCurrent(engine, c) {
  * left both slots empty where its style draws, and its own source is the
  * engine's (F5: the canonical page is looked at). */
 export function cutWanted(engine, rec, page) {
-  if (!page) return false;
+  if (!page || printsOtherName(engine, rec.n, rec.gen?.names)) return false;
   const entry = engine.hf?.get(rec.n);
   if (rec.graphic ?? !!(entry?.hg || entry?.fg)) return bandShown(engine, page, { rec }, 'h') || bandShown(engine, page, { rec }, 'f');
   // (a page whose own text the job cannot number shows its source's bands, F7)

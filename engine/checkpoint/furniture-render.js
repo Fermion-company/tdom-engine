@@ -9,7 +9,8 @@ import { HF_PARITY, hfRenderBody } from './page-metadata.js';
 import { fnv1a } from '../hash.js';
 import { betweenUpdates, mapCurrent, rootKey } from './header-scheduler.js';
 import {
-  bandInk, bandShown, bandsApart, cutWanted, folioUnknownFrom, furnitureBands, furnitureReadsEstablished, furnitureRenderKey, geometryKey, svgInkRows,
+  bandInk, bandShown, bandsApart, cutWanted, folioUnknownFrom, furnitureBands, furnitureReadsEstablished, furnitureRenderKey, geometryKey,
+  namesNow, printsOtherName, svgInkRows,
 } from './canonical-arrival.js';
 
 // Furniture rendered from the current source (docs/10 §10.7a, audit/scratch
@@ -375,10 +376,14 @@ export function furnitureRenderWanted(engine) {
   const tries = engine.hfRenderTries ?? new Map();
   const wanted = [];
   let contexts, historical;
+  // (a page that prints the project's job or file name prints the
+  // resident's: a render of it is never drawn, canonical-arrival.js)
+  const names = namesNow(engine);
   for (const page of engine.pages) {
     const n = page.number;
     const entry = engine.hf?.get(n);
     if (n >= cut && (!runs || ![entry?.hr, entry?.fr].some((bits) => furnitureReadsEstablished(engine, bits, n)))) continue;
+    if (printsOtherName(engine, n, names)) continue;
     const spec = noted.specs[n - 1];
     if (!spec || spec.style === 'empty') continue;
     const pair = (key) => {
@@ -509,6 +514,8 @@ export async function renderFurniture(engine, helpers) {
     if (!(await betweenUpdates(engine, current))) return 'superseded';
     finished = true;
     let staged = 0;
+    // (what the project names that the resident prints otherwise: renderShown)
+    const names = namesNow(engine);
     for (const n of pages) {
       const svg = svgs.get(n);
       if (typeof svg !== 'string') continue;
@@ -518,7 +525,7 @@ export async function renderFurniture(engine, helpers) {
       const rec = {
         render: true, n, spec: noted.specs[n - 1], key: renderKey(engine, noted.specs[n - 1]), geometry, root,
         extent: runs ? { h: hfSlotExtent(entry?.h, 'h', geo), f: hfSlotExtent(entry?.f, 'f', geo) } : null,
-        gen: { render: true, rev, root },
+        gen: { render: true, rev, root }, names,
       };
       const evidence = slots.map((slot) => trace.get(`${n}:${slot}`));
       rec.deps = { h: evidence[0]?.deps, f: evidence[1]?.deps };

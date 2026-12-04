@@ -251,15 +251,8 @@ test('the booklet: the typed sheet gets the head and foot of the exact paper of 
   assert.equal(bandOf(sheet(), 'f'), null, 'no foot band after the failed compile');
 });
 
-// The same after a Build (the comment's report: the app's Build, imported as
-// the exact paper of the source, then 20 keys at 300 ms), in the production
-// server: the bands of the Build's PDF go with the first key, and the exact
-// paper of the typed source brings its own back.
-test('after a Build, the head and foot come back with the exact paper of the typed source (production server)', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
-  const project = mkdtempSync(path.join(tmpdir(), 'tdom-hf-return-build-'));
-  t.after(() => rmSync(project, { recursive: true, force: true }));
-  const filePath = path.join(project, 'main.tex');
-  writeFileSync(filePath, article);
+/** The production server (server.js) on a free port, stopped after the test. */
+async function startServer(t, project) {
   const reservation = createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -294,30 +287,50 @@ test('after a Build, the head and foot come back with the exact paper of the typ
     assert.equal(child.exitCode, null, log);
     await sleep(100);
   }
-  await request('/open', { filePath, projectRoot: project, text: article });
-  await idle();
-  // the Build: lualatex twice, with -recorder and SyncTeX, as the app's latexmk run
+  return { origin, request, idle };
+}
+
+/** The app's Build of `mainFile` (lualatex twice, with -recorder and SyncTeX,
+ * as its latexmk run), imported as the exact paper of the source. */
+async function buildAndImport(request, project, mainFile) {
   const t0 = Date.now();
   for (let i = 0; i < 2; i++) {
-    spawnSync('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-file-line-error', '-synctex=1', '-recorder', 'main.tex'], { cwd: project });
+    spawnSync('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-file-line-error', '-synctex=1', '-recorder', mainFile], { cwd: project });
   }
+  const job = mainFile.replace(/\.tex$/, '');
   const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
   const desc = (file) => ({ path: file, sha256: hash(file) });
   const requestId = 'build:' + Date.now();
-  const lease = await request('/canonical/build-lease/acquire', { requestId, projectRoot: project, mainFile: 'main.tex' });
+  const lease = await request('/canonical/build-lease/acquire', { requestId, projectRoot: project, mainFile });
   assert.ok(lease?.ok, JSON.stringify(lease));
   const imported = await request('/canonical/build-import', { identity: lease.identity, canonicalBuild: {
     schemaVersion: 1, requestId, token: lease.token,
     profile: { runner: 'latexmk', requestedEngine: 'lualatex', effectiveEngine: 'lualatex', synctex: true, interaction: 'nonstopmode',
-      haltOnError: true, fileLineError: true, extraArgs: [], mainFile: 'main.tex' },
+      haltOnError: true, fileLineError: true, extraArgs: [], mainFile },
     provenance: { inputProof: 'build-fls', dynamicInputs: false, unknownInputs: [], systemInputsStable: true },
     metrics: { durationMs: Date.now() - t0 },
-    artifacts: { pdf: desc(path.join(project, 'main.pdf')), synctex: { ...desc(path.join(project, 'main.synctex.gz')), compression: 'gzip' },
-      fls: desc(path.join(project, 'main.fls')), aux: [{ ...desc(path.join(project, 'main.aux')), ext: 'aux', logicalName: 'main.aux' }] },
-    inputs: [desc(filePath)],
+    artifacts: { pdf: desc(path.join(project, `${job}.pdf`)), synctex: { ...desc(path.join(project, `${job}.synctex.gz`)), compression: 'gzip' },
+      fls: desc(path.join(project, `${job}.fls`)), aux: [{ ...desc(path.join(project, `${job}.aux`)), ext: 'aux', logicalName: `${job}.aux` }] },
+    inputs: [desc(path.join(project, mainFile))],
   } });
   await request('/canonical/build-lease/release', { requestId, token: lease.token });
   assert.ok(imported?.adopted, JSON.stringify(imported));
+  return path.join(project, `${job}.pdf`);
+}
+
+// The same after a Build (the comment's report: the app's Build, imported as
+// the exact paper of the source, then 20 keys at 300 ms), in the production
+// server: the bands of the Build's PDF go with the first key, and the exact
+// paper of the typed source brings its own back.
+test('after a Build, the head and foot come back with the exact paper of the typed source (production server)', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+  const project = mkdtempSync(path.join(tmpdir(), 'tdom-hf-return-build-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const filePath = path.join(project, 'main.tex');
+  writeFileSync(filePath, article);
+  const { origin, request, idle } = await startServer(t, project);
+  await request('/open', { filePath, projectRoot: project, text: article });
+  await idle();
+  await buildAndImport(request, project, 'main.tex');
   await idle();
   const sheet1 = async () => {
     const doc = await request('/doc');
@@ -354,4 +367,192 @@ test('after a Build, the head and foot come back with the exact paper of the typ
   assertLuaLaTeXBands(path.join(project, 'lualatex'), pdf, doc.source, 1, doc.geometry);
   await request('/edit', { start: at, end: at, text: 'y' });
   assert.equal(bandOf((await sheet1()).dl, 'h'), null, 'the next key takes the head away again');
+});
+
+// Astra round 8, 1: the field book of twelve sheets (KOMA's head with its
+// rule, the section mark in it: F5), with the bands of the exact paper of the
+// typed source on every sheet. An s added to the title on sheet 10 answered
+// with sheets 1–4: each band had expired, so every sheet needed its list, and
+// the four nearest the first went first. Sheet 10 kept its old head and body
+// until the pump (306 ms; ca21f57 24 ms), and the others their old bands. The
+// reply now sends sheet 10 and takes the bands off the other sheets (the
+// viewer's own report transaction, web/app.js withdrawFurniturePatches).
+const SITES = ['Alder Ridge', 'Beach Road', 'Canal Basin', 'Ditch Lane', 'Edge Farm', 'Ford End', 'Grove Wood', 'Hill Park',
+  'Island Reach', 'Willow Bank', 'Lake View', 'Mill Bridge'];
+const fieldBook = String.raw`\documentclass[twoside,headsepline]{scrartcl}
+\usepackage[automark]{scrlayer-scrpage}
+\clearpairofpagestyles
+\automark{section}
+\ihead{\headmark}
+\ofoot{Survey \pagemark}
+\pagestyle{scrheadings}
+\begin{document}
+` + SITES.map((site) => String.raw`\section{${site}}
+The team inspected the gauge and recorded the water level at ${site}.
+
+The field card lists the site reference and the date of the visit.
+`).join('\n\\clearpage\n') + String.raw`\end{document}
+`;
+
+test('a key in the title of sheet 10 answers with sheet 10 and takes the bands of the source before it off every other sheet at once', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+  const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
+  const { drain } = await import('../tools/harness.mjs');
+  const { eventViewer } = await import('./helpers/provisional-viewer.js');
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-focus-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  engine.canonical.idleMs = 900;
+  engine.canonical.cooldownFactor = 0;
+  const settled = async () => {
+    const until = Date.now() + 300_000;
+    while (Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev)) await sleep(40);
+    await drain(engine, 120_000);
+  };
+  await engine.open(fieldBook);
+  await settled();
+  // prose typed on sheet 1; the exact paper of that source gives every sheet its bands
+  let at = engine.getSource().indexOf('water level') + 'water level'.length;
+  await engine.edit(at, at, 's');
+  await settled();
+  const banded = () => engine.getDisplayLists().filter((dl) => bandOf(dl, 'h') && bandOf(dl, 'f')).length;
+  for (const until = Date.now() + BACK_MS; Date.now() < until && banded() < SITES.length;) await sleep(20);
+  await drain(engine, 120_000);
+  const lists = engine.getDisplayLists();
+  assert.equal(lists.length, SITES.length);
+  assert.equal(banded(), SITES.length, 'every sheet draws the bands of the exact paper of the typed source');
+  const generation = bandOf(lists[9], 'h').hfGeneration;
+  // (what a viewer holds: the lists as the stream delivers them)
+  const viewer = eventViewer(JSON.parse(JSON.stringify(lists)));
+  t.after(() => viewer.teardown());
+
+  at = engine.getSource().indexOf('\\section{Willow Bank') + '\\section{Willow Bank'.length;
+  const report = await engine.edit(at, at, 's');
+  const patches = JSON.parse(JSON.stringify(report.patches));
+  t.diagnostic(`reply: ${patches.map((p) => `${p.type === 'replace-page' ? 'replace' : p.type} ${p.page}${p.slots ? ` ${p.slots}` : ''}`).join(', ')}`);
+  const ten = patches.find((p) => p.type === 'replace-page' && p.page === 10)?.displayList;
+  assert.ok(ten, 'the reply sends sheet 10');
+  assert.ok(ten.commands.filter((c) => c.op === 'glyphs' && c.src !== '_hf').map((c) => c.text).join('').replace(/\s+/g, '').includes('WillowBanks'),
+    'sheet 10 shows the title as typed');
+  assert.equal(bandOf(ten, 'h') ?? bandOf(ten, 'f'), null, 'and no band of the source before it');
+  viewer.receivePreviewEvent({ kind: 'update', documentEpoch: 1, report: { rev: 3, srcRev: 3, stats: { pageCount: SITES.length }, patches } });
+  for (let n = 1; n <= SITES.length; n++) {
+    const held = viewer.provisionalDisplayLists.get(n);
+    assert.ok(!held.commands.some((c) => c.op === 'chunk' && c.hfGeneration === generation),
+      `sheet ${n} in the viewer draws no band of the exact paper of the source before the key`);
+  }
+});
+
+// Astra round 8, 2: a head that prints \jobname (`field-survey.tex`; fancyhdr
+// with its rule, the section mark beside it). The canonical compile runs
+// under `canon` and the resident under `driver`: after a key in the prose,
+// the band cut from the exact paper of the typed source showed "canon —
+// Survey methods" where LuaLaTeX prints "field-survey — Survey methods", and
+// the resident's own head on sheet 3 showed "driver — Field measurements"
+// (ca21f57 too). Neither is drawn: the head waits for the project's own
+// compile (a Build), the foot and folio stay.
+const printsJob = String.raw`\documentclass{article}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{#1}}
+\fancyhead[L]{\texttt{\jobname} --- \leftmark}
+\fancyfoot[C]{Sheet \thepage}
+\begin{document}
+\section{Survey methods}
+${lorem('a', 30)}
+
+${lorem('b', 20)} riverbank ${lorem('c', 10)}
+
+\section{Field measurements}
+${lorem('d', 40)}
+\end{document}
+`;
+const furnitureText = (dl) => dl.commands.filter((c) => c.src === '_hf' && c.op === 'glyphs').map((c) => c.text).join('');
+
+test('a head that prints the job name is never drawn from a compile under another name', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+  const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
+  const { drain } = await import('../tools/harness.mjs');
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-'));
+  const project = path.join(root, 'project');
+  mkdirSync(project);
+  writeFileSync(path.join(project, 'field-survey.tex'), printsJob);
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: project, sourceDir: project });
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  engine.canonical.idleMs = 900;
+  engine.canonical.cooldownFactor = 0;
+  const landed = new Map();
+  const report = engine.canonical.onResult;
+  engine.canonical.onResult = (info) => {
+    const rev = info.error ? info.errorRev : info.rev;
+    if (!landed.has(rev)) landed.set(rev, { at: Date.now(), error: !!info.error });
+    return report?.(info);
+  };
+  await engine.open(printsJob, 'field-survey.tex');
+  for (const until = Date.now() + 300_000; Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev);) await sleep(40);
+  await drain(engine, 120_000);
+  const at = engine.getSource().indexOf('riverbank') + 'riverbank'.length;
+  await engine.edit(at, at, 's');
+  const arrived = await exactOf(engine, landed);
+  await drain(engine, 120_000);
+  while (Date.now() < arrived + BACK_MS) await sleep(50);
+  const info = engine.canonical.info();
+  assert.equal(info.rev, engine.srcRev);
+  // (what a band of it would print: the compile's own name)
+  const pdf = path.join(root, 'canonical.pdf');
+  writeFileSync(pdf, engine.canonical.pdfBytes(info.id));
+  const lists = engine.getDisplayLists();
+  assert.ok(lists.length >= 3, `${lists.length} sheets`);
+  assert.match(bandLines(pdf, 2, engine.geometry).h.join(' '), /canon/, 'the exact paper of the typed source prints its own job name');
+  for (const dl of lists) {
+    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
+    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
+    assert.ok(dl.commands.some((c) => c.op === 'folio' || (c.src === '_hf' && c.hfSlot === 'f')), `sheet ${dl.page} keeps its foot or folio`);
+  }
+});
+
+// The same head after a Build: the Build is the project's own compile, its
+// bands print the project's name and are drawn; after a key, the exact paper
+// of the typed source (compiled under `canon`) brings none back.
+test('after a Build, a head that prints the job name is drawn from the Build, and from no compile under another name (production server)', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+  const project = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-build-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const filePath = path.join(project, 'field-survey.tex');
+  writeFileSync(filePath, printsJob);
+  const { origin, request, idle } = await startServer(t, project);
+  await request('/open', { filePath, projectRoot: project, text: printsJob });
+  await idle();
+  const built = await buildAndImport(request, project, 'field-survey.tex');
+  await idle();
+  const sheet = async (n) => {
+    const doc = await request('/doc');
+    return { doc, dl: doc.pages[n - 1] };
+  };
+  let state = await sheet(1);
+  for (const until = Date.now() + BACK_MS; Date.now() < until && !bandOf(state.dl, 'h'); await sleep(100)) state = await sheet(1);
+  assert.ok(bandOf(state.dl, 'h'), 'the Build\'s head band is drawn on sheet 1');
+  assert.match(bandLines(built, 1, state.doc.geometry).h.join(' '), /field-survey/, 'the Build prints the project\'s name');
+  const at = printsJob.indexOf('riverbank') + 'riverbank'.length;
+  await request('/edit', { start: at, end: at, text: 's' });
+  let arrived = null;
+  for (const until = Date.now() + 300_000; Date.now() < until; await sleep(50)) {
+    state = await sheet(1);
+    const c = state.doc.canonical;
+    if (arrived === null && c?.rev === state.doc.layoutSrcRev && !c.error) arrived = Date.now();
+    if (arrived !== null && Date.now() > arrived + BACK_MS) break;
+  }
+  assert.ok(arrived !== null, 'the exact paper of the typed source landed');
+  const pdf = path.join(project, 'canonical.pdf');
+  writeFileSync(pdf, Buffer.from(await (await fetch(`${origin}/canonical.pdf?c=${state.doc.canonical.id}`)).arrayBuffer()));
+  assert.match(bandLines(pdf, 1, state.doc.geometry).h.join(' '), /canon/, 'it prints its own job name');
+  for (const dl of state.doc.pages) {
+    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
+    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
+  }
 });
