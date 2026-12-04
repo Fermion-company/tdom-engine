@@ -94,13 +94,12 @@ async function openWithHead(t, text) {
   return { engine, head };
 }
 
-// What typing in the running text does to a head with a rule, as it is
-// (tex64-internal #139 stays open): the band the opening's exact page drew
-// goes with the first key, as in ca21f57, and is drawn again only when a
-// check of the typed source proves it. Measured in Astra audit 5's round, on
-// ca21f57 and here alike: no key of the 12 had the band, nor had the sheet
-// 180 s after the exact paper of the typed source landed. While a band the
-// sheet had shown was kept, it stayed through the keys.
+// What typing in the running text does to a head with a rule: the band the
+// opening's exact page drew goes with the first key, as in ca21f57, and is
+// drawn again from the exact paper of the typed source when it lands
+// (furniture-return.test.js; in ca21f57 the sheet still had none 180 s after
+// it landed, tex64-internal #139). While a band the sheet had shown was kept,
+// it stayed through the keys.
 test('a head band with a rule goes with the first key typed in the running text, as in ca21f57', { skip: !texReady && 'lualatex not installed' }, async (t) => {
   const text = String.raw`\documentclass{article}
 \usepackage{fancyhdr}

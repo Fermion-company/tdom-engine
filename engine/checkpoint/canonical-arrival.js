@@ -438,13 +438,40 @@ function fillFingerprints(binding, map, geo) {
     rec.extent = geo ? { h: hfSlotExtent(entry?.h, 'h', geo), f: hfSlotExtent(entry?.f, 'f', geo) } : null;
     rec.graphic = !!(entry?.hg || entry?.fg);
     rec.c53 = c53.has(n);
-    const unresolved = ['h', 'f'].some((which) => Number.isInteger(rec.reads?.[which]) && (rec.reads[which] & HF_UNESTABLISHED));
-    // A bridged page may already show correct runs. Its own canonical
-    // bands let the viewer replace that furniture over retained paper.
-    rec.inkCandidate = !rec.graphic && (unresolved ||
-      (rec.spec?.state?.bridged || emptyEntry(entry)) && (rec.spec?.style !== 'empty' || rec.spec?.fl === 'p'));
+    rec.inkCandidate = inkCandidate(rec, entry);
   }
   binding.gen.filled = true;
+}
+
+/** F5: whether a page's canonical bands are looked at for ink: its entry
+ * does not draw, and its runs left a slot unresolved, or both empty where
+ * its style draws. A bridged page may already show correct runs. Its own
+ * canonical bands let the viewer replace that furniture over retained paper. */
+function inkCandidate(rec, entry) {
+  if (entry?.hg || entry?.fg) return false;
+  const reads = entryReads(entry);
+  const unresolved = ['h', 'f'].some((which) => Number.isInteger(reads?.[which]) && (reads[which] & HF_UNESTABLISHED));
+  return unresolved || !!((rec.spec?.state?.bridged || emptyEntry(entry)) && (rec.spec?.style !== 'empty' || rec.spec?.fl === 'p'));
+}
+
+/**
+ * The pages of a binding whose own runs job never ran are cut by what the
+ * map of its layout says of them. An edit that changes no page's spec (text
+ * typed into a paragraph) runs no header job (header-scheduler.js
+ * scheduleHeaders: the map is the runs of the layout already), so no map of
+ * the binding's revision lands and fillFingerprints never runs for it: a page
+ * whose runs left its head unresolved (F5) was cut for no generation after
+ * the first, and its head and foot stayed off the sheet after the exact paper
+ * of the source landed (tex64-internal #139). The map of the same specs and
+ * root decides which pages draw or are looked at for ink, as the job of this
+ * revision would; it fills nothing a page of another source is judged by
+ * (rec.fp, rec.reads, rec.extent stay unknown): such a band is drawn only
+ * while the engine holds its own source (bandShown, cutWanted).
+ */
+function markCutPages(binding, map) {
+  if (binding.gen.filled || binding.gen.cutMarked) return;
+  for (const [n, rec] of binding.pages) rec.inkCandidate = inkCandidate(rec, map.get(n));
+  binding.gen.cutMarked = true;
 }
 
 /**
@@ -486,7 +513,10 @@ export function bindCanonicalFurniture(engine, info, { noteSpecs, asyncRepaginat
     });
   }
   const made = engine.hfIdentity;
-  if (mapCurrent(engine, noted) && made?.rev === info.rev) fillFingerprints(binding, engine.hf, engine.geometry);
+  if (mapCurrent(engine, noted)) {
+    if (made?.rev === info.rev) fillFingerprints(binding, engine.hf, engine.geometry);
+    else markCutPages(binding, engine.hf);
+  }
   // (the same generation's bands, cut for its previous layout, are the same
   // pixels of the same sheets: they stand for this binding's pages)
   if (prior) {
@@ -951,7 +981,8 @@ export function provisionalFolio(engine, page) {
 
 /**
  * The header job of a layout has landed (header-scheduler.js): the bindings
- * of that very source, layout and root get their fingerprints, once. Nothing
+ * of that very source, layout and root get their fingerprints, once; those of
+ * another source of that layout and root, the pages to cut (markCutPages). Nothing
  * else is decided here: the predicates above are evaluated every time a page
  * is built, so a band hidden while its page's fingerprint differed is drawn
  * again when it returns (audit/scratch r9 restore).
@@ -960,8 +991,9 @@ export function furnitureLanded(engine, noted, { map = engine.hf, identity = eng
   if (identity) identity.geometry ??= geometryKey(engine.geometry);
   for (const binding of engine.hfBindings?.values() ?? []) {
     const gen = binding.gen;
-    if (gen.filled || !identity || gen.layoutSig !== identity.sig || gen.rev !== identity.rev || gen.root !== identity.root) continue;
-    fillFingerprints(binding, map, engine.geometry);
+    if (gen.filled || !identity || gen.layoutSig !== identity.sig || gen.root !== identity.root) continue;
+    if (gen.rev === identity.rev) fillFingerprints(binding, map, engine.geometry);
+    else markCutPages(binding, map);
   }
 }
 
