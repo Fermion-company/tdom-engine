@@ -160,3 +160,103 @@ test('without KKluaverb, or with a \\KKcodeS a \\KKverb literal holds, the book 
   const held = await g.open(book('\\usepackage{KKluaverb}', String.raw`\KKverb|\KKcodeS| ${HOOK} \KKcodeE`));
   assert.ok(held?.some((reason) => /shipout|output-hook/.test(reason)), String(held));
 });
+
+// Astra round 9: a load TeX does not make, or a file the gates do not read,
+// leaves the reading uncertain, and the printed REVIEW COPY stamp was lost.
+test('KKluaverb counts as loaded only where the load is made whenever the document is compiled', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tdom-kkluaverb-load-'));
+  try {
+    const write = (name, text) => {
+      mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      writeFileSync(path.join(dir, name), text);
+    };
+    write('styles/main.sty', '\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{main}\n\\RequirePackage{\n  xcolor,% colour\n  KKluaverb,\n  tikz\n}\n');
+    write('exampleprint.sty', '\\RequirePackage{KKluaverb}\n');
+    write('inspection.sty', '\\ProvidesPackage{inspection}\n\\endinput\nAn example for the training edition:\n\\usepackage{KKluaverb}\n');
+    write('guarded.sty', '\\newif\\ifexamples\n\\ifexamples\n\\RequirePackage{KKluaverb}\n\\fi\n');
+    write('chain.sty', '\\RequirePackage{exampleprint}\n');
+    const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n${preamble}\n`, { docDir: dir });
+    assert.deepEqual(facts('\\usepackage{styles/main}'), { pairs: [] });
+    assert.deepEqual(facts('\\usepackage{chain}'), { pairs: [] });
+    assert.deepEqual(facts('\\usepackage{subfiles}\n\\usepackage{styles/main}\n\\newif\\ifshort\n\\usepackage{tikz}'), { pairs: [] });
+    for (const preamble of [
+      '\\newif\\ifshowexamples\n\\ifshowexamples\n\\usepackage{KKluaverb}\n\\fi',
+      '\\iffalse\n\\usepackage{KKluaverb}\n\\fi',
+      '\\IfFileExists{training-edition.cfg}{\\usepackage{exampleprint}}{}',
+      '\\usepackage{inspection}',
+      '\\usepackage{guarded}',
+      '\\begin{filecontents*}{x.sty}\n\\usepackage{KKluaverb}\n\\end{filecontents*}',
+      '\\def\\skip#1\\stop{}\n\\skip\n\\usepackage{KKluaverb}\n\\stop',
+      '\\csname iffalse\\endcsname\n\\usepackage{KKluaverb}\n\\fi',
+      '\\input{setup}\n\\usepackage{KKluaverb}',
+    ]) assert.equal(facts(preamble), null, preamble);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a file read through the scanner that the gates do not read leaves the reading uncertain', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tdom-kkluaverb-input-'));
+  try {
+    const write = (name, text) => {
+      mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      writeFileSync(path.join(dir, name), text);
+    };
+    write('print-options.tex', '\\KKvScanOff\n');
+    write('colours.tex', '\\definecolor{x}{gray}{0.5}\n');
+    write('figures/plain.tikz', '\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}\n');
+    write('figures/off.tikz', '\\KKvScanOff\n');
+    write('figures/lists.tex', '\\KKcodeS\n\\AddToHook{shipout}{}\n\\KKcodeE\n\\input{figures/plain.tikz}\n');
+    write('figures/runs-on.tex', '\\KKcodeS\nnever closed\n');
+    // the preamble and its packages: only \input{…} of the project's own files
+    const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n\\usepackage{KKluaverb}\n${preamble}\n`, { docDir: dir });
+    assert.deepEqual(facts('\\input{colours}'), { pairs: [] });
+    assert.equal(facts('\\input print-options'), null);
+    assert.equal(facts('\\input{print-options}'), null);
+    assert.equal(facts('\\input{missing}'), null);
+    assert.equal(facts('\\directlua{require("settings")}'), null);
+
+    // the body: a block's \input of the project's own file is read as a block is
+    const block = [String.raw`\KKcodeS`, HOOK, String.raw`\KKcodeE`].join('\n');
+    const read = (blocks) => kkluaverbLiterals(LOADED, '', blocks, { docDir: dir });
+    const chapter = (text) => ({ text, baseDir: path.join(dir, 'tex') });
+    assert.ok(read([block, String.raw`\input{figures/plain.tikz}\par`]));
+    assert.ok(read([block, chapter(String.raw`\input{\subfix{../figures/plain.tikz}}\par`)]));
+    assert.ok(read([block, String.raw`\input{figures/lists}`]), 'its own literals close in it');
+    assert.ok(read([block, String.raw`Prose on \KKverb|\input| and \KKverb|\directlua|.`]), 'no file named');
+    for (const text of [
+      String.raw`\input{figures/off.tikz}`, String.raw`\input figures/off.tikz `, chapter(String.raw`\input{\subfix{../figures/off.tikz}}`),
+      String.raw`\input{figures/runs-on}`, String.raw`\input{missing}`, String.raw`\input{\jobname.extra}`,
+      String.raw`\lstinputlisting{figures/plain.tikz}`, String.raw`\include{figures/plain.tikz} after`, String.raw`\openin5=figures/plain.tikz`,
+      String.raw`\directlua{require("settings")}`, String.raw`\begin{luacode}dofile("x.lua")\end{luacode}`,
+    ]) assert.equal(read([block, text]), null, typeof text === 'string' ? text : text.text);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the review copy documents of Astra round 9 are judged as TeX reads them', async (t) => {
+  const stamp = String.raw`\AddToHookNext{shipout/foreground}{\put(72,-48){\normalfont REVIEW COPY}}`;
+  const report = (preamble, open = '\\KKcodeS', close = '\\KKcodeE') => [
+    '\\documentclass{article}', preamble, '\\begin{document}', '\\section*{Water quality inspection}',
+    'The field team confirms the sampling plan.', '', open, stamp, close, '', 'The report is ready.', '\\end{document}', '',
+  ].join('\n');
+  const files = {
+    'exampleprint.sty': '\\RequirePackage{KKluaverb}\n',
+    'print-options.tex': '\\KKvScanOff\n',
+    'inspection.sty': '\\ProvidesPackage{inspection}\n\\endinput\n\\usepackage{KKluaverb}\n',
+  };
+  for (const preamble of [
+    '\\newif\\ifshowexamples\n\\ifshowexamples\n\\usepackage{KKluaverb}\n\\fi',
+    '\\IfFileExists{training-edition.cfg}{\\usepackage{exampleprint}}{}',
+    '\\usepackage{KKluaverb}\n\\input print-options',
+    '\\usepackage{inspection}',
+  ]) {
+    const h = harness(t, files);
+    const reasons = await h.open(report(preamble, '% \\KKcodeS', '% \\KKcodeE'));
+    assert.ok(reasons?.some((reason) => /shipout|output-hook/.test(reason)), `${preamble}: ${reasons}`);
+  }
+  const listing = harness(t, files);
+  assert.equal(await listing.open(report('\\usepackage{KKluaverb}')), null);
+  assert.equal(listing.engine.mode, 'structured');
+});

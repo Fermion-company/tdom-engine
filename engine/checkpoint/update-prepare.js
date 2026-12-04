@@ -97,7 +97,8 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     structuralEvents: rawStructuralGate.segmentEvents,
     literalEnvs: bounds.literalEnvs,
   });
-  const literals = rootLiterals && kkluaverbLiterals(engine.preGate.kkluaverb, bodyText, segs.map((seg) => seg.text));
+  const literals = rootLiterals && kkluaverbLiterals(engine.preGate.kkluaverb, bodyText,
+    segs.map((seg) => ({ text: seg.text, baseDir: seg.resourceBaseDir ?? null })), engine);
   const gateText = (blockText) => (literals ? literals.mask(blockText) : blockText);
   // (an included file made the reading uncertain: the root's body as TeX reads it)
   const rootStructuralGate = rootLiterals && !literals && rootLiterals.root !== bodyText
