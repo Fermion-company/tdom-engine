@@ -1,0 +1,122 @@
+// LuaTeX writes a form XObject (\saveboxresource, pgf's fadings under
+// tcolorbox's `most`) as a sheet that opens with the page's number and closes
+// with another. `synctex edit` reads the first sheet with the page's number,
+// so every click on that page resolved into the form's source and Jump fell
+// back to the paragraph (#149). Reverse sync reads a copy without them.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { CanonicalRenderer, writeSyncTeXWithoutForms } from '../engine/checkpoint/canonical.js';
+
+const toolsAvailable = await Promise.all(['lualatex', 'pdftops', 'pdftotext', 'pdfinfo', 'synctex'].map(cmd =>
+  promisify(execFile)(cmd, [cmd === 'lualatex' ? '--version' : '-v'], { timeout: 15_000 }).then(() => true, () => false)
+)).then(results => results.every(Boolean));
+const toolsOpts = toolsAvailable ? {} : { skip: 'LuaLaTeX/Poppler/SyncTeX tools not installed' };
+
+const dirFor = (t, prefix) => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+const header = ['SyncTeX Version:1', 'Input:1:/p/main.tex', 'Input:2:/p/fadings.code.tex',
+  'Magnification:1000', 'Unit:1', 'X Offset:0', 'Y Offset:0', 'Content:'];
+const form = (n, rows) => [`{${n}`, '[2,17:0,0:10,10,0', ...rows, ']', '}0'];
+const page = (n, rows) => [`{${n}`, '[1,1:0,0:100,100,0', ...rows, ']', `}${n}`];
+
+test('the copy leaves out every form sheet and keeps the rest byte for byte', async (t) => {
+  const dir = dirFor(t, 'tdom-form-sheets-');
+  // A form sheet long enough to span several 64 KiB inflated chunks.
+  const long = Array.from({ length: 6000 }, (_, i) => `h2,${i}:0,0:1,1,0`);
+  const kept = [
+    ...header,
+    ...page(1, ['(1,4:0,100:100,10,2', 'x1,4:50,100', ')']),
+    '!120',
+    ...page(2, ['(1,13:0,100:100,10,2', ')']),
+    'Postamble:', 'Count:9', 'Post scriptum:', '',
+  ];
+  const whole = [
+    ...header,
+    ...form(1, ['h2,17:0,0:1,1,0']), ...form(1, long),
+    ...page(1, ['(1,4:0,100:100,10,2', 'x1,4:50,100', ')']),
+    '!120',
+    ...form(2, ['h2,18:0,0:1,1,0']),
+    ...page(2, ['(1,13:0,100:100,10,2', ')']),
+    'Postamble:', 'Count:9', 'Post scriptum:', '',
+  ];
+  for (const name of ['canon-1.synctex.gz', 'canon-1.synctex']) {
+    const file = path.join(dir, name);
+    const text = whole.join('\n');
+    writeFileSync(file, name.endsWith('.gz') ? gzipSync(text) : text);
+    const target = path.join(dir, `${name}-pages.synctex.gz`);
+    assert.equal(await writeSyncTeXWithoutForms(file, target), true, name);
+    assert.equal(gunzipSync(readFileSync(target)).toString(), kept.join('\n'), name);
+    assert.equal(existsSync(`${target}.part`), false);
+  }
+});
+
+test('nothing is written when there is no form sheet or the sheets are out of order', async (t) => {
+  const dir = dirFor(t, 'tdom-form-sheets-');
+  const cases = {
+    'no form sheet': [...header, ...page(1, []), ...page(2, []), 'Postamble:', ''],
+    'nested sheet': [...header, '{1', ...form(1, []), '}1', ''],
+    'close without open': [...header, ...form(1, []), '}1', ''],
+    'unclosed sheet': [...header, ...form(1, []), '{1', 'h1,1:0,0:1,1,0'],
+  };
+  for (const [label, lines] of Object.entries(cases)) {
+    const file = path.join(dir, 'canon-2.synctex.gz');
+    writeFileSync(file, gzipSync(lines.join('\n')));
+    const target = path.join(dir, 'canon-2-pages.synctex.gz');
+    assert.equal(await writeSyncTeXWithoutForms(file, target), false, label);
+    assert.equal(existsSync(target), false, label);
+    assert.equal(existsSync(`${target}.part`), false, label);
+  }
+});
+
+const DOC = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+Aa100 this source line is long enough to wrap on the paper when it is typeset here.
+Aa101 this source line is long enough to wrap on the paper when it is typeset here.
+Aa102 this source line is long enough to wrap on the paper when it is typeset here.
+
+Aa110 this source line is long enough to wrap on the paper when it is typeset here.
+Aa111 this source line is long enough to wrap on the paper when it is typeset here.
+Aa112 this source line is long enough to wrap on the paper when it is typeset here.
+
+\newpage
+Aa200 this source line is long enough to wrap on the paper when it is typeset here.
+Aa201 this source line is long enough to wrap on the paper when it is typeset here.
+Aa202 this source line is long enough to wrap on the paper when it is typeset here.
+\end{document}
+`;
+
+test('a click on page 1 of a tcolorbox `most` document lands on its own line', toolsOpts, async (t) => {
+  const workDir = dirFor(t, 'tdom-form-sheets-canon-');
+  const c = new CanonicalRenderer({ workDir, debounceMs: 0 });
+  try {
+    const generation = await c.ensure(DOC, 1);
+    assert.equal(generation.pageCount, 2);
+    const synctex = gunzipSync(readFileSync(generation.synctex)).toString();
+    assert.match(synctex, /^\{1\n[\s\S]*?^\}0$/m, 'the compile writes form sheets before page 1');
+    for (const line of [4, 5, 6, 9, 15]) {
+      const [anchor] = await c.forwardSyncAll({ file: path.join(workDir, 'canon.tex'), line, id: generation.id });
+      assert.ok(anchor, `line ${line} is on the paper`);
+      assert.equal(anchor.page, line < 12 ? 1 : 2);
+      const hit = await c.reverseSync({ page: anchor.page, x: anchor.x, y: anchor.y, id: generation.id });
+      assert.equal(path.basename(hit?.file ?? ''), 'canon.tex', `line ${line}: ${hit?.file}`);
+      assert.equal(hit.line, line);
+    }
+    const copy = generation.pdf.replace(/\.pdf$/, '-pages.synctex.gz');
+    assert.ok(existsSync(copy), 'the copy sits beside the generation');
+    c.dispose();
+    assert.equal(existsSync(copy), false, 'dispose removes the copy');
+  } finally {
+    c.dispose();
+  }
+});

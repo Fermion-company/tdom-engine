@@ -606,3 +606,11 @@ PDF 上で編集したインライン数式は、元の文字が占める範囲�
 独立した数式では SyncTeX が返した式と段のボックスを照合する。中央揃えなら元の式の中心を保ち、左揃えなら元の書き出し位置を保つ。式全体のボックスが得られないときは、段内の印字された文字が MathLive の各文字に対応するかも確認する。左側に式番号を出す設定で段のボックスに余分な空きが含まれるときは、式番号の位置も使って段の左端を求める。左右にある式番号などの印字にかかる前に一時表示の幅を制限する。文字サイズは PDF の字幅と入力欄の同じ文字の幅から求める。根号などの入力欄が元の印字より高いときは、前後の印字との空きの半分まで使える。`\label` や `\tag` の編集用バッジは紙面に表示しない。
 
 同じ行にある別の式へ移っても、先に入力した値は新しい紙面が届くまで表示する。追加した文字をクリックすると、その文字の位置から編集を再開する。再編集を Escape で取り消すと直前に確定した値に戻る。ページの差し替え時にはそのページの一時表示とサイズ監視を解除する。
+
+## 10.12b form XObject を持つ文書の reverse SyncTeX
+
+LuaTeX は form XObject（`\saveboxresource`、`\usepackage[most]{tcolorbox}` で pgf が宣言する fading）を、そのとき組んでいるページの番号で開き、別の番号（`}0`）で閉じる sheet として SyncTeX に書く。`synctex edit` はページの番号を持つ最初の sheet を読むので、そのページのどこを click しても form のソース（`most` では 1 ページ目に `pgflibraryfadings.code.tex` の 17 行目）が返り、`/synctex` はプロジェクトの外の行として 404 を返し、紙面の click は段落の先頭行に移っていた（#149。389 ページの本の 1 ページ目も同じ）。forward の `synctex view` は正しい。
+
+`reverseSync` は、generation の SyncTeX にこの sheet があれば、それを除いた写し（`canon-N-pages.synctex.gz`、gzip level 1）を generation の横に一度だけ書き、`synctex edit` にはその名の PDF（`canon-N-pages.pdf`、ファイルは無くてよい）を渡す（`writeSyncTeXWithoutForms`）。無い文書は元のまま。sheet の有無は最初の form sheet が見つかるまで読む（389 ページの本で約 40 ms、写しを書いて約 150 ms、どちらも generation ごとに最初の問いの一度だけ）。sheet が入れ子になっている、閉じていないなど順序が崩れたファイルは写さない。写しは generation の PDF と一緒に消し、undo で戻した generation は自分の写しを作り直す。`tests/synctex-form-sheets.test.js` が、写しの中身と、tcolorbox `most` の文書の 1・2 ページの行の往復を確かめる。
+
+ソースの箱（`readSyncTeXSourcePage`）は sheet の閉じる番号が開く番号と違うファイルを読まない（null）ので、この種の文書では箱を使う機能は従来どおり働かない（誤った箱は返さない）。

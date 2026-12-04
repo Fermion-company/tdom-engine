@@ -25,9 +25,11 @@ import { execFile, texMainFile, resolveTexPath } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { copyFile, readFile, stat } from 'node:fs/promises';
-import { createReadStream } from '../fs.js';
+import { createReadStream, createWriteStream } from '../fs.js';
+import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { createGunzip } from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip, createGzip } from 'node:zlib';
 import {
   mkdirSync,
   writeFileSync,
@@ -123,6 +125,101 @@ export async function readSyncTeXForPage(synctexFile, page) {
     kept.push(row);
   });
   return read ? kept.join('\n') : null;
+}
+
+// LuaTeX writes each form XObject (\saveboxresource, and the fadings pgf
+// declares for tcolorbox's `most`) as a sheet that opens with the number of
+// the page then being built and closes with another number (`}0`). The
+// synctex CLI's edit query reads the first sheet with the page's number, so
+// on such a page every click resolved into the form's source (for `most`,
+// pgflibraryfadings.code.tex on page 1) and Jump fell back to the start of
+// the paragraph (#149). Forward queries are not affected.
+
+/**
+ * Passes a (gzipped) SyncTeX file's text, form sheets left out, to `write`
+ * one chunk of whole lines at a time. Resolves how many form sheets there
+ * were, or -1 when sheets nest, a close has no open, or the file is too
+ * large. Without `write` it stops at the first form sheet.
+ */
+async function eachSyncTeXTextOutsideForms(file, write = null) {
+  const raw = createReadStream(file);
+  const input = /\.gz$/i.test(file) ? raw.pipe(createGunzip({ chunkSize: 64 * 1024 })) : raw;
+  // (an unreadable or truncated file ends the iteration below with its error)
+  if (input !== raw) raw.on('error', error => input.destroy(error));
+  input.setEncoding('utf8');
+  const marks = /^(?:\{(\d+)|\}(\d*))\r?$/gm;
+  let carry = '', page = null, sheet = [], forms = 0, bytes = 0;
+  const take = (text, kept) => {
+    let from = 0;
+    marks.lastIndex = 0;
+    for (let mark; (mark = marks.exec(text));) {
+      const end = Math.min(text.length, mark.index + mark[0].length + 1);
+      if (mark[1] !== undefined) {
+        if (page !== null) return false;
+        kept?.push(text.slice(from, mark.index));
+        page = mark[1];
+        if (kept) sheet = [text.slice(mark.index, end)];
+      } else {
+        if (page === null) return false;
+        if (mark[2] && mark[2] !== page) forms++;
+        else kept?.push(...sheet, text.slice(from, end));
+        page = null;
+        sheet = [];
+      }
+      from = end;
+    }
+    if (kept) (page === null ? kept : sheet).push(text.slice(from));
+    return true;
+  };
+  try {
+    for await (const chunk of input) {
+      bytes += chunk.length;
+      if (bytes > SYNCTEX_MAX_INFLATED_BYTES) return -1;
+      const text = carry + chunk;
+      const cut = text.lastIndexOf('\n') + 1;
+      carry = text.slice(cut);
+      const kept = write ? [] : null;
+      if (!take(text.slice(0, cut), kept)) return -1;
+      if (!write && forms) return forms;
+      if (kept?.length) await write(kept.join(''));
+    }
+    const kept = write ? [] : null;
+    if (!take(carry, kept) || page !== null) return -1;
+    if (kept?.length) await write(kept.join(''));
+    return forms;
+  } finally {
+    raw.destroy();
+  }
+}
+
+/**
+ * Writes `target` (gzipped) as `synctexFile` without its form sheets. False,
+ * writing nothing, when it has none or its sheets are not in order.
+ */
+export async function writeSyncTeXWithoutForms(synctexFile, target) {
+  if (await eachSyncTeXTextOutsideForms(synctexFile) <= 0) return false;
+  const part = `${target}.part`;
+  // Level 1: a 389-page book's 44 MB inflated in about a tenth of a second,
+  // to about the size of the SyncTeX it comes from.
+  const gzip = createGzip({ level: 1 });
+  const written = pipeline(gzip, createWriteStream(part));
+  written.catch(() => {}); // settled below; a failed write also stops the copy
+  const write = text => {
+    if (gzip.destroyed) throw new Error('SyncTeX copy was not written');
+    return gzip.write(text) || Promise.race([once(gzip, 'drain'), written]);
+  };
+  let forms = -1;
+  try {
+    forms = await eachSyncTeXTextOutsideForms(synctexFile, write);
+  } finally {
+    if (forms > 0) gzip.end();
+    else gzip.destroy();
+    await written.catch(() => { forms = -1; });
+    if (forms <= 0) rmSync(part, { force: true });
+  }
+  if (forms <= 0) return false;
+  renameSync(part, target);
+  return true;
 }
 const MAX_PASSES = 3;
 const SVG_CACHE_MAX = 400; // pages kept as SVG strings (LRU)
@@ -597,6 +694,7 @@ export class CanonicalRenderer {
       const restored = {
         ...prior, id, pdf, synctex, rev, inputEpoch: this.inputEpoch, srcHash: this.#sourceHash(source),
         readers: 0, retired: false, filesDeleted: false, editGlyphs: undefined, rebound: (prior.rebound ?? 0) + 1,
+        reverseSyncPdf: undefined, reverseSyncFile: undefined,
       };
       this.#registerGeneration(restored);
       return restored;
@@ -700,6 +798,7 @@ export class CanonicalRenderer {
     generation.filesDeleted = true;
     rmSync(generation.pdf, { force: true });
     if (generation.synctex) rmSync(generation.synctex, { force: true });
+    if (generation.reverseSyncFile) rmSync(generation.reverseSyncFile, { force: true });
   }
 
   #retireGeneration(generation) {
@@ -903,7 +1002,8 @@ export class CanonicalRenderer {
     for (const name of readFileNames(this.workDir)) {
       if (/^canon(?:-\d+)?\.(?:aux|bbl|bcf|blg|fls|log|lof|lot|out|pdf|run\.xml|svg|synctex\.gz|tex|toc)$/.test(name) ||
           /^canon-\d+-p\d+(?:-\d+)?\.svg$/.test(name) ||
-          /^canon-import-[0-9a-f-]+\.(?:pdf|synctex\.gz)$/.test(name)) {
+          /^canon-import-[0-9a-f-]+\.(?:pdf|synctex\.gz)$/.test(name) ||
+          /^canon-(?:\d+|import-[0-9a-f-]+)-pages\.synctex\.gz(?:\.part)?$/.test(name)) {
         rmSync(path.join(this.workDir, name), { force: true });
       }
     }
@@ -2341,7 +2441,7 @@ export class CanonicalRenderer {
       const contentTransform = await this.#syncContentTransform(cur, pageNumber);
       if (contentTransform == null) return null;
       const syncPoint = displayedPointToSyncTeX({ x, y }, paper, contentTransform);
-      const target = `${pageNumber}:${syncPoint.x}:${syncPoint.y}:${cur.pdf}`;
+      const target = `${pageNumber}:${syncPoint.x}:${syncPoint.y}:${await this.#reverseSyncPdf(cur)}`;
       const result = await this.#exec('synctex', ['edit', '-o', target], {
         cwd: this.docDir,
         timeout: 15_000,
@@ -2355,6 +2455,25 @@ export class CanonicalRenderer {
     } finally {
       this.#releaseGeneration(cur);
     }
+  }
+
+  /** The PDF name `synctex edit` is given for a generation: its own, or,
+   * when its SyncTeX has form sheets, a sibling name whose SyncTeX (written
+   * once, beside it) leaves them out. */
+  #reverseSyncPdf(cur) {
+    cur.reverseSyncPdf ??= (async () => {
+      const pdf = cur.pdf.replace(/\.pdf$/i, '-pages.pdf');
+      if (pdf === cur.pdf) return cur.pdf;
+      const file = pdf.replace(/\.pdf$/i, '.synctex.gz');
+      if (!await writeSyncTeXWithoutForms(cur.synctex, file)) return cur.pdf;
+      if (cur.filesDeleted) {
+        rmSync(file, { force: true });
+        return cur.pdf;
+      }
+      cur.reverseSyncFile = file;
+      return pdf;
+    })().catch(() => cur.pdf);
+    return cur.reverseSyncPdf;
   }
 
   /** Map a source position into the latest canonical PDF.  Direct editing
