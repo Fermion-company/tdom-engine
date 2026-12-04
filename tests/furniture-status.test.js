@@ -234,14 +234,73 @@ for (const [name, text] of titleCases) {
   });
 }
 
-// The rule's sides (printed-edit.js): the edited block is a pure-text
-// paragraph, TeX ran that text in plain letters without an error, starting it
-// at the document's own level, and the block before it ended without one.
+// (Astra audit 4 of #139) an edit that does not qualify withdraws every
+// sheet's band, as ca21f57 did: a section title typed on the last sheet is
+// what sheet 1's head prints through `\nameref`; it kept "Spring" until the
+// exact paper came. And a deletion never qualifies: backspacing an active `*`
+// that set the head to "Provisional" left it there.
+const laterTitle = String.raw`\documentclass{article}
+\usepackage[letterpaper]{geometry}
+\usepackage{fancyhdr}
+\usepackage{nameref}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\fancyhead[L]{Field report --- \nameref{site}}
+\begin{document}
+\section*{Field observations}
+${lorem('a', 20)}
+
+${lorem('c', 40)}
+
+\clearpage
+\section{Spring}\label{site}
+The final station records are listed below.
+\end{document}
+`;
+test('a head band goes when a later sheet\'s title an earlier head prints is typed', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { engine, head } = await openWithHead(t, laterTitle);
+  const at = laterTitle.indexOf('{Spring}') + '{Spring'.length;
+  await engine.edit(at, at, 'field');
+  assert.equal(head(), false, 'the band of sheet 1 is withdrawn with the keystroke');
+});
+
+const provisional = String.raw`\documentclass{article}
+\usepackage[letterpaper]{geometry}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\newcommand{\editionname}{Draft}
+\fancyhead[L]{Field report --- \editionname}
+\catcode` + '`' + String.raw`\*=13
+\def*{\gdef\editionname{Provisional}\textsuperscript{\textasteriskcentered}}
+\begin{document}
+\gdef\editionname{Confirmed}
+\section{Field observations}
+
+${lorem('a', 3)} Spring* ${lorem('b', 17)}
+
+${lorem('c', 40)}
+\end{document}
+`;
+test('a head band goes when a character is deleted, as an active one may be', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { engine, head } = await openWithHead(t, provisional);
+  const at = provisional.indexOf('Spring*') + 'Spring'.length;
+  await engine.edit(at, at + 1, '');
+  assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+});
+
+// The rule's sides (printed-edit.js): plain text inserted, nothing removed,
+// into a plain paragraph (letters, digits, spaces, `. , 、 。` only), TeX ran
+// that text in plain letters without an error, starting it at the document's
+// own level, and the block before it ended without one.
 test('pure-text paragraphs at the document level: where typing keeps the band', async () => {
-  const { pureTextAt, startsAtDocumentLevel, printedProseEdit } = await import('../engine/checkpoint/printed-edit.js');
+  const { pureTextAt, startsAtDocumentLevel, printedProseEdit, proseEdit } = await import('../engine/checkpoint/printed-edit.js');
   // (‸: where the letters are typed)
   const at = (src) => pureTextAt(src.replace('‸', ''), src.indexOf('‸'));
   assert.equal(at('Some words ‸ here.'), true, 'a pure-text paragraph');
+  assert.equal(at('Löwe 12 und 東京、です。 ‸ here, too.'), true, 'letters and digits of any script, `、。`');
   assert.equal(at('Spr‸ing comes'), false, 'the first letters of a block: a paragraph hook may take them as arguments');
   for (const [src, what] of [
     ['Some words ‸ here and \\emph{more}.', 'a command anywhere in the block'],
@@ -251,7 +310,24 @@ test('pure-text paragraphs at the document level: where typing keeps the band', 
     ['Some words ‸ here, Dr.~Smith.', 'an active character'],
     ['Some words ‸ here and $x$.', 'math'],
     ['Western % formerly West]\nNorthern Spr‸ing]', 'a commented `]` of an optional argument (Astra audit 3)'],
+    ['Some words in Spring* ‸ here.', 'a `*` (made active, Astra audit 4)'],
+    ['Some words ‸ here; more.', 'a `;` (a babel shorthand)'],
+    ['Some words ‸ here: more!', 'a `:` or `!`'],
+    ['Some "words" ‸ here?', 'a `"` or `?`'],
+    ['Some well-known words ‸ here.', 'a hyphen'],
+    ['Some words (‸ here).', 'a parenthesis'],
+    ['Some words\u00a0‸ here.', 'a no-break space'],
   ]) assert.equal(at(src), false, what);
+  // the edit itself: plain text inserted, nothing removed
+  const ctx = (start, end, replacement) => ({ start, end, replacement, before: 'Some words here.' });
+  assert.equal(proseEdit(ctx(5, 5, 'more ')), true, 'letters inserted');
+  assert.equal(proseEdit(ctx(5, 5, '、です。')), true, '`、。` inserted');
+  assert.equal(proseEdit(ctx(5, 6, '')), false, 'a deletion (an active `*` backspaced: Astra audit 4)');
+  assert.equal(proseEdit(ctx(5, 6, 'W')), false, 'a replacement');
+  assert.equal(proseEdit(ctx(5, 5, '')), false, 'nothing');
+  for (const typed of [';', '*', ':', '!', '?', '"', '-', '~', '\\x', '{', '%']) {
+    assert.equal(proseEdit(ctx(5, 5, typed)), false, `\`${typed}\` typed`);
+  }
   // (what the daemon reports for a block: where it started, and how its text ran)
   const ran = (text, envir = 'document', nest = 0, group = 1, more = {}) =>
     ({ galley: { closure: 'native', tdomSourceCatcodesSafe: true, tdomStart: { envir, nest, group, text }, ...more } });

@@ -3152,20 +3152,22 @@ export class CheckpointEngine {
     const rev = this.srcRev;
     let from = Infinity;
     let touchedFrom = Infinity;
-    if (definitions || touched) {
-      const first = pages.find((page) => page.draw?.some((entry) => dirty?.has(entry.u?.blockId)))?.number ?? 1;
-      if (definitions) from = first;
-      if (touched) touchedFrom = first;
+    if (definitions) {
+      from = pages.find((page) => page.draw?.some((entry) => dirty?.has(entry.u?.blockId)))?.number ?? 1;
     }
+    // (every sheet: an earlier sheet's head may print what a later one
+    // defines, `\nameref` to a section of it, Astra audit 4)
+    if (touched) touchedFrom = 1;
     for (const [i, key] of keys.entries()) {
       const n = i + 1, lp = lps[i];
       const was = inputs.get(n);
       // (a page count that changes changes LastPage on every page: a change
       // only where the head or foot prints it)
       const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      // `touched`: besides, an edit other than prose typed in a pure-text
-      // paragraph TeX started at the document's own level (printed-edit.js)
-      // reached this page: what the head reads may have changed (#bandStays)
+      // `touched`: besides, an edit other than plain text inserted into a
+      // plain paragraph TeX started at the document's own level
+      // (printed-edit.js) was made: what the head reads may have changed
+      // (#bandStays)
       inputs.set(n, { key, lp, since: changed ? rev : was.since,
         touched: changed || n >= touchedFrom ? rev : was.touched ?? was.since });
     }
@@ -3226,9 +3228,9 @@ export class CheckpointEngine {
    * types, a band this sheet has already shown: it stays as long as nothing
    * its head and foot are made from has changed since (`hfInputs` since: the
    * spec's style, folio, marks, floats, body furniture definitions, an edit
-   * that defines something) and only body prose was typed on it or before
-   * it (`touched`: prose typed in a pure-text paragraph TeX started at the
-   * document's own level: printed-edit.js), under the same root and
+   * that defines something) and only plain text was inserted anywhere
+   * since (`touched`: into a plain paragraph TeX started at the document's
+   * own level: printed-edit.js), under the same root and
    * geometry. v0.1.32 kept such a band; withdrawn until the head job had
    * re-verified it, a head with a rule went from the first keystroke after a
    * Build or an opening until the typing stopped (tex64-internal #139). A band whose inputs changed
