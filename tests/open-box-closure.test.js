@@ -4,7 +4,10 @@
 // as its file). TeX says nothing; every later block was typeset into the box
 // that stayed open, and the provisional paper lost everything after the
 // figure until the typing went on. Such a block is not closed: the paper
-// keeps the last version that was (daemon.lua tdom_open_ends).
+// keeps the last version that was. The evidence is TeX's: the block's own
+// last native typeset ran more `\end`s of the environment it now ends inside
+// than this run did (open-ends.js). The source text never holds a block
+// (Astra audits 2–4).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
+import { openEndHeld } from '../engine/checkpoint/open-ends.js';
 import { drain } from '../tools/harness.mjs';
 import { texReady, provisionalLines, provisionalPaper, exactLines, paperDifferences, dumpLines, markerHits } from './helpers/paper-compare.js';
 
@@ -100,11 +104,15 @@ ENDMARK
   assert.deepEqual(markers.map((m) => last[m]), [1, 1, 1, 1, 1, 1], JSON.stringify(states));
 });
 
+// (Astra audit 4) `\verb|100%|` and `\begin{verbatim}` on one line: the
+// verbatim prints a line-initial `\end{minipage}`
+const printedExample = nested('', false, undefined, '',
+  'A line containing \\verb|100%| ends the example: \\begin{verbatim}\n\\end{minipage}\n\\end{verbatim}\n');
+
 // A box a macro opens and a later block's macro closes (across a blank line)
-// is not an argument that took a closing token: nothing in the source of the
-// block ends it, and every version of the block ends inside it. Such blocks
-// are closed and shown (only an environment the block's own source ends
-// counts: tex64-internal #131, audit).
+// is not an argument that took a closing token: every version of the block
+// ends inside it, and none was typeset closing more of it. Such blocks are
+// closed and shown, opened as they are here, whatever their source holds.
 const opened = [
   ['a minipage and a \\vbox opened and closed by macros', String.raw`\documentclass{article}
 \newcommand\bmp{\begin{minipage}{8cm}}
@@ -159,8 +167,8 @@ PARA-C text after. ENDMARK
 `],
   // (Astra audit) a macro opens a minipage holding two side-by-side ones of
   // the source: the source's `\end{minipage}`s close its own two, and the
-  // block still ends inside the macro's. Each `\end` the source has ran: it
-  // is not an argument that took one (daemon.lua tdom_open_ends counts them).
+  // block still ends inside the macro's. It was never typeset closing more
+  // of them: nothing is held.
   ['two minipages side by side in a minipage a macro opens', nested('')],
   ['the same, the macro and the first inner minipage on one line', nested('', true)],
   ['the same, with an `\end{minipage}` in a comment of the block', nested('% (\\end{minipage} closes each one)\n')],
@@ -171,9 +179,14 @@ PARA-C text after. ENDMARK
   // (Astra audit 3) an inline literal whose delimiter no list holds: an
   // `\end` that is not the first thing on its line is not counted
   ['the same, with an `\\end{minipage}` printed by \\lstinline*...*', nested('', false, 'WEST shows \\lstinline*\\end{minipage}* here. Observations from the west transect.', '\\usepackage{listings}\n')],
+  // (Astra audit 4) a verbatim opened after `\verb|100%|` on its line prints
+  // a line-initial `\end{minipage}`; a `\string` at the end of a line makes
+  // the next line's `\end` text
+  ['the same, with an `\\end{minipage}` printed in a verbatim opened after \\verb|100%|', printedExample],
+  ['the same, with an `\\end{minipage}` made text by \\string on the line before', nested('', false, 'WEST. The closing command is \\string\n\\end{minipage}. Observations from the west transect.')],
 ];
 
-function nested(comment, oneLine = false, west = 'WEST. Observations from the west transect.', packages = '') {
+function nested(comment, oneLine = false, west = 'WEST. Observations from the west transect.', packages = '', tail = '') {
   return String.raw`\documentclass{article}
 ${packages}\newcommand{\startnote}{\noindent\begin{minipage}{\linewidth}}
 \newcommand{\stopnote}{\end{minipage}\par}
@@ -186,7 +199,7 @@ ${comment}${west}
 \begin{minipage}{.45\linewidth}
 EAST. Observations from the east transect.
 \end{minipage}
-
+${tail}
 NOTES. Both crews followed the same protocol.
 \stopnote
 
@@ -210,3 +223,39 @@ for (const [name, source] of opened) {
     }
   });
 }
+
+// (Astra audit 4) typed into the printed example: the block was never
+// typeset closing more minipages than it does now, so no version of it is
+// held, whatever its source prints. (What is typed into a box that a later
+// block closes shows when that block is typeset again, as in v0.1.32.)
+test('typing into a block that prints an `\\end` it ends inside keeps every panel', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const markers = ['WEST', 'EAST', 'NOTES', 'ENDMARK'];
+  const states = await typeInto(t, printedExample, 'Observations from the west transect', ' TYPED', markers);
+  const lost = states.filter((s) => markers.some((m) => s[m] !== 1));
+  assert.deepEqual(lost, [], JSON.stringify(states));
+});
+
+test('a block is held only against its own last native typeset that ran more `\\end`s', () => {
+  const start = { envir: 'document', nest: 0, group: 0 };
+  const text = 'A\n\\include\n\\end{figure}';
+  const last = { text: 'A\n\n\\end{figure}', start, ends: [['figure', 1]] };
+  const galley = (more = {}) => ({ closure: 'native', tdomStart: { ...start }, tdomOpenEnd: { envir: 'figure', ran: 0 }, ...more });
+  assert.match(openEndHeld(last, galley(), text), /figure: 0 of the 1/);
+  // ends where it started, or TeX reported the error itself
+  assert.equal(openEndHeld(last, galley({ tdomOpenEnd: undefined }), text), null);
+  assert.equal(openEndHeld(last, galley({ closure: 'error' }), text), null);
+  // typeset for the first time, or the same text again (a change before it)
+  assert.equal(openEndHeld(null, galley(), text), null);
+  assert.equal(openEndHeld({ ...last, text }, galley(), text), null);
+  // that typeset started elsewhere
+  for (const key of ['envir', 'nest', 'group']) {
+    assert.equal(openEndHeld({ ...last, start: { ...start, [key]: key === 'envir' ? 'center' : 1 } }, galley(), text), null, key);
+  }
+  // it ran no more of them than this run did
+  assert.equal(openEndHeld({ ...last, ends: [['center', 1]] }, galley(), text), null);
+  assert.equal(openEndHeld(last, galley({ tdomOpenEnd: { envir: 'figure', ran: 1 } }), text), null);
+  // the source no longer has them: a close deleted or commented out on purpose
+  assert.equal(openEndHeld(last, galley(), 'A\n\\include\n'), null);
+  assert.equal(openEndHeld(last, galley(), 'A\n\\include\n% \\end{figure}'), null);
+  assert.match(openEndHeld(last, galley(), 'A\n\\include 50\\%\\end{figure}'), /figure/);
+});

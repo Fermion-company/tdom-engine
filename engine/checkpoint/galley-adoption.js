@@ -1,5 +1,6 @@
 import { fnv1a } from '../hash.js';
 import { instrumentEditRegions } from '../edit-regions.js';
+import { nativeTypeset } from './open-ends.js';
 
 // A block's units (units.js: what the page builder lays out, the identity
 // of every page they stand on) were thrown away whenever a galley was
@@ -77,6 +78,12 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
   // (the source TeX started where `tdomStart` says: printed-edit.js. A cold
   // preview started from another lineage's state)
   if (galley.tdomStart && !reusedStaleGalley && !galley.tdomColdPreview) galley.tdomStart.text ??= block.text;
+  // the block's last native typeset of its own in the chain: what a later
+  // version of it that ends inside an environment is held against
+  // (open-ends.js; carried across an edit in place by the segmenter)
+  if (galley.closure === 'native' && galley.tdomStart && !reusedStaleGalley && !galley.tdomColdPreview) {
+    block.lastNative = nativeTypeset(block.text, galley);
+  }
   // PDF literals/resources are not glyph runs: changing only a gradient or
   // underlay must invalidate its exact chunk even when every box is identical.
   // A cold preview (docs/10 §10.4b) paints graphics from another lineage's

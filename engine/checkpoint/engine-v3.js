@@ -163,6 +163,7 @@ import { fnv1a } from '../hash.js';
 import { buildJobBlockBody } from './job-body.js';
 import { classifyPlainPreviewEdit } from './plain-preview.js';
 import { printedProseEdit, proseEdit } from './printed-edit.js';
+import { openEndHeld } from './open-ends.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -951,6 +952,8 @@ export class CheckpointEngine {
 
   async #jobBlock(idx, override = null, replayToken = null) {
     const block = this.blocks[idx];
+    // (what a run that ends inside an environment is held against: open-ends.js)
+    const { lastNative, text: typedText } = block;
     const jobStarted = performance.now();
     const ck = this.checkpoints.get(idx);
     if (!ck) throw new Error(`no checkpoint at ${idx} for block ${block.id}`);
@@ -1136,16 +1139,20 @@ export class CheckpointEngine {
       if (!interactive) this.bgGcMsTotal = (this.bgGcMsTotal ?? 0) + (nextCheckpoint.gcMs ?? 0);
       const jobOverhead = (nextCheckpoint.gcMs ?? 0) + (galley.furnitureMs ?? 0);
       block.typesetCleanupMs = (block.typesetCleanupMs ?? 0) + jobOverhead;
-      if (!override && block.nativeClosureRequired !== false && galley.closure === 'error') {
+      // (a run that ends inside an environment one of whose `\end`s an
+      // argument took is not closed either: open-ends.js)
+      const openEnd = !override && block.nativeClosureRequired !== false
+        ? openEndHeld(lastNative, galley, typedText) : null;
+      if (!override && block.nativeClosureRequired !== false && (galley.closure === 'error' || openEnd)) {
         const bad = this.checkpoints.get(idx + 1);
         if (bad) {
           try { bad.send('DIE\n'); } catch { /* peer gone */ }
           if (bad.pid) this.dyingPids.add(bad.pid);
           this.checkpoints.delete(idx + 1);
         }
+        const reason = openEnd ?? galley.closure_error;
         const err = new Error(
-          `LuaLaTeX reported an error while typesetting ${block.id}` +
-            (galley.closure_error ? `: ${galley.closure_error}` : '')
+          `LuaLaTeX reported an error while typesetting ${block.id}` + (reason ? `: ${reason}` : '')
         );
         if (process.env.TDOM_TRACE_ERRORS) console.error(`[tdom-error] ${err.message}`);
         err.tdomClosure = true;
@@ -1574,9 +1581,10 @@ export class CheckpointEngine {
     }, 200);
     let settled = false;
     let reported = false;
+    const { lastNative, text: typedText } = block;
     const galley = galleyP.then((g) => {
       reported = true;
-      if (g.closure === 'error') {
+      if (g.closure === 'error' || openEndHeld(lastNative, g, typedText)) {
         release();
         return null;
       }
