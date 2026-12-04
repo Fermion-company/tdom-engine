@@ -62,12 +62,14 @@ test('a generation bound for this layout is not due again', async () => {
   assert.equal(bindingDue(engine), true, 'bound for another layout: it binds again');
 });
 
-// tex64-internal #139 (the owner's rule for it): while the author types, a
-// head or foot band the sheet has already shown stays as long as what that
-// head and foot are made from has not changed (engine-v3.js #bandStays,
-// `hfInputs` since); one whose inputs changed goes at once. A head with a
-// rule is drawn only from a band; withdrawn until re-verified, it went from
-// the first keystroke after a Build or an opening until the typing stopped.
+// tex64-internal #139: a head or foot band is drawn only while the check of
+// the current source proves it (canonical-arrival.js bandShown), as in
+// ca21f57. A band the sheet had shown was kept after its check failed while
+// text was typed (engine-v3.js #bandStays, removed in Astra audit 5): each of
+// audits 1–5 found an edit for which it kept a head of the source before it
+// (a title an argument stores, an lrbox, a later sheet's \nameref, an active
+// `*`, the first word an \everypar hook reads, a \pageref the typed text
+// moved).
 const lorem = (tag, n) => Array.from({ length: n }, (_, i) => `${tag}${i + 1} The quick brown fox jumps over the lazy dog and keeps running through the long field.`).join(' ');
 
 /** Opens `text` and waits until the exact paper of this source has landed
@@ -92,8 +94,15 @@ async function openWithHead(t, text) {
   return { engine, head };
 }
 
-test('a shown head band stays while typing and goes when its mark changes', { skip: !texReady && 'lualatex not installed' }, async (t) => {
-  let text = String.raw`\documentclass{article}
+// What typing in the running text does to a head with a rule, as it is
+// (tex64-internal #139 stays open): the band the opening's exact page drew
+// goes with the first key, as in ca21f57, and is drawn again only when a
+// check of the typed source proves it. Measured in Astra audit 5's round, on
+// ca21f57 and here alike: no key of the 12 had the band, nor had the sheet
+// 180 s after the exact paper of the typed source landed. While a band the
+// sheet had shown was kept, it stayed through the keys.
+test('a head band with a rule goes with the first key typed in the running text, as in ca21f57', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const text = String.raw`\documentclass{article}
 \usepackage{fancyhdr}
 \pagestyle{fancy}
 \fancyhf{}
@@ -112,7 +121,6 @@ ${lorem('d', 40)}
 `;
   const { engine, head } = await openWithHead(t, text);
   const missing = [];
-  // prose typed in the paragraph's own running text
   let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
   for (let k = 0; k < 12; k++) {
     await engine.edit(at, at, 'x');
@@ -120,19 +128,15 @@ ${lorem('d', 40)}
     if (!head()) missing.push(`TYPEHERE+${k + 1}`);
     await sleep(150);
   }
-  assert.deepEqual(missing, [], 'the head stays through the typing');
-  // the mark the head prints changes: its band goes with the keystroke
-  text = engine.getSource();
-  const titleAt = text.indexOf('Alpha lesson');
-  await engine.edit(titleAt, titleAt, 'Z');
-  assert.equal(head(), false, 'a head whose mark changed is withdrawn at once');
+  t.diagnostic(`keys without the head: ${missing.length ? missing.join(' ') : 'none'}`);
+  assert.equal(missing[0], 'TYPEHERE+1', 'the band goes with the first key, as in ca21f57 (tex64-internal #139)');
 });
 
 // (Astra audit of #139) letters typed in the argument of a command that may
 // store them rather than print them: `\issuedfor{Spring}` → `{Springfield}`,
-// where \issuedfor \gdef's what the head prints. The edit is prose, but not
-// printed body text (printed-edit.js): the band goes with the keystroke, as
-// in ca21f57. It stayed, still reading "Spring", until the exact paper came.
+// where \issuedfor \gdef's what the head prints. The band goes with the
+// keystroke, as in ca21f57. It stayed, still reading "Spring", until the
+// exact paper came.
 test('a head band goes when letters are typed in an argument the head may read', { skip: !texReady && 'lualatex not installed' }, async (t) => {
   const text = String.raw`\documentclass{article}
 \usepackage[letterpaper]{geometry}
@@ -157,11 +161,10 @@ ${lorem('b', 40)}
   assert.equal(head(), false, 'the head reading the argument is withdrawn at once');
 });
 
-// (Astra audit 2 of #139) the band stays only for prose typed in the block's
-// own running text: letters in a starred command's argument, in an `lrbox`
-// the head prints, and in any argument at all (`\textbf`) withdraw it with
-// the keystroke, as ca21f57 did. The first two kept "Spring" until the
-// exact paper came.
+// (Astra audit 2 of #139) letters in a starred command's argument, in an
+// `lrbox` the head prints, and in any argument at all (`\textbf`) withdraw
+// the band with the keystroke, as ca21f57 did. The first two kept "Spring"
+// until the exact paper came.
 const storedDoc = (head, body) => String.raw`\documentclass{article}
 \usepackage[letterpaper]{geometry}
 \usepackage{fancyhdr}
@@ -198,8 +201,7 @@ for (const [name, text, anchor, typed] of storedCases) {
 // runs across lines past a commented `]`, and in an `lrbox` a macro opens
 // (`\starttitle`), on its line or in a paragraph of its own after it: the
 // band goes with the keystroke, as ca21f57's did. It kept "Spring" until the
-// exact paper came. (printed-edit.js: a pure-text paragraph TeX started at
-// the document's own level)
+// exact paper came.
 const titleDoc = (preamble, head, body) => String.raw`\documentclass{article}
 \usepackage[letterpaper]{geometry}
 \usepackage{fancyhdr}
@@ -234,11 +236,10 @@ for (const [name, text] of titleCases) {
   });
 }
 
-// (Astra audit 4 of #139) an edit that does not qualify withdraws every
-// sheet's band, as ca21f57 did: a section title typed on the last sheet is
-// what sheet 1's head prints through `\nameref`; it kept "Spring" until the
-// exact paper came. And a deletion never qualifies: backspacing an active `*`
-// that set the head to "Provisional" left it there.
+// (Astra audit 4 of #139) the edit withdraws every sheet's band, as ca21f57
+// did: a section title typed on the last sheet is what sheet 1's head prints
+// through `\nameref`; it kept "Spring" until the exact paper came. And
+// backspacing an active `*` that set the head to "Provisional" left it there.
 const laterTitle = String.raw`\documentclass{article}
 \usepackage[letterpaper]{geometry}
 \usepackage{fancyhdr}
@@ -291,81 +292,76 @@ test('a head band goes when a character is deleted, as an active one may be', { 
   assert.equal(head(), false, 'the band is withdrawn with the keystroke');
 });
 
-// The rule's sides (printed-edit.js): plain text inserted, nothing removed,
-// into a plain paragraph (letters, digits, spaces, `. , 、 。` only), TeX ran
-// that text in plain letters without an error, starting it at the document's
-// own level, and the block before it ended without one.
-test('pure-text paragraphs at the document level: where typing keeps the band', async () => {
-  const { pureTextAt, startsAtDocumentLevel, printedProseEdit, proseEdit } = await import('../engine/checkpoint/printed-edit.js');
-  // (‸: where the letters are typed)
-  const at = (src) => pureTextAt(src.replace('‸', ''), src.indexOf('‸'));
-  assert.equal(at('Some words ‸ here.'), true, 'a pure-text paragraph');
-  assert.equal(at('Löwe 12 und 東京、です。 ‸ here, too.'), true, 'letters and digits of any script, `、。`');
-  assert.equal(at('Spr‸ing comes'), false, 'the first letters of a block: a paragraph hook may take them as arguments');
-  for (const [src, what] of [
-    ['Some words ‸ here and \\emph{more}.', 'a command anywhere in the block'],
-    ['Some words ‸ here and {more}.', 'a brace'],
-    ['Some words ‸ here and [more].', 'a bracket (an optional argument may run across lines)'],
-    ['Some words ‸ here % a comment', 'a comment'],
-    ['Some words ‸ here, Dr.~Smith.', 'an active character'],
-    ['Some words ‸ here and $x$.', 'math'],
-    ['Western % formerly West]\nNorthern Spr‸ing]', 'a commented `]` of an optional argument (Astra audit 3)'],
-    ['Some words in Spring* ‸ here.', 'a `*` (made active, Astra audit 4)'],
-    ['Some words ‸ here; more.', 'a `;` (a babel shorthand)'],
-    ['Some words ‸ here: more!', 'a `:` or `!`'],
-    ['Some "words" ‸ here?', 'a `"` or `?`'],
-    ['Some well-known words ‸ here.', 'a hyphen'],
-    ['Some words (‸ here).', 'a parenthesis'],
-    ['Some words\u00a0‸ here.', 'a no-break space'],
-  ]) assert.equal(at(src), false, what);
-  // the edit itself: plain text inserted, nothing removed
-  const ctx = (start, end, replacement) => ({ start, end, replacement, before: 'Some words here.' });
-  assert.equal(proseEdit(ctx(5, 5, 'more ')), true, 'letters inserted');
-  assert.equal(proseEdit(ctx(5, 5, '、です。')), true, '`、。` inserted');
-  assert.equal(proseEdit(ctx(5, 6, '')), false, 'a deletion (an active `*` backspaced: Astra audit 4)');
-  assert.equal(proseEdit(ctx(5, 6, 'W')), false, 'a replacement');
-  assert.equal(proseEdit(ctx(5, 5, '')), false, 'nothing');
-  for (const typed of [';', '*', ':', '!', '?', '"', '-', '~', '\\x', '{', '%']) {
-    assert.equal(proseEdit(ctx(5, 5, typed)), false, `\`${typed}\` typed`);
-  }
-  // (what the daemon reports for a block: where it started, and how its text ran)
-  const ran = (text, envir = 'document', nest = 0, group = 1, more = {}) =>
-    ({ galley: { closure: 'native', tdomSourceCatcodesSafe: true, tdomStart: { envir, nest, group, text }, ...more } });
-  const first = ran('First.');
-  const level = (block, text = 'Some words.') => startsAtDocumentLevel(block, first, text);
-  assert.equal(level(ran('Some words.')), true, 'the document environment, where the first block started');
-  assert.equal(level(ran('Some words.', 'lrbox', 0, 2)), false, 'an lrbox a macro opened before it');
-  assert.equal(level(ran('Some words.', 'document', 0, 2)), false, 'a group opened before it');
-  assert.equal(level(ran('Some words.', 'document', 1)), false, 'inside a box');
-  assert.equal(level(ran('Some words.'), 'Some other words.'), false, 'TeX has not run the text as it is now');
-  assert.equal(level(ran('Some words.', 'document', 0, 1, { closure: 'error' })), false, 'the text ran into an error');
-  assert.equal(level(ran('Some words.', 'document', 0, 1, { tdomSourceCatcodesSafe: false })), false, 'a character of it is not a letter, other or space there');
-  assert.equal(level(ran('Some words.', 'document', 0, 1, { tdomActive: '"' })), false, 'an active character (a babel shorthand)');
-  assert.equal(level({ galley: { closure: 'native', tdomSourceCatcodesSafe: true } }), false, 'not recorded');
-  assert.equal(startsAtDocumentLevel(ran('Some words.'), {}, 'Some words.'), false, 'the first block not recorded');
-  // the edit context: prose characters, in a block of the edited file (the
-  // blocks after the edit)
-  const before = 'Introduction to the survey.\n\n\\issuedfor{Spring}\n\nThe body text of the report.';
-  const edit = (start, replacement, { envir = 'document', ran: runs = true, previous = 'native' } = {}) => {
-    const after = before.slice(0, start) + replacement + before.slice(start);
-    const ctx = { file: 'main.tex', start, end: start, replacement, before, after };
-    const blocks = [];
-    for (let from = 0; from < after.length;) {
-      const end = after.indexOf('\n\n', from);
-      const text = after.slice(from, end < 0 ? after.length : end);
-      const block = { start: from, end: end < 0 ? after.length : end, text,
-        ...ran(runs ? text : before.slice(from, from + text.length), blocks.length ? envir : 'document') };
-      if (blocks.length === 1) block.galley.closure = previous;
-      blocks.push(block);
-      from = end < 0 ? after.length : end + 2;
-    }
-    return printedProseEdit(blocks, ctx, 'main.tex');
-  };
-  assert.equal(edit(before.indexOf('}'), 'field'), false, 'letters in \\issuedfor{...}');
-  assert.equal(edit(before.indexOf('report'), 'more '), true, 'letters in the body');
-  assert.equal(edit(before.indexOf('report'), 'more ', { envir: 'lrbox' }), false, 'letters in the body, in an lrbox opened before');
-  assert.equal(edit(before.indexOf('report'), 'more ', { ran: false }), false, 'letters in the body, not yet run');
-  assert.equal(edit(before.indexOf('report'), 'more ', { previous: 'error' }), false, 'letters in the body, after a block that ran into an error');
-  assert.equal(edit(before.indexOf('report'), '\\x'), false, 'a control sequence typed');
-  assert.equal(edit(before.indexOf('survey'), 'o'), true, 'letters in the first block');
-});
+// (Astra audit 5 of #139) two insertions of plain prose kept a head of the
+// source before them while a band the sheet had shown was kept: the final
+// `n` of "Kaiserslauter", the first word an \everypar hook stores for the
+// head ("Site register --- Kaiserslauter"), and a paragraph of prose that
+// moves the \label a head's \pageref reads to the next sheet ("site
+// inventory on page 1"). Sheet 1's band goes with the keystroke, as in
+// ca21f57. (Astra's documents, sentence for sentence)
+const S = 'The survey team visited the upper valley and checked the marks on each of the old boundary stones.';
+const E = 'The entries below record the observations made during the second visit to the eastern ridge.';
+const A = 'During the afternoon the field crew compared the samples with the notes kept at the station.';
+const survey = (units, last = true) => [...Array.from({ length: units }, () => `${S} ${E} ${A}`), ...(last ? [S] : [])].join(' ');
+const spring = survey(3).replace('the marks on', 'the marks in Spring on');
+const surveyDoc = (head, defs, body) => String.raw`\documentclass{article}
+\usepackage[letterpaper]{geometry}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\newcommand{\editionname}{Draft}
+${defs}
+\fancyhead[L]{${head}}
+\begin{document}
+${body}
+\end{document}
+`;
+const stationRegister = surveyDoc('Site register --- \\editionname', String.raw`\def\stationentry#1 {\everypar{}\gdef\editionname{#1}\textbf{#1} }
+\newcommand{\newstation}{\everypar{\stationentry}}`, String.raw`\gdef\editionname{Site notes}
+\section*{Survey stations}
+
+\newstation
+
+Kaiserslauter Germany
+
+${spring}
+
+${survey(3, false)}
+
+
+${survey(9)}
+${survey(9)}
+
+${survey(9)}
+`);
+const inventoryPages = surveyDoc('Field report --- site inventory on page \\pageref{inventory}',
+  String.raw`\NewDocumentCommand{\issuedfor}{s m}{\IfBooleanF{#1}{#2}\gdef\editionname{#2}}`, String.raw`\issuedfor*{Summer}
+\section*{Field observations}
+
+
+${spring}
+
+${survey(3, false)}
+
+
+${survey(6, false)} 
+
+\noindent\textbf{Site inventory.}\label{inventory} ${survey(3)}
+${survey(9)}
+
+${survey(9)}
+`);
+const inventoryProse = ' The crew also inspected the old stone wall along the north field. They measured the distance between markers and checked the inscriptions against the map. At the second gate the foundations were visible beneath the roots of a fallen tree. Both courses of stone continued east of the path. The lower course could be traced as far as the bend in the stream. Farther downstream the bank had collapsed and the water covered the remaining stones. On the return walk the crew photographed the gate from the lane and from the meadow. The photographs include a scale and a card giving the date of the visit. The plan in the archive shows a second entrance near the orchard. No trace of that entrance was visible from the lane. Access from the orchard will be needed to establish its position.';
+const auditFive = [
+  ['a letter is typed in the first word an \\everypar hook stores for the head', stationRegister, 'Kaiserslauter', 'n'],
+  ['typed prose moves the label a head\'s \\pageref reads to the next sheet', inventoryPages, 'in Spring on each of the old boundary stones.', inventoryProse],
+];
+for (const [name, text, anchor, typed] of auditFive) {
+  test(`a head band goes when ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { engine, head } = await openWithHead(t, text);
+    const at = text.indexOf(anchor) + anchor.length;
+    await engine.edit(at, at, typed);
+    assert.equal(head(), false, 'the band of sheet 1 is withdrawn with the keystroke');
+  });
+}

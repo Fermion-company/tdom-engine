@@ -75,9 +75,6 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
   holdExactGalley(block, galley, chunks);
   block.galley = galley;
   if (galley.furniture && !reusedStaleGalley) galley.furniture.source ??= block.text;
-  // (the source TeX started where `tdomStart` says: printed-edit.js. A cold
-  // preview started from another lineage's state)
-  if (galley.tdomStart && !reusedStaleGalley && !galley.tdomColdPreview) galley.tdomStart.text ??= block.text;
   // the block's last native typeset of its own in the chain: what a later
   // version of it that ends inside an environment is held against
   // (open-ends.js; carried across an edit in place by the segmenter)

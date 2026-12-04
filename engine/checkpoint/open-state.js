@@ -92,8 +92,6 @@ export function resetOpenState(engine, text, file) {
   // (what each page's head and foot were made from, from the first source change on: engine-v3.js #noteFurnitureInputs)
   engine.hfInputs = null;
   engine.hfInputsSpecs = null;
-  // (the bands each sheet has shown: engine-v3.js #bandStays)
-  engine.hfShownBands = null;
   // A header job in flight (waiting for a Build lease, typically) is not
   // abandoned: it plans for this document when it runs, and only its owner
   // clears its state (header-scheduler.js). Two jobs used to run at once.

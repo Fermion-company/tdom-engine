@@ -4269,7 +4269,7 @@ function inject_job(body, ship)
   end
   JOB.mathMacros = math_macro_templates(body)
   -- where the block starts: tdom_report tells whether it ends there
-  -- (tdom_open_end), and the galley tells it (`tdomStart`: printed-edit.js)
+  -- (tdom_open_end), and the galley tells it (`tdomStart`: open-ends.js)
   JOB.nest0, JOB.envir0, JOB.body = tex.nest.ptr, token.get_macro('@currenvir'), body
   JOB.group0 = tex.currentgrouplevel
   local hooks = tdom_env_hooks(body)

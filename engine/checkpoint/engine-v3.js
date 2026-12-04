@@ -162,7 +162,6 @@ import { coldResumeAhead, rescueWaitMs, waitForRescueChange, wakeRescues } from 
 import { fnv1a } from '../hash.js';
 import { buildJobBlockBody } from './job-body.js';
 import { classifyPlainPreviewEdit } from './plain-preview.js';
-import { printedProseEdit, proseEdit } from './printed-edit.js';
 import { openEndHeld } from './open-ends.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -2824,10 +2823,6 @@ export class CheckpointEngine {
         noteSpecs: (pages, sameLayout) => this.#noteSpecs(pages, sameLayout),
         noteFurnitureInputs: (pages) => this.#noteFurnitureInputs(pages, {
           definitions: rebooted || (!!diff?.bounds && hasDefinitionEdit(oldBlocks, this.blocks, diff.bounds, DEF_RE)),
-          // (the edited block is read only once a band has been shown:
-          // until then no band is kept on it)
-          touched: rebooted || !(this.hfShownBands?.size
-            ? printedProseEdit(this.blocks, editContext, this.file) : proseEdit(editContext)),
           dirty: rebooted ? null : dirtySource,
         }),
         paginateNow: () => this.#paginateNow(),
@@ -3167,34 +3162,25 @@ export class CheckpointEngine {
    * furnitureHolds). Nothing is noted while an unedited document opens.
    * `definitions`: the edit defined something (DEF_RE), from the first page
    * of the blocks it changed (`dirty`) on. */
-  #noteFurnitureInputs(pages, { definitions = false, touched = false, dirty = null } = {}) {
+  #noteFurnitureInputs(pages, { definitions = false, dirty = null } = {}) {
     const inputs = this.hfInputs;
     if (!inputs) return;
     const noted = this.currentSpecs;
-    if (!definitions && !touched && noted?.pages === pages && this.hfInputsSpecs === noted.specs) return;
+    if (!definitions && noted?.pages === pages && this.hfInputsSpecs === noted.specs) return;
     const { specs, keys, lps } = this.#furnitureInputKeys(pages);
     this.hfInputsSpecs = specs;
     const rev = this.srcRev;
     let from = Infinity;
-    let touchedFrom = Infinity;
     if (definitions) {
       from = pages.find((page) => page.draw?.some((entry) => dirty?.has(entry.u?.blockId)))?.number ?? 1;
     }
-    // (every sheet: an earlier sheet's head may print what a later one
-    // defines, `\nameref` to a section of it, Astra audit 4)
-    if (touched) touchedFrom = 1;
     for (const [i, key] of keys.entries()) {
       const n = i + 1, lp = lps[i];
       const was = inputs.get(n);
       // (a page count that changes changes LastPage on every page: a change
       // only where the head or foot prints it)
       const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      // `touched`: besides, an edit other than plain text inserted into a
-      // plain paragraph TeX started at the document's own level
-      // (printed-edit.js) was made: what the head reads may have changed
-      // (#bandStays)
-      inputs.set(n, { key, lp, since: changed ? rev : was.since,
-        touched: changed || n >= touchedFrom ? rev : was.touched ?? was.since });
+      inputs.set(n, { key, lp, since: changed ? rev : was.since });
     }
     for (const n of inputs.keys()) if (n > keys.length) inputs.delete(n);
   }
@@ -3243,38 +3229,14 @@ export class CheckpointEngine {
       // (the specs the pages being built were noted with: finalize-update,
       // async-repaginate)
       hfEntryShown: (which) => entryShown(this, page, which),
-      hfBandShown: (meta, which) => this.#bandStays(page, meta, which),
+      // (only a band the current check proves: canonical-arrival.js
+      // bandShown. A band the sheet had shown was kept after its check
+      // failed while text was typed, and showed a head of the source before
+      // it: Astra audits 1–5, tex64-internal #139)
+      hfBandShown: (meta, which) => bandShown(this, page, meta, which),
       hfBandsApart: (head, foot) => bandsApart(this, head, foot),
       hfProvisional: () => provisionalFolio(this, page),
     };
-  }
-
-  /** F4 for a band (canonical-arrival.js bandShown), and, while the author
-   * types, a band this sheet has already shown: it stays as long as nothing
-   * its head and foot are made from has changed since (`hfInputs` since: the
-   * spec's style, folio, marks, floats, body furniture definitions, an edit
-   * that defines something) and only plain text was inserted anywhere
-   * since (`touched`: into a plain paragraph TeX started at the document's
-   * own level: printed-edit.js), under the same root and
-   * geometry. v0.1.32 kept such a band; withdrawn until the head job had
-   * re-verified it, a head with a rule went from the first keystroke after a
-   * Build or an opening until the typing stopped (tex64-internal #139). A band whose inputs changed
-   * goes at once, as before. Map lookups only: nothing on the keystroke's
-   * path is run for it. */
-  #bandStays(page, meta, which) {
-    const n = page.number;
-    const since = this.hfInputs?.get(n)?.touched ?? 0;
-    const root = rootKey(this);
-    const geometry = this.geometry;
-    const shown = (this.hfShownBands ??= new Map());
-    const key = `${n}:${which}`;
-    if (bandShown(this, page, meta, which)) {
-      shown.set(key, { meta, since, root, geometry });
-      return true;
-    }
-    const kept = shown.get(key);
-    return !!kept && kept.meta === meta && meta?.rec?.n === n && kept.since === since &&
-      kept.root === root && kept.geometry === geometry;
   }
 
   #canonicalFurnitureHelpers() {
