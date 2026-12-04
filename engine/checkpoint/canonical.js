@@ -2441,15 +2441,26 @@ export class CanonicalRenderer {
       const contentTransform = await this.#syncContentTransform(cur, pageNumber);
       if (contentTransform == null) return null;
       const syncPoint = displayedPointToSyncTeX({ x, y }, paper, contentTransform);
-      const target = `${pageNumber}:${syncPoint.x}:${syncPoint.y}:${await this.#reverseSyncPdf(cur)}`;
-      const result = await this.#exec('synctex', ['edit', '-o', target], {
-        cwd: this.docDir,
-        timeout: 15_000,
-        maxBuffer: 4 * 1024 * 1024,
-        env: process.env,
-      });
-      const hit = parseSynctexEditOutput(`${result.stdout || ''}\n${result.stderr || ''}`, this.docDir);
-      return hit ? { ...hit, file: this.#logicalInputPath(cur, hit.file) } : null;
+      const ask = async (pdf) => {
+        const result = await this.#exec('synctex', ['edit', '-o', `${pageNumber}:${syncPoint.x}:${syncPoint.y}:${pdf}`], {
+          cwd: this.docDir,
+          timeout: 15_000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: process.env,
+        });
+        const hit = parseSynctexEditOutput(`${result.stdout || ''}\n${result.stderr || ''}`, this.docDir);
+        return hit ? { ...hit, file: this.#logicalInputPath(cur, hit.file) } : null;
+      };
+      const hit = await ask(cur.pdf);
+      // Only an answer outside the project (the server's 404) is asked again,
+      // of the SyncTeX without form sheets: a form the project defines
+      // (\saveboxresource of its own letterhead) is where its words are
+      // written, and a page without forms pays nothing more (#149, Astra r10).
+      if (!hit || this.#projectSourceFile(hit.file)) return hit;
+      const pages = await this.#reverseSyncPdf(cur);
+      if (pages === cur.pdf) return hit;
+      const again = await ask(pages);
+      return again && this.#projectSourceFile(again.file) ? again : hit;
     } catch {
       return null;
     } finally {
@@ -2457,9 +2468,19 @@ export class CanonicalRenderer {
     }
   }
 
-  /** The PDF name `synctex edit` is given for a generation: its own, or,
-   * when its SyncTeX has form sheets, a sibling name whose SyncTeX (written
-   * once, beside it) leaves them out. */
+  /** A file the server opens as a source of the project (server.js /synctex
+   * resolveFile): the root, its bibliography, a file in the project folder
+   * or in its overlay. */
+  #projectSourceFile(file) {
+    const resolved = path.resolve(file);
+    return resolved === path.join(this.workDir, 'canon.tex') || resolved === path.join(this.workDir, 'canon.bbl') ||
+      isPathInside(this.docDir, resolved) || (!!this.overlayDir && isPathInside(this.overlayDir, resolved));
+  }
+
+  /** The PDF name `synctex edit` is asked again with when the generation's
+   * own SyncTeX answered outside the project: when that SyncTeX has form
+   * sheets, a sibling name whose SyncTeX (written once, beside it) leaves
+   * them out; otherwise its own. */
   #reverseSyncPdf(cur) {
     cur.reverseSyncPdf ??= (async () => {
       const pdf = cur.pdf.replace(/\.pdf$/i, '-pages.pdf');

@@ -120,3 +120,51 @@ test('a click on page 1 of a tcolorbox `most` document lands on its own line', t
     c.dispose();
   }
 });
+
+// A form the project defines is where its words are written: the plain
+// SyncTeX answer (the form's own file) is kept, and since it is inside the
+// project no copy is read or written for it (Astra r10: the copy sent a click
+// on the letterhead to the line that only places it).
+const LETTERHEAD = String.raw`\newsavebox\SurveyLogo
+\setbox\SurveyLogo=\hbox{\sffamily Northbridge\enspace Regional Water Laboratory}
+\immediate\saveboxresource\SurveyLogo
+\edef\LetterheadObject{\the\lastsavedboxresourceindex}
+\newcommand\PrintLetterhead{\useboxresource\LetterheadObject\relax}
+`;
+const LETTER = String.raw`\documentclass{article}
+\input{letterhead}
+\begin{document}
+\noindent\PrintLetterhead\par
+\vspace{1cm}
+Samples arrived at the regional laboratory on Monday.
+\newpage
+\noindent\PrintLetterhead\par
+\vspace{1cm}
+The team returned to take another sample.
+\end{document}
+`;
+
+test('a click on a form the project defines lands where the form is written', toolsOpts, async (t) => {
+  const docDir = dirFor(t, 'tdom-form-sheets-doc-');
+  const workDir = dirFor(t, 'tdom-form-sheets-canon-');
+  writeFileSync(path.join(docDir, 'letterhead.tex'), LETTERHEAD);
+  writeFileSync(path.join(docDir, 'main.tex'), LETTER);
+  const c = new CanonicalRenderer({ workDir, docDir, debounceMs: 0 });
+  try {
+    const generation = await c.ensure(LETTER, 1);
+    assert.equal(generation.pageCount, 2);
+    const synctex = gunzipSync(readFileSync(generation.synctex)).toString();
+    assert.match(synctex, /^\{1\n[\s\S]*?^\}0$/m, 'the letterhead is written as a form sheet');
+    const { stdout } = await promisify(execFile)('pdftotext', ['-f', '1', '-l', '1', '-bbox', generation.pdf, '-']);
+    const word = /<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">Northbridge<\/word>/.exec(stdout);
+    assert.ok(word, 'the letterhead is printed on page 1');
+    const [xMin, yMin, xMax, yMax] = word.slice(1).map(Number);
+    const hit = await c.reverseSync({ page: 1, x: (xMin + xMax) / 2, y: (yMin + yMax) / 2, id: generation.id });
+    assert.equal(hit?.file, path.join(docDir, 'letterhead.tex'));
+    assert.equal(hit.line, 2);
+    assert.equal(existsSync(generation.pdf.replace(/\.pdf$/, '-pages.synctex.gz')), false,
+      'an answer inside the project reads no copy');
+  } finally {
+    c.dispose();
+  }
+});
