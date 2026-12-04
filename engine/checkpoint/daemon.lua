@@ -2695,12 +2695,13 @@ end
 -- that closed it (`\include` typed on the line before `\end{figure}` reads
 -- `\end` as the file's name): TeX reports no error, and every later block is
 -- typeset into the box that stayed open (tex64-internal #131). The job only
--- reports what TeX did: the `\end`s that ran, by environment, and the
--- environment it ends inside when that is not the one it started in
--- (tdom_env_ends, tdom_open_end). Whether that is an argument that took a
--- close is decided by the engine against the block's own last good typeset
--- (open-ends.js): the source text never decides it (Astra audits 2–4 found
--- a printed or skipped `\end` each time it was counted). The `\end`s that
+-- reports what TeX did: the `\end`s that ran, by environment, the
+-- environment it ends inside when that is not the one it started in, and
+-- the group level it ends at (tdom_env_ends, tdom_open_end, tdom_report).
+-- Whether that is an argument that took a close is decided by the engine
+-- against the block's own last good typeset (open-ends.js): the source text
+-- never decides it (Astra audits 2–4 found a printed or skipped `\end` each
+-- time it was counted). The `\end`s that
 -- ran are counted by an `env/<name>/after` hook (LaTeX's own, after the
 -- environment's group ends), added the first time a block's source ends
 -- that environment (tdom_env_hooks, inject_job).
@@ -2769,6 +2770,9 @@ end
 
 function tdom_report()
   JOB.openEnd = tdom_open_end()
+  -- the group level it ends at, whatever environment it ends inside (the
+  -- same name may be nested: open-ends.js compares these levels)
+  JOB.endGroup = JOB.nest0 and tex.currentgrouplevel or nil
   if JOB.furnitureStarted then
     JOB.furnitureSeconds = (JOB.furnitureSeconds or 0) + furniture_clock() - JOB.furnitureStarted
   end
@@ -2943,6 +2947,7 @@ function tdom_report()
     -- the `\end`s that ran and the environment it ends inside, how deep (open-ends.js)
     tdomEnvEnds = not JOB.had_error and tdom_env_ends() or nil,
     tdomOpenEnd = not JOB.had_error and JOB.openEnd or nil,
+    tdomEndGroup = not JOB.had_error and JOB.endGroup or nil,
     tdomSourceCatcodesSafe = JOB.sourceCatcodesSafe == true,
     tdomActive = JOB.activeChars ~= '' and JOB.activeChars or nil,
     tdomMathMacros = not JOB.had_error and JOB.mathMacros or nil,

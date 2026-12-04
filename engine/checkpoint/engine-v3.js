@@ -2984,7 +2984,9 @@ export class CheckpointEngine {
       cropCanonicalChunks: (canonicalInfo) => this.#cropCanonicalChunks(canonicalInfo),
       teardownTree: () => this.#teardownTree(),
     });
-    if (!info.error && info.rev === this.srcRev && !opening && !this.closed) this.#releaseOpenEnds();
+    // (the exact paper of this source landed, or LuaLaTeX failed on it)
+    const landed = info.error ? info.errorRev === this.srcRev : info.rev === this.srcRev;
+    if (landed && !opening && !this.closed) this.#releaseOpenEnds(!!info.error);
     if (body) {
       this.canonicalBodyWork = (this.canonicalBodyWork ?? 0) + 1;
       void body.finally(() => {
@@ -3103,23 +3105,27 @@ export class CheckpointEngine {
 
   /** tex64-internal #131: a block held because it ends deeper inside an
    * environment than its last native typeset (open-ends.js) stays held only
-   * until LuaLaTeX has typeset the same source without an error: the exact
-   * paper shows what TeX made of it, so the provisional one does too. The
-   * held blocks' texts are accepted as TeX typesets them, and the chain is
-   * walked again from the first of them. Until then a hold lasted as long as
-   * the block's text, also after the exact paper had shown otherwise (Astra
-   * audit 5: the hint stayed in place of the instruction after the work had
-   * settled). */
-  #releaseOpenEnds() {
+   * until LuaLaTeX has typeset the same source, with an error or without:
+   * the held blocks' texts are accepted as TeX typesets them, and the chain
+   * is walked again from the first of them through the last (`through`: a
+   * walk that converges in a paragraph between them stopped before the
+   * second, which kept its old instruction: Astra audit 6). Until audit 5 a
+   * hold lasted as long as the block's text; until audit 6, through a
+   * canonical error (an unrelated typo elsewhere kept the old instruction,
+   * where ca21f57 showed the new one). */
+  #releaseOpenEnds(failed = false) {
     let from = -1;
+    let through = -1;
     for (const [idx, block] of this.blocks.entries()) {
       if (!block.closure?.openEnd || !block.galley?.tdomDeferred || block.openEndAccepted === block.text) continue;
       block.openEndAccepted = block.text;
       if (from < 0) from = idx;
+      through = idx;
     }
     if (from < 0) return;
-    this.diagnostics.push(`${this.blocks[from].id}: the exact paper typeset the held source without an error — showing it as TeX typesets it`);
-    this.#queueChainWork('settle', from, []);
+    this.diagnostics.push(`${this.blocks[from].id}: the exact paper of the held source ` +
+      `${failed ? 'failed' : 'landed'} — showing it as TeX typesets it`);
+    this.#queueChainWork('settle', from, [], Date.now(), through);
     this.#kickPendingChain();
   }
 

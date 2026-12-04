@@ -14,12 +14,15 @@
 //     (`block.lastNative`: galley-adoption.js; carried across an edit in
 //     place, never across a merge or a split: segmenter.js), started at the
 //     same place (environment, list nesting, group);
-//   - that typeset ended shallower: where it started, or inside an
-//     environment at a lower group level than this run ends at. A block that
-//     ended inside the same list both times is not held, whatever inner
+//   - that typeset ended at a lower group level than this run ends at, as
+//     TeX measured both (`tex.currentgrouplevel` at the end of the block,
+//     whatever environment it was: daemon.lua tdom_report). A block that
+//     ends at the same level or a shallower one is not held, whatever inner
 //     lists the two versions closed (Astra audit 5: `\showhintstrue` →
 //     `\showhintsfalse` skips an inner itemize, and the hint stayed in place
-//     of the instruction that replaced it);
+//     of the instruction that replaced it), and neither is one whose last
+//     typeset's level is not known (Astra audit 6: an inner itemize in an
+//     outer one was taken for the place it started, and 2 → 2 was held);
 //   - that typeset ran more `\end`s of the environment this run ends inside
 //     (daemon.lua tdom_env_ends): one of them was taken;
 //   - the source still has at least as many `\end{<name>}` as that typeset
@@ -28,19 +31,20 @@
 // Anything else is shown as TeX typeset it, as v0.1.32 (ca21f57) did: a
 // block typeset for the first time, after an error only, or after a change
 // of the text before it is never held. A hold lasts until the exact paper of
-// the source it was made for lands without an error (engine-v3.js
-// #releaseOpenEnds: the text is then accepted as TeX typeset it).
+// the source it was made for lands, with an error or without (engine-v3.js
+// #releaseOpenEnds: the text is then accepted as TeX typesets it). Held
+// through a canonical error, an unrelated typo elsewhere kept the old
+// instruction while ca21f57 showed the new one (Astra audit 6).
 
 /** What a native galley of `text` tells a later version of its block. */
 export function nativeTypeset(text, galley) {
   const start = galley.tdomStart;
-  const open = galley.tdomOpenEnd;
   return {
     text,
     start: { envir: start.envir, nest: start.nest, group: start.group },
     ends: Array.isArray(galley.tdomEnvEnds) ? galley.tdomEnvEnds : [],
-    // where it ended (null: where it started)
-    end: open?.envir ? { envir: open.envir, group: open.group } : null,
+    // the group level it ended at (null: not measured)
+    endGroup: Number.isInteger(galley.tdomEndGroup) ? galley.tdomEndGroup : null,
   };
 }
 
@@ -75,11 +79,9 @@ export function openEndHeld(last, galley, text, accepted = null) {
   const was = last?.start;
   if (!was || !now || typeof last.text !== 'string' || typeof text !== 'string' || last.text === text) return null;
   if (was.envir !== now.envir || was.nest !== now.nest || was.group !== now.group) return null;
-  // (it ended inside an environment too: held only when this run ends deeper)
-  if (last.end !== null) {
-    if (!last.end || !Number.isInteger(last.end.group) || !Number.isInteger(open.group)) return null;
-    if (!(open.group > last.end.group)) return null;
-  }
+  // (held only when this run ends deeper than that typeset did, both measured)
+  if (!Number.isInteger(last.endGroup) || !Number.isInteger(galley.tdomEndGroup)) return null;
+  if (!(galley.tdomEndGroup > last.endGroup)) return null;
   const pair = last.ends.find((p) => Array.isArray(p) && p[0] === open.envir);
   const closed = Number(pair?.[1]) || 0;
   const ran = Number(open.ran) || 0;

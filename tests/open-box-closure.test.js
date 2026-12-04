@@ -9,8 +9,9 @@
 // level) and ran more `\end`s of the environment it now ends inside than this
 // run did (open-ends.js). The source text never holds a block (Astra audits
 // 2–4); a block that ended inside the same list before is not held (Astra
-// audit 5); a hold ends when the exact paper of the source lands without an
-// error.
+// audit 5), nor one that ends no deeper than TeX measured its last typeset
+// end (Astra audit 6); a hold ends when the exact paper of the source lands,
+// with an error or without, for every held block (Astra audits 5 and 6).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -241,8 +242,9 @@ test('typing into a block that prints an `\\end` it ends inside keeps every pane
 test('a block is held only against its own last native typeset that ran more `\\end`s', () => {
   const start = { envir: 'document', nest: 0, group: 0 };
   const text = 'A\n\\include\n\\end{figure}';
-  const last = { text: 'A\n\n\\end{figure}', start, ends: [['figure', 1]], end: null };
-  const galley = (more = {}) => ({ closure: 'native', tdomStart: { ...start }, tdomOpenEnd: { envir: 'figure', ran: 0, group: 1 }, ...more });
+  const last = { text: 'A\n\n\\end{figure}', start, ends: [['figure', 1]], endGroup: 0 };
+  const galley = (more = {}) => ({ closure: 'native', tdomStart: { ...start }, tdomOpenEnd: { envir: 'figure', ran: 0, group: 1 },
+    tdomEndGroup: 1, ...more });
   assert.match(openEndHeld(last, galley(), text), /figure: 0 of the 1/);
   // ends where it started, or TeX reported the error itself
   assert.equal(openEndHeld(last, galley({ tdomOpenEnd: undefined }), text), null);
@@ -264,15 +266,26 @@ test('a block is held only against its own last native typeset that ran more `\\
   // (Astra audit 5) it ended inside a list before too: held only when this
   // run ends deeper (an inner list skipped or deleted ends at the same level)
   const list = { text: '\\begin{itemize}\n\\item a\n\\begin{itemize}\\item b\\end{itemize}', start,
-    ends: [['itemize', 1]], end: { envir: 'itemize', group: 1 } };
-  const inList = (group) => galley({ tdomOpenEnd: { envir: 'itemize', ran: 0, group } });
+    ends: [['itemize', 1]], endGroup: 1 };
+  const inList = (group) => galley({ tdomOpenEnd: { envir: 'itemize', ran: 0, group }, tdomEndGroup: group });
   const skipped = '\\begin{itemize}\n\\item a\n\\iffalse\\begin{itemize}\\item b\\end{itemize}\\fi';
   assert.equal(openEndHeld(list, inList(1), skipped), null);
   assert.equal(openEndHeld(list, inList(0), skipped), null);
   assert.match(openEndHeld(list, inList(2), skipped), /itemize/);
-  // (where it ended is not known: not held)
-  assert.equal(openEndHeld({ ...list, end: undefined }, inList(2), skipped), null);
-  assert.equal(openEndHeld(list, galley({ tdomOpenEnd: { envir: 'itemize', ran: 0 } }), skipped), null);
+  // (Astra audit 6) the levels TeX measured, whatever the environments'
+  // names: a block that ended inside an inner itemize of its outer one
+  // ended at 2, and one that now ends inside an enumerate at 2 or less is
+  // not held
+  const inner = { ...list, ends: [['enumerate', 1], ['itemize', 1]], endGroup: 2 };
+  const inEnumerate = (group) => galley({ tdomOpenEnd: { envir: 'enumerate', ran: 0, group }, tdomEndGroup: group });
+  const steps = '\\begin{enumerate}\\item a\n\\iftrue\\else\\end{enumerate}\\fi\n\\end{itemize}';
+  assert.equal(openEndHeld(inner, inEnumerate(2), steps), null, '2 → 2');
+  assert.equal(openEndHeld({ ...inner, endGroup: 3 }, inEnumerate(2), steps), null, '3 → 2');
+  assert.match(openEndHeld(inner, inEnumerate(3), steps), /enumerate/, '2 → 3');
+  // (where it ended is not measured: not held)
+  assert.equal(openEndHeld({ ...list, endGroup: null }, inList(2), skipped), null);
+  assert.equal(openEndHeld({ ...list, endGroup: undefined }, inList(2), skipped), null);
+  assert.equal(openEndHeld(list, galley({ tdomOpenEnd: { envir: 'itemize', ran: 0, group: 2 }, tdomEndGroup: undefined }), skipped), null);
   // the exact paper took this text as it is
   assert.equal(openEndHeld(last, galley(), text, text), null);
   assert.match(openEndHeld(last, galley(), text, 'other'), /figure/);
@@ -423,4 +436,153 @@ ENDMARK
   const exact = exactLines(path.join(root, 'exact'), engine.getSource());
   const pages = provisionalLines(engine);
   assert.deepEqual(paperDifferences(pages, exact, ['PARA-A', 'CENTA', 'ITEMA', 'CENTB', 'ITEMB', 'ENDMARK']), [], dumpLines(pages));
+});
+
+// (Astra audit 6) Astra's documents. A checklist whose conditional now skips
+// the close of its inner list ends deeper than it did and is held; the next
+// block closes the list. When the exact paper of the source lands, every held
+// block is shown as TeX typesets it: the walk from the first goes through the
+// last (the second kept "OMIT the transport weight" where LuaLaTeX prints
+// "WEIGH each ice pack before departure"), also when three are held with
+// paragraphs between them.
+const checklistOf = (prepare, inner, extended, otherwise, close) => String.raw`\startchecklist\extendedfalse
+\item ${prepare}
+\begin{itemize}
+\item ${inner}
+\ifextended
+\item ${extended}
+\else
+\item ${otherwise}
+\end{itemize}
+\fi
+
+\item ${close}
+\ifextended\stopchecklist\fi
+\stopchecklist`;
+const checklistDoc = (...parts) => String.raw`\documentclass{article}
+\newif\ifextended
+\newcommand\startchecklist{\begin{itemize}}
+\newcommand\stopchecklist{\end{itemize}}
+\begin{document}
+${parts.join('\n\n')}
+\end{document}
+`;
+const bottle = checklistOf('Prepare the sampling bottle.', 'Rinse with site water.', 'RECORD the sample number on the cap.',
+  'SKIP the duplicate label.', 'Place the bottle in the cooler.');
+const cooler = checklistOf('Prepare the transport cooler.', 'Check the ice packs.', 'WEIGH each ice pack before departure.',
+  'OMIT the transport weight.', 'Close and seal the cooler.');
+const crate = checklistOf('Prepare the sample crate.', 'Check the dividers.', 'LABEL each slot of the crate.',
+  'LEAVE the slots unmarked.', 'Strap the crate down.');
+const twoChecklists = checklistDoc('Field sampling protocol.', bottle,
+  'Before transport, check the field log and seal each bottle.', 'The crew leader checks the weather and the route.',
+  'At the vehicle, remove the transport cooler from storage.', cooler, 'SUMMARY. Sign the chain of custody.');
+const threeChecklists = checklistDoc('Field sampling protocol.', bottle,
+  'Before transport, check the field log and seal each bottle.', 'The crew leader checks the weather and the route.',
+  'At the vehicle, remove the transport cooler from storage.', cooler,
+  'The driver checks the straps.', 'The second crew loads the spare bottles.', 'The crates travel in the back.', crate,
+  'SUMMARY. Sign the chain of custody.');
+const flip = (prepare) => [`\\extendedfalse\n\\item ${prepare}`, `\\extendedtrue\n\\item ${prepare}`];
+const firstToLast = (source) => {
+  const span = source.slice(source.indexOf('\\extendedfalse'), source.lastIndexOf('\\extendedfalse') + '\\extendedfalse'.length);
+  return [[span, span.replaceAll('\\extendedfalse', '\\extendedtrue')]];
+};
+
+/** Is the block that prints `marker` held (shown as its last good typeset,
+ * as after a TeX error: typeset-dispatch.js)? */
+const heldAt = (engine, marker) => {
+  const block = engine.blocks.find((b) => b.text.includes(marker));
+  return !!block?.galley?.tdomDeferred && block.closure?.reason === 'native-error';
+};
+
+/** The exact paper of the engine's source is compiled now, and its result
+ * (an error, when `failed`) has landed and been worked. */
+async function landExact(engine, failed = false) {
+  delete engine.canonical.schedule;
+  engine.canonical.schedule(engine.getSource(), engine.srcRev);
+  const landed = () => {
+    const info = engine.canonical.info();
+    return failed ? !!info?.error && info.errorRev === engine.srcRev : !info?.error && info?.rev === engine.srcRev;
+  };
+  const until = Date.now() + 300_000;
+  while (Date.now() < until && !landed()) await sleep(200);
+  assert.ok(landed(), `the exact paper of the source ${failed ? 'failed' : 'landed'}`);
+  await sleep(200);
+  await drain(engine, 120_000);
+}
+
+const heldLists = [
+  ['two checklists, switched in one edit', twoChecklists, firstToLast(twoChecklists), ['SKIP', 'OMIT'],
+    ['RECORD', 'SKIP', 'Placethebottle', 'WEIGH', 'OMIT', 'Closeandseal', 'SUMMARY']],
+  ['three checklists with paragraphs between them, one by one', threeChecklists,
+    [flip('Prepare the sampling bottle.'), flip('Prepare the transport cooler.'), flip('Prepare the sample crate.')], ['SKIP', 'OMIT', 'LEAVE'],
+    ['RECORD', 'SKIP', 'WEIGH', 'OMIT', 'LABEL', 'LEAVE', 'Strapthecrate', 'SUMMARY']],
+];
+for (const [name, source, edits, held, markers] of heldLists) {
+  test(`every held block is shown as TeX typesets it once the exact paper lands: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { engine, root } = await editedPaper(t, source, edits);
+    assert.deepEqual(held.filter((m) => !heldAt(engine, m)), [], 'each checklist that now ends inside its inner list is held');
+    await landExact(engine);
+    assert.deepEqual(held.filter((m) => heldAt(engine, m)), [], 'none is held any longer');
+    const exact = exactLines(path.join(root, 'exact'), engine.getSource());
+    const pages = provisionalLines(engine);
+    assert.deepEqual(paperDifferences(pages, exact, markers), [], dumpLines(pages));
+  });
+}
+
+// (Astra audit 6) a block that started in an outer itemize and ended in an
+// inner one (2) now ends in an enumerate at the same level, or one that ended
+// at 3 now ends at 2: not held, shown as TeX typesets it at the keystroke
+// (it kept "NOTE the colour of the rinse water" where LuaLaTeX prints
+// "RECORD the second rinse in the log").
+const numberedNotes = (inspect) => String.raw`\documentclass{article}
+\newif\ifnumbernotes
+\newcommand\startchecklist{\begin{itemize}}
+\newcommand\stopchecklist{\end{itemize}}
+\newcommand\numberedsteps{\begin{enumerate}}
+\newcommand\finishsteps{\end{enumerate}}
+\begin{document}
+Field sampling protocol.
+
+\startchecklist
+\item Bottle preparation.
+
+\numbernotesfalse
+\begin{enumerate}
+\item Rinse the bottle twice.
+\ifnumbernotes
+\item RECORD the second rinse in the log.
+\else
+\end{enumerate}
+\item Optional observations.
+\startchecklist
+${inspect ? '\\item Inspect the rinse water.\n\\startchecklist\n' : ''}\item NOTE the colour of the rinse water.
+\fi
+
+\item Check the cap before storage.
+\ifnumbernotes\finishsteps\else\stopchecklist${inspect ? '\\stopchecklist' : ''}\fi
+\stopchecklist
+
+SUMMARY. Sign the chain of custody.
+\end{document}
+`;
+for (const [name, source] of [['2 → 2', numberedNotes(false)], ['3 → 2', numberedNotes(true)]]) {
+  test(`a block that ends no deeper than its last typeset shows as LuaLaTeX prints it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { root, pages, source: edited } = await editedPaper(t, source, [['\\numbernotesfalse', '\\numbernotestrue']]);
+    const exact = exactLines(path.join(root, 'exact'), edited);
+    assert.deepEqual(paperDifferences(pages, exact, ['RECORD', 'NOTE', 'Optional', 'Inspect', 'Checkthecap', 'SUMMARY']), [], dumpLines(pages));
+  });
+}
+
+// (Astra audit 6) a hold lasts until the exact paper of its source lands, an
+// error too: an unrelated `\textb` typo kept the old instruction after the
+// canonical error, where ca21f57 shows the new one.
+test('a held block is shown as TeX typesets it once the exact paper of its source has failed', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = checklistDoc('Field sampling protocol.', bottle, 'SUMMARY. \\textb{Sign} the chain of custody.');
+  const { engine, root } = await editedPaper(t, source, [flip('Prepare the sampling bottle.')]);
+  assert.ok(heldAt(engine, 'SKIP'), 'the checklist that now ends inside its inner list is held');
+  await landExact(engine, true);
+  assert.ok(!heldAt(engine, 'SKIP'), 'no longer held');
+  const exact = exactLines(path.join(root, 'exact'), engine.getSource());
+  const pages = provisionalLines(engine);
+  assert.deepEqual(paperDifferences(pages, exact, ['RECORD', 'SKIP', 'Placethebottle']), [], dumpLines(pages));
 });
