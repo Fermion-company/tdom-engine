@@ -420,6 +420,8 @@ export class CheckpointEngine {
       // is reused only when every changed child hashes back to its compiled
       // bytes (canonical content identity); otherwise it stays rejected.
       this.canonical.invalidateInputs(projectInputChanges);
+      // (what the project's packages say of KKluaverb's scanner is read again: kkluaverb.js)
+      if (this.preGate) this.preGate.kkluaverb = undefined;
     }
     this.store.applyEdit(file, start, end, replacement);
     const editContext = Object.freeze({
@@ -4157,6 +4159,7 @@ export class CheckpointEngine {
     announceIncludeReads(this.includes, [...changed, ...removed]);
     announceResourceReads(this.resourceReads, [...changed, ...removed]);
     this.canonical.invalidateInputs(projectInputChanges);
+    if (this.preGate) this.preGate.kkluaverb = undefined;
     const editContext = childEdit && Object.freeze({ ...childEdit, baseSrcRev: this.srcRev });
     return this.#update({ editLabel: 'external-include', editContext, projectInputChanges });
   }

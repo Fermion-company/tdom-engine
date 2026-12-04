@@ -36,6 +36,8 @@ block にする。ブロックは stale-first を保ったまま exact rescue / 
 background audit に限定する。証明不能な新 generation は page tree を公開せず last-known-good を保持する。
 解析は source generation ごとに作り直し、未使用の危険定義は structured のままにする。
 
+**KKluaverb の literal の中身は gate が読まない**（tex64-internal #150）。KKluaverb は `\KKcodeS` … `\KKcodeE` を、TeX が行を読む前に process_input_buffer の scanner（`KKluaverb.lua` の `scanner_for_verb`）で literal の文字にする。gate はその中身を TeX が実行するものとして読んでいたので、435 ページの expl3 の本が、章のデモコードの `\AddToHookNext{shipout/background}`（literal の中にあり、本はそれを実行しない）のために全体が opaque になっていた。いまは、scanner の読み方がソースから確かな文書でだけ、gate（root の本文、展開した block、block ごとの body gate）にその literal を空白にした文字列を渡す（`kkluaverb.js`、`update-prepare.js`。offset と改行は保つ。segmenter に渡す alias の event も、root の本文のその文字列から取る）。確かとするのは次のすべてが成り立つとき。プロジェクト（root の preamble か、プロジェクトの package）が KKluaverb を括弧の外で読み込む。literal の外のどこにも、scanner を止める・読み方を変えるもの（`\KKvScanOff`、`enabled` などを含む `\KKvOpChange`、`\KKvSetCodeEscape`、`\KKvSetMapTeX`、`KKLuaVerb`、`process_input_buffer`、`/kklv/` など）が無く、`\KKvSetDelims` と `\KKvOpChange` の引数は文字どおり。literal はすべてその block の中で閉じ、literal を開く `\KKcodeS` は、文書が使うどの区切りの `\KKverb` literal の中にも無い（行ごとにどの区切りが効いているかは追わない）。preamble と package は literal を開いたままにしない。どれかが崩れたら何も空白にせず、前と同じに読む（読み方が変わると、全 block の body gate を読み直す）。`\KKverb` の literal は空白にしない。本当にそのマクロを実行する文書は、前と同じく文書全体が opaque になる（ページ・章だけ正規版待ちにする仕組みは無い）。残る制限：プロジェクトの外のファイル（TeX の package、Lua）が scanner を止める場合、subfile の preamble の literal、`\if…\fi` の中の読み込みは見ていない。打鍵ごとの費用は 3,472 block の本で約 0.3 ms（開いたときに 20 ms）、本文が 1 ファイル 814 KB の同じ本では root の本文を読むのに約 5 ms（その代わり structural gate は literal を除いた文字列で 1 回、約 15 ms。除かない文字列では約 25 ms）。
+
 structured に復帰できる状態になったときは、opaque sticky を外して root を boot し直す。
 
 ### 10.2a 表示境界と権威境界
