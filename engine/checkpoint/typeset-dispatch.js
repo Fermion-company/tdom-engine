@@ -171,9 +171,7 @@ export async function typesetBlock(engine, idx, callbacks) {
       await restoreReplayInput(idx, err);
     }
     if (err?.tdomClosure === true) {
-      block.closure = { closed: false, reason: 'native-error', at: block.text.length, native: true,
-        // (it ended inside an environment: engine-v3.js #releaseOpenEnds)
-        ...(err.tdomOpenEnd ? { openEnd: true } : {}) };
+      block.closure = { closed: false, reason: 'native-error', at: block.text.length, native: true };
       engine.poisoned.delete(block.id);
       engine.diagnostics.push(`${block.id}: LuaLaTeX rejected the transient source — holding last good output`);
       return deferredBlockGalley(idx);

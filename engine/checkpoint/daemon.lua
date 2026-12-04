@@ -2691,20 +2691,22 @@ function tdom_furniture_prepare()
   Furniture().prepareChecks(observations)
 end
 
--- A block can end inside an environment when an argument took the token
--- that closed it (`\include` typed on the line before `\end{figure}` reads
--- `\end` as the file's name): TeX reports no error, and every later block is
--- typeset into the box that stayed open (tex64-internal #131). The job only
--- reports what TeX did: the `\end`s that ran, by environment, the
--- environment it ends inside when that is not the one it started in, and
--- the group level it ends at (tdom_env_ends, tdom_open_end, tdom_report).
--- Whether that is an argument that took a close is decided by the engine
--- against the block's own last good typeset (open-ends.js): the source text
--- never decides it (Astra audits 2–4 found a printed or skipped `\end` each
--- time it was counted). The `\end`s that
--- ran are counted by an `env/<name>/after` hook (LaTeX's own, after the
--- environment's group ends), added the first time a block's source ends
--- that environment (tdom_env_hooks, inject_job).
+-- A block whose source closes every group and environment it opens can
+-- still end inside one when an argument took the token that closed it
+-- (`\include` typed on the line before `\end{figure}` reads `\end` as the
+-- file's name): TeX reports no error, and every later block is typeset into
+-- the box that stayed open, which never reaches the page. Such an end is not
+-- a closed block (tex64-internal #131): still in an environment its source
+-- ends, and fewer `\end{...}` of that environment ran than the source has —
+-- one of the source's was taken. Ending inside it says nothing alone: a
+-- macro may open an instance that a later block's macro closes, with the
+-- source's own `\end{minipage}`s closing the instances inside it (two
+-- side-by-side minipages in a macro-opened one: each ran; Astra audit), and
+-- a box alone says nothing either (`\newcommand\bmp{\begin{minipage}{8cm}}`
+-- across a blank line: audit). The `\end`s that ran are counted by an
+-- `env/<name>/after` hook (LaTeX's own, after the environment's group ends),
+-- added the first time a block's source ends that environment
+-- (tdom_env_hooks, inject_job).
 TDOM_ENV_HOOKED = TDOM_ENV_HOOKED or {}
 TDOM_ENV_NAMES = TDOM_ENV_NAMES or {}
 function tdom_env_after(i)
@@ -2747,32 +2749,87 @@ function tdom_env_hooks(body)
   end
   return #code > 0 and table.concat(code) or nil
 end
--- The `\end`s the job ran, as { name, count } pairs sorted by name (a list:
--- an environment named `t` would read as a glyph in a table keyed by name),
--- or nil when none was counted.
-function tdom_env_ends()
-  if not JOB.envEnds then return nil end
-  local out = {}
-  for name, count in pairs(JOB.envEnds) do out[#out + 1] = { name, count } end
-  if #out == 0 then return nil end
-  table.sort(out, function(x, y) return x[1] < y[1] end)
-  return out
+-- How many `\end{envir}` the source has that TeX reads as code, or nil
+-- when that is not proved (the check is then not made, as in v0.1.32:
+-- Astra audits 2 and 3). An `\end{envir}` counts only where nothing can
+-- have made it text or skipped it: the first thing on its line (an inline
+-- literal before it on the line, `\verb|`, `\lstinline*`, `\mintinline{latex}|`
+-- or a short-verb character, can make it text, and no list of their
+-- delimiters is complete), outside every brace group, with no environment
+-- open around it in the source but `envir` itself (a verbatim-like one,
+-- whatever its name, is such an environment), and after no conditional of
+-- the block. Comments are gone already (tdom_uncommented). One
+-- `\end{envir}` that is not proved this way leaves the whole count
+-- unproved.
+function tdom_source_ends(body, envir)
+  local src = tdom_uncommented(body)
+  local n, i, depth, count = #src, 1, 0, 0
+  local stack, lost, cond, line_start = {}, false, false, 1
+  while i <= n do
+    local b = src:byte(i)
+    if b == 10 then
+      line_start = i + 1
+      i = i + 1
+    elseif b == 123 then
+      depth = depth + 1
+      i = i + 1
+    elseif b == 125 then
+      depth = depth - 1
+      i = i + 1
+    elseif b == 92 then
+      local name = src:match('^[%a@]+', i + 1)
+      if not name then
+        i = i + 2
+      else
+        local after = i + 1 + #name
+        local arg, past = nil, nil
+        if name == 'begin' or name == 'end' then arg, past = src:match('^%s*{%s*([^{}]-)%s*}()', after) end
+        if name:sub(1, 2) == 'if' or name == 'unless' then cond = true end
+        if arg and name == 'begin' then
+          stack[#stack + 1] = arg
+          i = past
+        elseif arg and arg == envir then
+          local before = src:sub(line_start, i - 1)
+          if depth ~= 0 or lost or cond or before:find('%S') then return nil end
+          for _, open in ipairs(stack) do
+            if open ~= envir then return nil end
+          end
+          stack[#stack] = nil
+          count = count + 1
+          i = past
+        elseif arg then
+          if stack[#stack] == arg then stack[#stack] = nil else lost = true end
+          i = past
+        else
+          i = after
+        end
+      end
+    else
+      i = i + 1
+    end
+  end
+  return count
 end
--- The environment the block ends inside when it started in another, how
--- many of its `\end`s ran, and the group level it ends at (how deep inside;
--- nil: it ends where it started).
-function tdom_open_end()
-  if not JOB.nest0 then return nil end
+function tdom_open_ends()
+  if not JOB or JOB.had_error or not JOB.nest0 or not JOB.envEnds then return nil end
   local envir = token.get_macro('@currenvir')
-  if not envir or envir == JOB.envir0 then return nil end
-  return { envir = envir, ran = JOB.envEnds and JOB.envEnds[envir] or 0, group = tex.currentgrouplevel }
+  if not envir or envir == JOB.envir0 or not JOB.body then return nil end
+  local closes = tdom_source_ends(JOB.body, envir)
+  if not closes then return nil end
+  local ran = JOB.envEnds[envir] or 0
+  if closes > 0 and ran < closes then
+    return 'the block ends inside the environment ' .. envir .. ' its source ends (' ..
+      ran .. ' of its ' .. closes .. ' \\end ran)'
+  end
+  return nil
 end
 
 function tdom_report()
-  JOB.openEnd = tdom_open_end()
-  -- the group level it ends at, whatever environment it ends inside (the
-  -- same name may be nested: open-ends.js compares these levels)
-  JOB.endGroup = JOB.nest0 and tex.currentgrouplevel or nil
+  local open_end = tdom_open_ends()
+  if open_end then
+    JOB.had_error = true
+    JOB.error = open_end
+  end
   if JOB.furnitureStarted then
     JOB.furnitureSeconds = (JOB.furnitureSeconds or 0) + furniture_clock() - JOB.furnitureStarted
   end
@@ -2944,10 +3001,6 @@ function tdom_report()
     closure_error = JOB.error,
     -- where the block started: its environment, list nesting and group level
     tdomStart = JOB.nest0 and { envir = JOB.envir0, nest = JOB.nest0, group = JOB.group0 } or nil,
-    -- the `\end`s that ran and the environment it ends inside, how deep (open-ends.js)
-    tdomEnvEnds = not JOB.had_error and tdom_env_ends() or nil,
-    tdomOpenEnd = not JOB.had_error and JOB.openEnd or nil,
-    tdomEndGroup = not JOB.had_error and JOB.endGroup or nil,
     tdomSourceCatcodesSafe = JOB.sourceCatcodesSafe == true,
     tdomActive = JOB.activeChars ~= '' and JOB.activeChars or nil,
     tdomMathMacros = not JOB.had_error and JOB.mathMacros or nil,
@@ -4273,8 +4326,7 @@ function inject_job(body, ship)
     JOB.furnitureSeconds = nil
   end
   JOB.mathMacros = math_macro_templates(body)
-  -- where the block starts: tdom_report tells whether it ends there
-  -- (tdom_open_end), and the galley tells it (`tdomStart`: open-ends.js)
+  -- where the block starts (`tdomStart`)
   JOB.nest0, JOB.envir0, JOB.body = tex.nest.ptr, token.get_macro('@currenvir'), body
   JOB.group0 = tex.currentgrouplevel
   local hooks = tdom_env_hooks(body)
@@ -4284,7 +4336,7 @@ function inject_job(body, ship)
   -- that line would add a space to the paragraph)
   local lines = input and { '\\directlua{tdom_body_done()}\\par' } or input_lines(body)
   if not input then lines[#lines + 1] = '\\par' end
-  -- (the hooks run before the body: tdom_env_ends)
+  -- (the hooks run before the body: tdom_open_ends)
   if hooks and not input then table.insert(lines, 1, hooks) end
   if ship then
     lines[#lines + 1] = '\\directlua{tdom_ship()}'

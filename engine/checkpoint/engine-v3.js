@@ -162,7 +162,6 @@ import { coldResumeAhead, rescueWaitMs, waitForRescueChange, wakeRescues } from 
 import { fnv1a } from '../hash.js';
 import { buildJobBlockBody } from './job-body.js';
 import { classifyPlainPreviewEdit } from './plain-preview.js';
-import { openEndHeld } from './open-ends.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -951,8 +950,6 @@ export class CheckpointEngine {
 
   async #jobBlock(idx, override = null, replayToken = null) {
     const block = this.blocks[idx];
-    // (what a run that ends inside an environment is held against: open-ends.js)
-    const { lastNative, text: typedText, openEndAccepted } = block;
     const jobStarted = performance.now();
     const ck = this.checkpoints.get(idx);
     if (!ck) throw new Error(`no checkpoint at ${idx} for block ${block.id}`);
@@ -1138,25 +1135,19 @@ export class CheckpointEngine {
       if (!interactive) this.bgGcMsTotal = (this.bgGcMsTotal ?? 0) + (nextCheckpoint.gcMs ?? 0);
       const jobOverhead = (nextCheckpoint.gcMs ?? 0) + (galley.furnitureMs ?? 0);
       block.typesetCleanupMs = (block.typesetCleanupMs ?? 0) + jobOverhead;
-      // (a run that ends inside an environment one of whose `\end`s an
-      // argument took is not closed either: open-ends.js)
-      const openEnd = !override && block.nativeClosureRequired !== false
-        ? openEndHeld(lastNative, galley, typedText, openEndAccepted) : null;
-      if (!override && block.nativeClosureRequired !== false && (galley.closure === 'error' || openEnd)) {
+      if (!override && block.nativeClosureRequired !== false && galley.closure === 'error') {
         const bad = this.checkpoints.get(idx + 1);
         if (bad) {
           try { bad.send('DIE\n'); } catch { /* peer gone */ }
           if (bad.pid) this.dyingPids.add(bad.pid);
           this.checkpoints.delete(idx + 1);
         }
-        const reason = openEnd ?? galley.closure_error;
         const err = new Error(
-          `LuaLaTeX reported an error while typesetting ${block.id}` + (reason ? `: ${reason}` : '')
+          `LuaLaTeX reported an error while typesetting ${block.id}` +
+            (galley.closure_error ? `: ${galley.closure_error}` : '')
         );
         if (process.env.TDOM_TRACE_ERRORS) console.error(`[tdom-error] ${err.message}`);
         err.tdomClosure = true;
-        // (a hold the exact paper lifts: #releaseOpenEnds)
-        if (openEnd) err.tdomOpenEnd = true;
         throw err;
       }
       if (refSnapshot) {
@@ -1582,10 +1573,9 @@ export class CheckpointEngine {
     }, 200);
     let settled = false;
     let reported = false;
-    const { lastNative, text: typedText, openEndAccepted } = block;
     const galley = galleyP.then((g) => {
       reported = true;
-      if (g.closure === 'error' || openEndHeld(lastNative, g, typedText, openEndAccepted)) {
+      if (g.closure === 'error') {
         release();
         return null;
       }
@@ -2984,9 +2974,6 @@ export class CheckpointEngine {
       cropCanonicalChunks: (canonicalInfo) => this.#cropCanonicalChunks(canonicalInfo),
       teardownTree: () => this.#teardownTree(),
     });
-    // (the exact paper of this source landed, or LuaLaTeX failed on it)
-    const landed = info.error ? info.errorRev === this.srcRev : info.rev === this.srcRev;
-    if (landed && !opening && !this.closed) this.#releaseOpenEnds(!!info.error);
     if (body) {
       this.canonicalBodyWork = (this.canonicalBodyWork ?? 0) + 1;
       void body.finally(() => {
@@ -3101,32 +3088,6 @@ export class CheckpointEngine {
     const { sig } = this.#validatedFurniture(n, page);
     const stamp = this.#furnitureStamp(n);
     return stamp ? `${sig}${stamp}` : sig;
-  }
-
-  /** tex64-internal #131: a block held because it ends deeper inside an
-   * environment than its last native typeset (open-ends.js) stays held only
-   * until LuaLaTeX has typeset the same source, with an error or without:
-   * the held blocks' texts are accepted as TeX typesets them, and the chain
-   * is walked again from the first of them through the last (`through`: a
-   * walk that converges in a paragraph between them stopped before the
-   * second, which kept its old instruction: Astra audit 6). Until audit 5 a
-   * hold lasted as long as the block's text; until audit 6, through a
-   * canonical error (an unrelated typo elsewhere kept the old instruction,
-   * where ca21f57 showed the new one). */
-  #releaseOpenEnds(failed = false) {
-    let from = -1;
-    let through = -1;
-    for (const [idx, block] of this.blocks.entries()) {
-      if (!block.closure?.openEnd || !block.galley?.tdomDeferred || block.openEndAccepted === block.text) continue;
-      block.openEndAccepted = block.text;
-      if (from < 0) from = idx;
-      through = idx;
-    }
-    if (from < 0) return;
-    this.diagnostics.push(`${this.blocks[from].id}: the exact paper of the held source ` +
-      `${failed ? 'failed' : 'landed'} — showing it as TeX typesets it`);
-    this.#queueChainWork('settle', from, [], Date.now(), through);
-    this.#kickPendingChain();
   }
 
   /** The source revision since which what page `n`'s head and foot print
