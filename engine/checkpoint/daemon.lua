@@ -2757,13 +2757,14 @@ function tdom_env_ends()
   table.sort(out, function(x, y) return x[1] < y[1] end)
   return out
 end
--- The environment the block ends inside when it started in another, and how
--- many of its `\end`s ran (nil: it ends where it started).
+-- The environment the block ends inside when it started in another, how
+-- many of its `\end`s ran, and the group level it ends at (how deep inside;
+-- nil: it ends where it started).
 function tdom_open_end()
   if not JOB.nest0 then return nil end
   local envir = token.get_macro('@currenvir')
   if not envir or envir == JOB.envir0 then return nil end
-  return { envir = envir, ran = JOB.envEnds and JOB.envEnds[envir] or 0 }
+  return { envir = envir, ran = JOB.envEnds and JOB.envEnds[envir] or 0, group = tex.currentgrouplevel }
 end
 
 function tdom_report()
@@ -2939,7 +2940,7 @@ function tdom_report()
     closure_error = JOB.error,
     -- where the block started: its environment, list nesting and group level
     tdomStart = JOB.nest0 and { envir = JOB.envir0, nest = JOB.nest0, group = JOB.group0 } or nil,
-    -- the `\end`s that ran and the environment it ends inside (open-ends.js)
+    -- the `\end`s that ran and the environment it ends inside, how deep (open-ends.js)
     tdomEnvEnds = not JOB.had_error and tdom_env_ends() or nil,
     tdomOpenEnd = not JOB.had_error and JOB.openEnd or nil,
     tdomSourceCatcodesSafe = JOB.sourceCatcodesSafe == true,

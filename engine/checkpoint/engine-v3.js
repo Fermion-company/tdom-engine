@@ -953,7 +953,7 @@ export class CheckpointEngine {
   async #jobBlock(idx, override = null, replayToken = null) {
     const block = this.blocks[idx];
     // (what a run that ends inside an environment is held against: open-ends.js)
-    const { lastNative, text: typedText } = block;
+    const { lastNative, text: typedText, openEndAccepted } = block;
     const jobStarted = performance.now();
     const ck = this.checkpoints.get(idx);
     if (!ck) throw new Error(`no checkpoint at ${idx} for block ${block.id}`);
@@ -1142,7 +1142,7 @@ export class CheckpointEngine {
       // (a run that ends inside an environment one of whose `\end`s an
       // argument took is not closed either: open-ends.js)
       const openEnd = !override && block.nativeClosureRequired !== false
-        ? openEndHeld(lastNative, galley, typedText) : null;
+        ? openEndHeld(lastNative, galley, typedText, openEndAccepted) : null;
       if (!override && block.nativeClosureRequired !== false && (galley.closure === 'error' || openEnd)) {
         const bad = this.checkpoints.get(idx + 1);
         if (bad) {
@@ -1156,6 +1156,8 @@ export class CheckpointEngine {
         );
         if (process.env.TDOM_TRACE_ERRORS) console.error(`[tdom-error] ${err.message}`);
         err.tdomClosure = true;
+        // (a hold the exact paper lifts: #releaseOpenEnds)
+        if (openEnd) err.tdomOpenEnd = true;
         throw err;
       }
       if (refSnapshot) {
@@ -1581,10 +1583,10 @@ export class CheckpointEngine {
     }, 200);
     let settled = false;
     let reported = false;
-    const { lastNative, text: typedText } = block;
+    const { lastNative, text: typedText, openEndAccepted } = block;
     const galley = galleyP.then((g) => {
       reported = true;
-      if (g.closure === 'error' || openEndHeld(lastNative, g, typedText)) {
+      if (g.closure === 'error' || openEndHeld(lastNative, g, typedText, openEndAccepted)) {
         release();
         return null;
       }
@@ -2987,6 +2989,7 @@ export class CheckpointEngine {
       cropCanonicalChunks: (canonicalInfo) => this.#cropCanonicalChunks(canonicalInfo),
       teardownTree: () => this.#teardownTree(),
     });
+    if (!info.error && info.rev === this.srcRev && !opening && !this.closed) this.#releaseOpenEnds();
     if (body) {
       this.canonicalBodyWork = (this.canonicalBodyWork ?? 0) + 1;
       void body.finally(() => {
@@ -3101,6 +3104,28 @@ export class CheckpointEngine {
     const { sig } = this.#validatedFurniture(n, page);
     const stamp = this.#furnitureStamp(n);
     return stamp ? `${sig}${stamp}` : sig;
+  }
+
+  /** tex64-internal #131: a block held because it ends deeper inside an
+   * environment than its last native typeset (open-ends.js) stays held only
+   * until LuaLaTeX has typeset the same source without an error: the exact
+   * paper shows what TeX made of it, so the provisional one does too. The
+   * held blocks' texts are accepted as TeX typesets them, and the chain is
+   * walked again from the first of them. Until then a hold lasted as long as
+   * the block's text, also after the exact paper had shown otherwise (Astra
+   * audit 5: the hint stayed in place of the instruction after the work had
+   * settled). */
+  #releaseOpenEnds() {
+    let from = -1;
+    for (const [idx, block] of this.blocks.entries()) {
+      if (!block.closure?.openEnd || !block.galley?.tdomDeferred || block.openEndAccepted === block.text) continue;
+      block.openEndAccepted = block.text;
+      if (from < 0) from = idx;
+    }
+    if (from < 0) return;
+    this.diagnostics.push(`${this.blocks[from].id}: the exact paper typeset the held source without an error — showing it as TeX typesets it`);
+    this.#queueChainWork('settle', from, []);
+    this.#kickPendingChain();
   }
 
   /** The source revision since which what page `n`'s head and foot print

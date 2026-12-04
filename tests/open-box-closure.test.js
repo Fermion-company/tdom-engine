@@ -5,9 +5,12 @@
 // that stayed open, and the provisional paper lost everything after the
 // figure until the typing went on. Such a block is not closed: the paper
 // keeps the last version that was. The evidence is TeX's: the block's own
-// last native typeset ran more `\end`s of the environment it now ends inside
-// than this run did (open-ends.js). The source text never holds a block
-// (Astra audits 2–4).
+// last native typeset ended shallower (where it started, or at a lower group
+// level) and ran more `\end`s of the environment it now ends inside than this
+// run did (open-ends.js). The source text never holds a block (Astra audits
+// 2–4); a block that ended inside the same list before is not held (Astra
+// audit 5); a hold ends when the exact paper of the source lands without an
+// error.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -238,8 +241,8 @@ test('typing into a block that prints an `\\end` it ends inside keeps every pane
 test('a block is held only against its own last native typeset that ran more `\\end`s', () => {
   const start = { envir: 'document', nest: 0, group: 0 };
   const text = 'A\n\\include\n\\end{figure}';
-  const last = { text: 'A\n\n\\end{figure}', start, ends: [['figure', 1]] };
-  const galley = (more = {}) => ({ closure: 'native', tdomStart: { ...start }, tdomOpenEnd: { envir: 'figure', ran: 0 }, ...more });
+  const last = { text: 'A\n\n\\end{figure}', start, ends: [['figure', 1]], end: null };
+  const galley = (more = {}) => ({ closure: 'native', tdomStart: { ...start }, tdomOpenEnd: { envir: 'figure', ran: 0, group: 1 }, ...more });
   assert.match(openEndHeld(last, galley(), text), /figure: 0 of the 1/);
   // ends where it started, or TeX reported the error itself
   assert.equal(openEndHeld(last, galley({ tdomOpenEnd: undefined }), text), null);
@@ -253,9 +256,171 @@ test('a block is held only against its own last native typeset that ran more `\\
   }
   // it ran no more of them than this run did
   assert.equal(openEndHeld({ ...last, ends: [['center', 1]] }, galley(), text), null);
-  assert.equal(openEndHeld(last, galley({ tdomOpenEnd: { envir: 'figure', ran: 1 } }), text), null);
+  assert.equal(openEndHeld(last, galley({ tdomOpenEnd: { envir: 'figure', ran: 1, group: 1 } }), text), null);
   // the source no longer has them: a close deleted or commented out on purpose
   assert.equal(openEndHeld(last, galley(), 'A\n\\include\n'), null);
   assert.equal(openEndHeld(last, galley(), 'A\n\\include\n% \\end{figure}'), null);
   assert.match(openEndHeld(last, galley(), 'A\n\\include 50\\%\\end{figure}'), /figure/);
+  // (Astra audit 5) it ended inside a list before too: held only when this
+  // run ends deeper (an inner list skipped or deleted ends at the same level)
+  const list = { text: '\\begin{itemize}\n\\item a\n\\begin{itemize}\\item b\\end{itemize}', start,
+    ends: [['itemize', 1]], end: { envir: 'itemize', group: 1 } };
+  const inList = (group) => galley({ tdomOpenEnd: { envir: 'itemize', ran: 0, group } });
+  const skipped = '\\begin{itemize}\n\\item a\n\\iffalse\\begin{itemize}\\item b\\end{itemize}\\fi';
+  assert.equal(openEndHeld(list, inList(1), skipped), null);
+  assert.equal(openEndHeld(list, inList(0), skipped), null);
+  assert.match(openEndHeld(list, inList(2), skipped), /itemize/);
+  // (where it ended is not known: not held)
+  assert.equal(openEndHeld({ ...list, end: undefined }, inList(2), skipped), null);
+  assert.equal(openEndHeld(list, galley({ tdomOpenEnd: { envir: 'itemize', ran: 0 } }), skipped), null);
+  // the exact paper took this text as it is
+  assert.equal(openEndHeld(last, galley(), text, text), null);
+  assert.match(openEndHeld(last, galley(), text, 'other'), /figure/);
+});
+
+/** Opens `source`, makes `edits` ([text to find, its replacement]) one by
+ * one, each settled, and returns the provisional paper and the source. */
+async function editedPaper(t, source, edits) {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-open-end-edit-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await engine.open(source);
+  await drain(engine, 120_000);
+  for (const [find, replacement] of edits) {
+    const at = engine.getSource().indexOf(find);
+    assert.ok(at >= 0, find);
+    await engine.edit(at, at + find.length, replacement);
+    await drain(engine, 120_000);
+  }
+  return { engine, root, pages: provisionalLines(engine), source: engine.getSource() };
+}
+
+// (Astra audit 5) both versions end inside the outer list; the old one ran
+// the `\end{itemize}` of an inner list the new one skips or no longer has.
+// It is not an argument that took a close: shown as TeX typesets it.
+const checklist = String.raw`\documentclass{article}
+\newcommand{\startchecklist}{\begin{itemize}}
+\newcommand{\stopchecklist}{\end{itemize}}
+\newif\ifshowhints
+\begin{document}
+Field sampling checklist.
+
+\startchecklist\showhintstrue
+\item Prepare the sampling bottle.
+\ifshowhints
+\begin{itemize}
+\item HINT. Rinse the bottle with site water.
+\end{itemize}
+\else
+\item RECORD. Write down the sample number.
+\fi
+
+\item NOTES. Record the collection time.
+\stopchecklist
+
+SUMMARY. Sign and date the form.
+\end{document}
+`;
+const workshop = String.raw`\documentclass{article}
+\newcommand{\startchecklist}{\begin{itemize}}
+\newcommand{\stopchecklist}{\end{itemize}}
+\usepackage{comment}
+\begin{document}
+LaTeX workshop checklist.
+
+\startchecklist
+\item Enter the list items. Use \verb|\end{itemize}| to close the list.
+\begin{itemize}
+\item HINT. Indent nested items in your source.
+\end{itemize}
+
+
+\item NOTES. Save a copy of the source file.
+\stopchecklist
+
+SUMMARY. Compare your output with the example.
+\end{document}
+`;
+const sublistInner = '\\begin{itemize}\n\\item HINT. Rinse the bottle with site water.\n\\end{itemize}\n';
+const sublist = String.raw`\documentclass{article}
+\newcommand{\startchecklist}{\begin{itemize}}
+\newcommand{\stopchecklist}{\end{itemize}}
+\usepackage{comment}
+\begin{document}
+Field sampling checklist.
+
+\startchecklist
+\item Prepare the sampling bottle.
+${sublistInner}
+
+\item NOTES. Record the collection time.
+\stopchecklist
+
+SUMMARY. Sign and date the form.
+\end{document}
+`;
+const listEdits = [
+  ['a conditional that now skips an inner list', checklist, [['\\showhintstrue', '\\showhintsfalse']], ['HINT', 'RECORD', 'NOTES', 'SUMMARY']],
+  ['an inner list deleted', workshop, [['\\begin{itemize}\n\\item HINT. Indent nested items in your source.\n\\end{itemize}',
+    '\\item CHECK. Compile the document twice.']], ['HINT', 'CHECK', 'NOTES', 'SUMMARY']],
+  ['an inner list put in a comment environment', sublist, [[sublistInner, `\\begin{comment}\n${sublistInner}\\end{comment}\n`]],
+    ['HINT', 'NOTES', 'SUMMARY']],
+];
+for (const [name, source, edits, markers] of listEdits) {
+  test(`a block that ended inside the same list before shows as LuaLaTeX prints it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { root, pages, source: edited } = await editedPaper(t, source, edits);
+    const exact = exactLines(path.join(root, 'exact'), edited);
+    assert.deepEqual(paperDifferences(pages, exact, markers), [], dumpLines(pages));
+  });
+}
+
+// A hold ends when the exact paper of its source lands without an error: a
+// block whose inner list's close is skipped on purpose, closed by the next
+// block, is shown as TeX typesets it from then on. It stayed held as long as
+// its text, also after the exact paper showed it otherwise.
+test('a held block is shown as TeX typesets it once the exact paper of its source has landed', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = String.raw`\documentclass{article}
+\newcommand\bc{\begin{center}}
+\newcommand\ec{\end{center}}
+\newcommand\ei{\csname end\endcsname{itemize}}
+\begin{document}
+PARA-A text before.
+
+\bc
+CENTA first line
+\begin{itemize}
+\item ITEMA
+\end{itemize}
+
+CENTB second paragraph
+\ec
+
+ENDMARK
+\end{document}
+`;
+  const { engine, root } = await editedPaper(t, source, [
+    ['\\ec\n', '\\item ITEMB\n\\ei\n\\ec\n'],
+    ['\\end{itemize}\n', '\\iffalse\\end{itemize}\\fi\n'],
+  ]);
+  // (shown as its last good typeset, as after a TeX error: typeset-dispatch.js)
+  const held = () => {
+    const block = engine.blocks.find((b) => b.text.includes('ITEMA'));
+    return !!block?.galley?.tdomDeferred && block.closure?.reason === 'native-error';
+  };
+  assert.ok(held(), 'the block that now ends inside the inner list is held');
+  delete engine.canonical.schedule;
+  engine.canonical.schedule(engine.getSource(), engine.srcRev);
+  const until = Date.now() + 300_000;
+  while (Date.now() < until && !(engine.canonical.info()?.rev === engine.srcRev && !engine.canonical.info()?.error)) await sleep(200);
+  assert.equal(engine.canonical.info()?.rev, engine.srcRev, 'the exact paper of the source landed');
+  await sleep(200);
+  await drain(engine, 120_000);
+  assert.ok(!held(), 'no longer held');
+  const exact = exactLines(path.join(root, 'exact'), engine.getSource());
+  const pages = provisionalLines(engine);
+  assert.deepEqual(paperDifferences(pages, exact, ['PARA-A', 'CENTA', 'ITEMA', 'CENTB', 'ITEMB', 'ENDMARK']), [], dumpLines(pages));
 });
