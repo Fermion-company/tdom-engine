@@ -11,7 +11,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildPagePatches, pagesOwed, EAGER_PAGES } from '../engine/checkpoint/page-patches.js';
+import { buildPagePatches, noteListHandedOut, pagesOwed, EAGER_PAGES } from '../engine/checkpoint/page-patches.js';
+import { editFocusPage } from '../engine/checkpoint/update-helpers.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
 import { eventViewer, pageList } from './helpers/provisional-viewer.js';
@@ -211,6 +212,106 @@ test('an owed page keeps a provisional folio its foot will replace, and loses on
   assert.deepEqual(withdrawn(result), [[1, '#'], [2, '#'], [3, '#']]);
 });
 
+// Astra round 9: a viewer that loaded the document as sheet 10's band came
+// back took the current list of every page, the owed ones too
+// (engine-v3.js getDisplayLists). A key that changed the head then took it
+// only from the list sent before the snapshot, which drew no head: sheets
+// 9–12 kept the old head through three keys, until the pump (2.39 s).
+test('a list handed out whole while its page is owed is taken from too, and the page\'s own list is sent over it', () => {
+  let slots = () => ({ h: '-', f: '-', folio: '#true', since: 0 });
+  const { list, hfSig } = slotted((p) => slots(p));
+  let pages = Array.from({ length: 4 }, (_, i) => page(i + 1, `a${i + 1}`));
+  buildPagePatches(pages, [], hfSig, list);
+  const before = new Map(pages.map((p) => [p.number, p.dl.hash]));
+  // the bands land: page 1's list goes now, the others are owed
+  slots = () => ({ h: 'b3', f: 'b4', folio: '', since: 0 });
+  let result = buildPagePatches(pages, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(sent(result), [1]);
+  assert.deepEqual(pages.filter((p) => p.owed).map((p) => p.number), [2, 3, 4]);
+  // a viewer loads the document: every page's list as it is now
+  const snapshot = new Map();
+  for (const p of pages) {
+    if (p.dl.hfSig !== hfSig(p)) p.dl = list(p);
+    noteListHandedOut(p);
+    snapshot.set(p.number, p.dl.hash);
+  }
+  assert.deepEqual([...pages[1].owed.also.keys()], [snapshot.get(2)], 'page 2 shows its list from before and the snapshot\'s');
+  assert.equal(pages[0].owed, undefined, 'page 1 owes nothing');
+  // a key on page 1 that takes the bands away: from the snapshot's lists as
+  // well (the lists sent before drew no head and no foot)
+  slots = () => ({ h: '-', f: '-', folio: '#true', since: 5 });
+  let next = pages.map((p) => (p.number === 1 ? page(1, 'b1') : p));
+  result = buildPagePatches(next, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(sent(result), [1]);
+  assert.deepEqual(withdrawn(result), [[2, 'hf'], [3, 'hf'], [4, 'hf']]);
+  assert.deepEqual(result.patches.find((p) => p.type === 'withdraw-furniture' && p.page === 2),
+    { type: 'withdraw-furniture', page: 2, slots: 'hf', shown: snapshot.get(2), since: 5 });
+  assert.deepEqual([...next[1].owed.also.keys()], [`${snapshot.get(2)}~hf`], 'what the snapshot\'s viewer shows now');
+  pages = next;
+  // the next key takes nothing twice
+  next = pages.map((p) => (p.number === 1 ? page(1, 'c1') : p));
+  result = buildPagePatches(next, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(withdrawn(result), []);
+  pages = next;
+  // the pump: each page's own list is the one sent before the snapshot, and
+  // goes all the same, to the viewer that took the snapshot
+  result = buildPagePatches(pages, pages, hfSig, list, { limit: 10, owedToo: true, slotsOf: (p) => slots(p) });
+  assert.deepEqual(sent(result), [2, 3, 4]);
+  for (const n of [2, 3, 4]) assert.equal(pages[n - 1].dl.hash, before.get(n));
+  assert.equal(pagesOwed(pages), false);
+  // (a page a later layout builds anew carries what the viewers show)
+  slots = () => ({ h: 'b6', f: 'b7', folio: '', since: 6 });
+  buildPagePatches(pages, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  for (const p of pages) { if (p.dl.hfSig !== hfSig(p)) p.dl = list(p); noteListHandedOut(p); }
+  const copied = pages.map((p) => (p.number === 1 ? p : page(p.number, p.content)));
+  slots = () => ({ h: '-', f: 'b7', folio: '', since: 7 });
+  result = buildPagePatches(copied, pages, hfSig, list, { limit: 1, focus: 1, slotsOf: (p) => slots(p) });
+  assert.deepEqual(withdrawn(result), [[2, 'h'], [3, 'h'], [4, 'h']]);
+});
+
+// Astra round 9: a checklist that runs over three sheets is one block. With
+// its first page as the focus, an `s` added on its third sheet (sheet 12)
+// answered with sheets 8–11, and the letter showed with the pump (308 ms;
+// ca21f57 46 ms).
+test('the page an edit shows on is the first where a line of the edited blocks prints otherwise', () => {
+  // pages of [block, text] lines, each line a new unit, as a block typeset again has
+  const lay = (layout) => {
+    const counts = new Map();
+    return layout.map((rows, i) => ({
+      number: i + 1,
+      draw: rows.map(([blockId, text], k) => {
+        const li = counts.get(blockId) ?? 0;
+        counts.set(blockId, li + 1);
+        return { u: { blockId, li, h: 8, d: 2, ln: { runs: [{ f: 1, x: 0, t: text }] } }, y: 12 * k };
+      }),
+    }));
+  };
+  const checklist = (last, extra = []) => lay([
+    [['a', 'Checklist'], ['b', 'gauge read']],
+    [['b', 'pump checked'], ['b', 'samples bagged']],
+    [['b', 'labels written'], ['b', last], ...extra],
+    [['c', 'Closing notes']],
+  ]);
+  const before = checklist('site permit');
+  const edited = new Set(['b']);
+  assert.equal(editFocusPage(checklist('site permits'), edited), 1, 'without the pages before: the block\'s first page');
+  assert.equal(editFocusPage(checklist('site permits'), edited, before), 3, 'the page of the line that changed');
+  assert.equal(editFocusPage(checklist('site permit'), edited, before), 1, 'nothing printed otherwise (a comment): its first page');
+  assert.equal(editFocusPage(checklist('site permit', [['b', 'keys returned']]), edited, before), 3, 'a line added');
+  const shorter = lay([[['a', 'Checklist'], ['b', 'gauge read']], [['b', 'pump checked'], ['b', 'samples bagged']], [['b', 'labels written']], [['c', 'Closing notes']]]);
+  assert.equal(editFocusPage(shorter, edited, before), 3, 'its last line taken off: the page of the line now last');
+  // two blocks edited: the earlier page
+  const both = lay([
+    [['a', 'Checklisted'], ['b', 'gauge read']],
+    [['b', 'pump checked'], ['b', 'samples bagged']],
+    [['b', 'labels written'], ['b', 'site permits']],
+    [['c', 'Closing notes']],
+  ]);
+  assert.equal(editFocusPage(both, new Set(['a', 'b']), before), 1);
+  assert.equal(editFocusPage(both, new Set(['b', 'c']), before), 3, 'a block whose lines print the same counts for nothing');
+  assert.equal(editFocusPage(both, new Set(['z']), before), null, 'no page holds it');
+});
+
 // The viewer side (web/app.js withdrawFurniturePatches): the list it holds
 // for the page, without the slots, through the report and the async patches.
 test('the viewer takes the head, foot or folio off the list it holds for an owed page, and only off that list', () => {
@@ -278,11 +379,17 @@ test('a keystroke that moves every page after it answers with the nearest pages;
       const held = new Map(engine.getDisplayLists().map((list) => [list.page, list]));
       const events = [];
       let lastRev = engine.rev;
-      const take = (patches) => {
+      // (and a viewer that loads the document while pages are owed: below)
+      let loaded = null;
+      const takeInto = (lists, patches) => {
         for (const patch of patches) {
-          if (patch.type === 'replace-page') held.set(patch.page, patch.displayList);
-          else if (patch.type === 'remove-pages') for (const n of [...held.keys()]) if (n >= patch.from) held.delete(n);
+          if (patch.type === 'replace-page') lists.set(patch.page, patch.displayList);
+          else if (patch.type === 'remove-pages') for (const n of [...lists.keys()]) if (n >= patch.from) lists.delete(n);
         }
+      };
+      const take = (patches) => {
+        takeInto(held, patches);
+        if (loaded) takeInto(loaded, patches);
       };
       const sinceKey = []; // how long after the last keystroke each event came
       engine.onAsyncPatches = (partial) => {
@@ -305,6 +412,8 @@ test('a keystroke that moves every page after it answers with the nearest pages;
       assert.equal(answered.length, EAGER_PAGES, `the keystroke answered with pages ${answered.join(',')}`);
       assert.deepEqual(answered, Array.from({ length: EAGER_PAGES }, (_, i) => answered[0] + i), 'the page edited and the ones right after it');
       assert.equal(engine.owedPaging, true, 'the others are on their way');
+      // a viewer loads the document now: the owed pages' lists as they are
+      loaded = new Map(engine.getDisplayLists().map((list) => [list.page, list]));
 
       // a keystroke while pages are owed: its own page, nothing else
       const second = await engine.edit(at, at, 'Z');
@@ -324,6 +433,8 @@ test('a keystroke that moves every page after it answers with the nearest pages;
       const now = engine.getDisplayLists();
       assert.equal(held.size, now.length);
       for (const list of now) assert.equal(JSON.stringify(held.get(list.page)), JSON.stringify(list), `page ${list.page}`);
+      assert.equal(loaded.size, now.length);
+      for (const list of now) assert.equal(JSON.stringify(loaded.get(list.page)), JSON.stringify(list), `page ${list.page}, loaded while owed`);
       // …and the page a fresh engine makes of the same text
       const source = engine.getSource();
       await engine.close();

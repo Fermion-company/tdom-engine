@@ -50,7 +50,7 @@ export function finalizeUpdate(engine, {
   // four nearest the first sheet went first; the edited sheet 10 kept its old
   // head and body until the pump (Astra round 8: 306 ms, ca21f57 24 ms). The
   // head, foot and folio the others no longer have go now (withdraw-furniture).
-  const focus = rebooted ? null : editFocusPage(pages, dirtySource);
+  const focus = rebooted ? null : editFocusPage(pages, dirtySource, engine.pages);
   const { patches, dirtyPages, later } = buildPagePatches(pages, engine.pages, (page) => engine.furnitureSig(page.number, page), displayList,
     { limit: rebooted ? Infinity : EAGER_PAGES, focus, bodyContext: `${engine.srcRev}/${pages.length}`,
       bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp),

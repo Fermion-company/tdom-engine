@@ -517,6 +517,89 @@ test('a head that prints the job name is never drawn from a compile under anothe
   }
 });
 
+// Astra round 9, 4: the source does not always say that a head prints the
+// job name. With `\jobname:` in the head (the name matcher took the colon
+// for expl3's), with the head from a style installed outside the project, or
+// from a project style edited after it was read, the band of the exact paper
+// of the typed source showed "canon: 2 North Basin" where LuaLaTeX prints
+// "field-survey: 2 North Basin". The words printed in the band decide.
+test('a job name printed in a head or foot is read from the words printed there', async () => {
+  const { bandsPrintingName, namesUsed } = await import('../engine/checkpoint/canonical-arrival.js');
+  const bands = { h: [0, 80], f: [700, 800] };
+  const at = (text, top) => ({ text, left: 50, right: 50 + 6 * text.length, top, bottom: top + 10 });
+  assert.equal(bandsPrintingName([at('canon:', 50), at('2', 50), at('North', 50), at('Basin', 50)], bands, 'canon'), 'h');
+  assert.equal(bandsPrintingName([at('Survey', 740), at('2', 740), at('CANON.TEX', 740)], bands, 'canon'), 'f', 'its file\'s name, in capitals');
+  assert.equal(bandsPrintingName([at('Canonical', 50), at('forms', 50), at('canons', 740)], bands, 'canon'), '', 'other words');
+  assert.equal(bandsPrintingName([at('canon', 400)], bands, 'canon'), '', 'the body\'s');
+  assert.equal(bandsPrintingName([at('driver', 50), at('|', 50), at('2', 50), at('driver', 760)], bands), 'hf', 'the resident\'s name unless another is given');
+  // (and the source's own \jobname before a colon)
+  const engine = { lastPreamble: String.raw`\documentclass{scrartcl}\ihead{\texttt{\jobname:} \headmark}`, blocks: [], docDir: tmpdir() };
+  assert.equal(namesUsed(engine).job, true);
+});
+
+const houseHead = String.raw`\ProvidesPackage{househead}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{#1}}
+\fancyhead[L]{\texttt{\jobname} --- \leftmark}
+`;
+const housePrintsJob = printsJob.replace(/\\pagestyle\{fancy\}[\s\S]*?\\fancyhead\[L\][^\n]*\n/, '\\usepackage{househead}\n');
+
+test('a head that prints the job name from a style installed outside the project is never drawn from a compile under another name', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+  assert.doesNotMatch(housePrintsJob, /jobname|pagestyle/, 'the project\'s source names no job');
+  const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
+  const { namesUsed } = await import('../engine/checkpoint/canonical-arrival.js');
+  const { drain } = await import('../tools/harness.mjs');
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-house-'));
+  const project = path.join(root, 'project');
+  const installed = path.join(root, 'texmf');
+  mkdirSync(project);
+  mkdirSync(installed);
+  writeFileSync(path.join(installed, 'househead.sty'), houseHead);
+  writeFileSync(path.join(project, 'field-survey.tex'), housePrintsJob);
+  const texInputs = process.env.TEXINPUTS;
+  process.env.TEXINPUTS = `${installed}:`;
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: project, sourceDir: project });
+  t.after(async () => {
+    await engine.close();
+    if (texInputs === undefined) delete process.env.TEXINPUTS;
+    else process.env.TEXINPUTS = texInputs;
+    rmSync(root, { recursive: true, force: true });
+  });
+  engine.canonical.idleMs = 900;
+  engine.canonical.cooldownFactor = 0;
+  const landed = new Map();
+  const report = engine.canonical.onResult;
+  engine.canonical.onResult = (info) => {
+    const rev = info.error ? info.errorRev : info.rev;
+    if (!landed.has(rev)) landed.set(rev, { at: Date.now(), error: !!info.error });
+    return report?.(info);
+  };
+  await engine.open(housePrintsJob, 'field-survey.tex');
+  for (const until = Date.now() + 300_000; Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev);) await sleep(40);
+  await drain(engine, 120_000);
+  const at = engine.getSource().indexOf('riverbank') + 'riverbank'.length;
+  await engine.edit(at, at, 's');
+  const arrived = await exactOf(engine, landed);
+  await drain(engine, 120_000);
+  while (Date.now() < arrived + BACK_MS) await sleep(50);
+  const info = engine.canonical.info();
+  assert.equal(info.rev, engine.srcRev);
+  assert.equal(namesUsed(engine).job, false, 'nothing the engine reads of the project names the job');
+  const pdf = path.join(root, 'canonical.pdf');
+  writeFileSync(pdf, engine.canonical.pdfBytes(info.id));
+  const lists = engine.getDisplayLists();
+  assert.ok(lists.length >= 3, `${lists.length} sheets`);
+  assert.match(bandLines(pdf, 2, engine.geometry).h.join(' '), /canon — /, 'the exact paper of the typed source prints its own job name');
+  for (const dl of lists) {
+    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
+    assert.ok(!dl.commands.some((c) => c.op === 'chunk' && c.chunk === `__hfr-${dl.page}-h`), `sheet ${dl.page} draws no head rendered under the resident's name`);
+    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
+    assert.ok(dl.commands.some((c) => c.op === 'folio' || (c.src === '_hf' && c.hfSlot === 'f')), `sheet ${dl.page} keeps its foot or folio`);
+  }
+});
+
 // The same head after a Build: the Build is the project's own compile, its
 // bands print the project's name and are drawn; after a key, the exact paper
 // of the typed source (compiled under `canon`) brings none back.

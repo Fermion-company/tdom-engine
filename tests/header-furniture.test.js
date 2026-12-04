@@ -563,6 +563,8 @@ const queueEngine = (n, { latest = 1 } = {}) => {
     canonical: {
       info: () => ({ id: engine.latest }), buildLease: null, waitForBuildLease: async () => {},
       pageSVG: async (page, id) => { engine.cuts++; return (await engine.svgFor?.(page, id)) ?? svg(id); },
+      // (the words of its pages: none, no head prints a job name)
+      pageRangeTextBoxes: async (id, first, last) => Array.from({ length: last - first + 1 }, () => []),
     },
   };
   const bind = (id) => {

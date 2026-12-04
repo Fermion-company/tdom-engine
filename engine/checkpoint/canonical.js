@@ -2945,6 +2945,32 @@ export class CanonicalRenderer {
     return job;
   }
 
+  /** The words of pages `first` to `last` of generation `id` (pdftotext
+   * -bbox-layout, one array a page; null when they cannot be read), from the
+   * whole document's when it is kept, otherwise read for those pages only and
+   * not kept (canonical-arrival.js reads the head and foot of the pages it
+   * cuts bands from). */
+  async pageRangeTextBoxes(id, first, last) {
+    const cur = this.#resolveGeneration(id);
+    if (!cur || !Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > cur.pageCount) return null;
+    const full = this.textBoxCache.get(cur.id);
+    if (full) return full.length >= last ? full.slice(first - 1, last) : null;
+    const generation = this.#acquireGeneration(cur.id);
+    if (!generation) return null;
+    try {
+      const result = await this.#exec('pdftotext', ['-f', String(first), '-l', String(last), '-bbox-layout', generation.pdf, '-'], {
+        timeout: 60_000,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      const pages = parsePdfTextBoxes(result.stdout || '');
+      return pages.length === last - first + 1 ? pages : null;
+    } catch {
+      return null;
+    } finally {
+      this.#releaseGeneration(generation);
+    }
+  }
+
   async pageEditGlyphs(id, pageNumber) {
     const generation = this.#resolveGeneration(id);
     if (!generation || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > generation.pageCount) return null;

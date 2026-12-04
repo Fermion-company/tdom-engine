@@ -115,7 +115,7 @@ import { asyncRepaginate as asyncRepaginateHelper } from './async-repaginate.js'
 import { noteOvertakenPage } from './page-warm-queue.js';
 import { notePageArtLanding } from './page-art.js';
 import { pageHfSig } from './header-footer.js';
-import { buildPagePatches } from './page-patches.js';
+import { buildPagePatches, noteListHandedOut } from './page-patches.js';
 import { adoptGalleyBlock, exactFallbackEligible, exitStateVec, galleyIdentityHash } from './galley-adoption.js';
 import { cropRenderTargets } from './render-chunks.js';
 import { checkpointBudgetFor, checkpointKeepSet, checkpointMemoryFloorKb, memoryCheckpointCeiling, nearestCheckpoint,
@@ -422,6 +422,8 @@ export class CheckpointEngine {
       this.canonical.invalidateInputs(projectInputChanges);
       // (what the project's packages say of KKluaverb's scanner is read again: kkluaverb.js)
       if (this.preGate) this.preGate.kkluaverb = undefined;
+      // (and whether they name the job or the file: canonical-arrival.js namesUsed)
+      this.hfPreambleNames = undefined;
     }
     this.store.applyEdit(file, start, end, replacement);
     const editContext = Object.freeze({
@@ -800,14 +802,27 @@ export class CheckpointEngine {
   }
 
   getDisplayLists() {
-    // (a page whose list is still owed to the viewers gets it here; it stays owed)
+    // (a page whose list is still owed to the viewers gets it here; it stays
+    // owed, and the viewer that takes these lists shows this one:
+    // page-patches.js noteListHandedOut)
     const bodyContext = `${this.closureDeferred?.residentSrcRev ?? this.srcRev}/${this.pages.length}`;
+    let owedNow = false;
     for (const page of this.pages) {
       if (!page.dl || (page.dl.hfKey ?? page.dl.hfSig) !== this.furnitureSig(page.number, page) ||
           displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], bodyContext)) {
+        const before = page.dl;
         page.dl = this.#displayList(page, bodyContext);
+        // (a page not owed whose list is built again here: the viewers that
+        // do not take this snapshot still show the list before, and are owed
+        // the new one, as after an update that left it for the pump)
+        if (!this.opening && before && before.hash !== page.dl.hash && page.owed?.number !== page.number) {
+          page.owed = { number: page.number, hash: before.hash, slots: before.hfSlots ?? null };
+          owedNow = true;
+        }
       }
+      noteListHandedOut(page);
     }
+    if (owedNow) this.#pumpOwedPages();
     return displayLists(this.pages);
   }
 
@@ -4160,6 +4175,7 @@ export class CheckpointEngine {
     announceResourceReads(this.resourceReads, [...changed, ...removed]);
     this.canonical.invalidateInputs(projectInputChanges);
     if (this.preGate) this.preGate.kkluaverb = undefined;
+    this.hfPreambleNames = undefined;
     const editContext = childEdit && Object.freeze({ ...childEdit, baseSrcRev: this.srcRev });
     return this.#update({ editLabel: 'external-include', editContext, projectInputChanges });
   }

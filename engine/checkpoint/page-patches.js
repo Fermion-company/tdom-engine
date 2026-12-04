@@ -35,6 +35,27 @@ function withdrawnSlots(shown, now) {
   return gone;
 }
 
+// A viewer that loads or reloads the document takes every page's current
+// list (engine-v3.js getDisplayLists, server.js docPayload), owed or not:
+// from then on it shows that list, and the viewers that did not take it the
+// one they were last sent. An owed page keeps both (`owed.also`: hash ->
+// slots, the lists handed out besides `owed.hash`), and its head, foot and
+// folio are taken from each, its own list sent over each. With only the list
+// sent before the snapshot named, a snapshot taken as sheet 10's band came
+// back kept the old head on sheets 9–12 through three keys, until the pump
+// (Astra round 9: 2.39 s after the last key).
+const ALSO_KEPT = 8;
+
+/** Note that `page.dl` was handed out whole (a snapshot of the document). */
+export function noteListHandedOut(page) {
+  const owed = page.owed;
+  if (!owed || owed.number !== page.number || !page.dl || page.dl.hash === owed.hash) return;
+  const also = (owed.also ??= new Map());
+  also.delete(page.dl.hash);
+  also.set(page.dl.hash, page.dl.hfSlots ?? null);
+  while (also.size > ALSO_KEPT) also.delete(also.keys().next().value);
+}
+
 /** Whether any page's display list is still to be built and sent. */
 export function pagesOwed(pages) {
   for (const page of pages) if (page.owed && page.owed.number === page.number) return true;
@@ -62,15 +83,17 @@ export function pagesOwed(pages) {
  */
 export function buildPagePatches(pages, prevPages, hfSig, displayList,
   { limit = Infinity, focus = null, owedToo = false, bodyContext, bodyChanged, slotsOf = null } = {}) {
+  const owed = (page) => !!page.owed && page.owed.number === page.number;
   const prevHashes = new Map(prevPages.map((p) => [p.number, shownOf(p)]));
   const prevSlots = slotsOf ? new Map(prevPages.map((p) => [p.number, shownSlotsOf(p)])) : null;
+  // (the lists a snapshot handed out besides: noteListHandedOut)
+  const prevAlso = new Map(prevPages.map((p) => [p.number, owed(p) ? p.owed.also ?? null : null]));
   const patches = [];
   const dirtyPages = [];
   const sigOf = typeof hfSig === 'function' ? hfSig : () => hfSig;
   const stale = (page) => !page.dl || (page.dl.hfKey ?? page.dl.hfSig) !== sigOf(page) ||
     (bodyContext !== undefined && page.dl.bodyContext !== undefined &&
       (bodyChanged ? bodyChanged(page, bodyContext) : page.dl.bodyContext !== bodyContext));
-  const owed = (page) => !!page.owed && page.owed.number === page.number;
   // (a page copied to another number carries no claim about that number)
   for (const page of pages) if (page.owed && page.owed.number !== page.number) delete page.owed;
   let later = null;
@@ -92,25 +115,39 @@ export function buildPagePatches(pages, prevPages, hfSig, displayList,
       if (!owed(page)) {
         page.owed = { number: page.number, hash: prevHashes.get(page.number) ?? null };
         if (prevSlots) page.owed.slots = prevSlots.get(page.number) ?? null;
+        const also = prevAlso.get(page.number);
+        if (also?.size) page.owed.also = new Map(also);
       }
-      const shown = page.owed.slots;
-      const showing = !!shown && (shown.h !== '-' || shown.f !== '-' || !!shown.folio);
-      const now = slotsOf && showing && page.owed.hash != null ? slotsOf(page) : null;
-      const gone = withdrawnSlots(shown, now);
-      if (gone) {
-        patches.push({ type: 'withdraw-furniture', page: page.number, slots: gone, shown: page.owed.hash,
+      let now;
+      // (what is taken from the list `hash`, drawing `shown`: the list the
+      // viewers that held it show now, or null)
+      const withdraw = (hash, shown) => {
+        const showing = !!shown && (shown.h !== '-' || shown.f !== '-' || !!shown.folio);
+        if (!slotsOf || !showing || hash == null) return null;
+        now ??= slotsOf(page);
+        const gone = withdrawnSlots(shown, now);
+        if (!gone) return null;
+        patches.push({ type: 'withdraw-furniture', page: page.number, slots: gone, shown: hash,
           ...(now.since ? { since: now.since } : {}) });
-        // (what the viewers show now: that list without those slots)
-        page.owed.hash = `${page.owed.hash}~${gone}`;
-        page.owed.slots = { h: gone.includes('h') ? '-' : shown.h, f: gone.includes('f') ? '-' : shown.f,
-          folio: gone.includes('#') ? '' : shown.folio };
+        // (that list without those slots)
+        return { hash: `${hash}~${gone}`, slots: { h: gone.includes('h') ? '-' : shown.h, f: gone.includes('f') ? '-' : shown.f,
+          folio: gone.includes('#') ? '' : shown.folio } };
+      };
+      const taken = withdraw(page.owed.hash, page.owed.slots);
+      if (taken) Object.assign(page.owed, taken);
+      for (const [hash, shown] of [...(page.owed.also ?? [])]) {
+        const left = withdraw(hash, shown);
+        if (!left) continue;
+        page.owed.also.delete(hash);
+        page.owed.also.set(left.hash, left.slots);
       }
       continue;
     }
     if (stale(page)) page.dl = displayList(page, bodyContext);
     const shown = owed(page) ? page.owed.hash : prevHashes.get(page.number);
+    const also = owed(page) ? page.owed.also : prevAlso.get(page.number);
     delete page.owed;
-    if (page.dl.hash !== shown) {
+    if (page.dl.hash !== shown || (also && [...also.keys()].some((hash) => hash !== page.dl.hash))) {
       dirtyPages.push(page.number);
       patches.push({ type: 'replace-page', page: page.number, displayList: page.dl });
     }

@@ -483,7 +483,9 @@ function markCutPages(binding, map) {
 // 2 North Basin" where LuaLaTeX prints "field-survey | 2 North Basin" (Astra
 // round 8). A Build the host imports is the project's own compile.
 const RESIDENT_JOB = 'driver';
-const JOB_NAME_RE = /\\(?:jobname|c_sys_jobname_str)(?![A-Za-z@_:])/;
+const CANON_JOB = 'canon';
+// (`\jobname:` is \jobname and a colon outside expl3's syntax)
+const JOB_NAME_RE = /\\(?:jobname(?![A-Za-z@])|c_sys_jobname_str(?![A-Za-z@_:]))/;
 const FILE_NAME_RE = /\\(?:CurrentFile(?:Path)?(?:Used)?|currfile[a-z]*)(?![A-Za-z@])/;
 const NO_NAMES = Object.freeze({ job: false, file: false });
 const blockNames = new WeakMap(); // a block -> { text, use }
@@ -532,6 +534,51 @@ function showsResidentJob(items) {
   return shows;
 }
 
+// What is printed, not what the source says: whatever puts the job's name or
+// its file's in a head or foot (the project's \jobname, a house style
+// installed outside the project, a style the project edited after it was
+// read, `\jobname:` in a head) prints the name of the compile that typesets
+// it. A band cut from the canonical PDF (`canon`), a furniture render and an
+// entry of the resident (`driver`) that print that name as a word are not
+// drawn (Astra round 9: "canon: 2 North Basin" for "field-survey: 2 North
+// Basin" with `\jobname:` in the head, and with the head from an installed
+// style or from a project style edited to add it).
+const nameWord = (job) => new RegExp(`(?<!\\p{L})${job}(?!\\p{L})`, 'iu');
+const NAME_WORDS = new Map([CANON_JOB, RESIDENT_JOB].map((job) => [job, nameWord(job)]));
+const RESIDENT_WORD = NAME_WORDS.get(RESIDENT_JOB);
+
+/** The slots ('h', 'f') of a page whose words (pdftotext boxes, bp from the
+ * top of the page) print the job name `job` (the resident's unless given;
+ * `canon`, the canonical compile's) as a word in the head or foot band
+ * (`bands`, furnitureBands): a word stands in a band whose rows hold its
+ * middle. */
+export function bandsPrintingName(words, bands, job = RESIDENT_JOB) {
+  const word = NAME_WORDS.get(job) ?? nameWord(job);
+  let slots = '';
+  for (const which of ['h', 'f']) {
+    const [top, bottom] = bands[which];
+    const text = (words ?? []).filter((box) => {
+      const middle = (box.top + box.bottom) / 2;
+      return middle >= top && middle <= bottom;
+    }).map((box) => box.text).join(' ');
+    if (word.test(text)) slots += which;
+  }
+  return slots;
+}
+
+const residentWordSlots = new WeakMap(); // a slot's items -> whether they print RESIDENT_JOB as a word
+function printsResidentWord(items) {
+  if (!items || typeof items !== 'object') return false;
+  let prints = residentWordSlots.get(items);
+  if (prints === undefined) {
+    const runs = [];
+    walkItemRuns(items, (r) => { if (typeof r?.t === 'string') runs.push(r.t); });
+    prints = RESIDENT_WORD.test(runs.join('')) || RESIDENT_WORD.test(runs.join(' '));
+    residentWordSlots.set(items, prints);
+  }
+  return prints;
+}
+
 /** Whether slot `which` of page `n` may print the name `names` says the
  * project uses (namesUsed): it uses its file's; or its job's, and the slot's
  * runs, typeset under `driver`, show that name, or are not there as text (no
@@ -557,7 +604,10 @@ export function printsOtherName(engine, n, names) {
  * establish is. */
 function entryPrintsResidentJob(engine, entry, which) {
   if (!entry) return false;
-  if (!(which ? [which] : ['h', 'f']).some((slot) => showsResidentJob(entry[slot]))) return false;
+  const slots = which ? [which] : ['h', 'f'];
+  // (as a word, whatever put it there; within a word, when the project names its job)
+  if (slots.some((slot) => printsResidentWord(entry[slot]))) return true;
+  if (!slots.some((slot) => showsResidentJob(entry[slot]))) return false;
   return namesUsed(engine).job;
 }
 
@@ -1223,7 +1273,7 @@ function canonicalCurrent(engine, c) {
  * left both slots empty where its style draws, and its own source is the
  * engine's (F5: the canonical page is looked at). */
 export function cutWanted(engine, rec, page) {
-  if (!page || printsOtherName(engine, rec.n, rec.gen?.names)) return false;
+  if (!page || rec.namePrinted || printsOtherName(engine, rec.n, rec.gen?.names)) return false;
   const entry = engine.hf?.get(rec.n);
   if (rec.graphic ?? !!(entry?.hg || entry?.fg)) return bandShown(engine, page, { rec }, 'h') || bandShown(engine, page, { rec }, 'f');
   // (a page whose own text the job cannot number shows its source's bands, F7)
@@ -1268,6 +1318,24 @@ export async function pumpCanonicalFurniture(engine, helpers) {
   }
 }
 
+// The pages of `numbers` whose head or foot the canonical generation of `c`
+// prints its own job or file name in (bandsPrintingName): `c.namePrinted`, a page
+// read once for the generation (a page whose words could not be read is
+// left out, and tried again).
+async function readPrintedNames(engine, c, numbers, bands) {
+  const known = (c.namePrinted ??= new Map());
+  const ask = numbers.filter((n) => !known.has(n)).sort((a, b) => a - b);
+  for (let i = 0; i < ask.length;) {
+    let j = i;
+    while (j + 1 < ask.length && ask[j + 1] - ask[j] <= 2) j++;
+    const [first, last] = [ask[i], ask[j]];
+    const pages = await (engine.canonical.pageRangeTextBoxes?.(c.id, first, last) ?? null);
+    if (pages) for (let n = first; n <= last; n++) known.set(n, !!bandsPrintingName(pages[n - first], bands, CANON_JOB));
+    i = j + 1;
+  }
+  return known;
+}
+
 async function cutCanonicalBands(engine, { asyncRepaginate, waitForIdle = async () => true }) {
   for (;;) {
     const c = engine.hfCanon;
@@ -1275,7 +1343,28 @@ async function cutCanonicalBands(engine, { asyncRepaginate, waitForIdle = async 
     const slice = bandsWanted(engine, c).slice(0, CANON_BAND_SLICE);
     if (!slice.length) return;
     const staged = new Map();
+    // (a generation the host imported is the project's own compile, printed
+    // under its own name: canonical.js typesetUnderOwnName; read after Build
+    // and between updates, as the pages are cut)
+    let printed = null;
+    if (engine.canonical.typesetUnderOwnName?.(c.id) ?? true) {
+      while (engine.canonical.buildLease && !engine.closed) await engine.canonical.waitForBuildLease();
+      if (!(await waitForIdle(() => canonicalCurrent(engine, c)))) return;
+      printed = await readPrintedNames(engine, c, slice, furnitureBands(engine.geometry));
+      if (!canonicalCurrent(engine, c)) return;
+    }
     for (const n of slice) {
+      const rec = c.binding.pages.get(n);
+      if (printed && printed.get(n) !== false) {
+        // (never drawn; a page not read is tried again)
+        if (printed.get(n) && rec) rec.namePrinted = true;
+        else {
+          const tries = (c.tries.get(n) ?? 0) + 1;
+          c.tries.set(n, tries);
+          if (tries < CANON_BAND_TRIES) c.retry.add(n);
+        }
+        continue;
+      }
       // (Build goes first: the cut waits for its lease at a page boundary
       // and goes on with the same queue; 301 conversions ran under a held
       // lease, audit/scratch r7 queue-lease)
@@ -1291,7 +1380,6 @@ async function cutCanonicalBands(engine, { asyncRepaginate, waitForIdle = async 
       }
       const geo = engine.geometry;
       const bands = furnitureBands(geo);
-      const rec = c.binding.pages.get(n);
       const ink = svgInkRows(svg, geo.paperwidth);
       // F5: a page whose runs left both slots empty gets the canonical
       // page's bands where the page has ink in them (a float page after a
