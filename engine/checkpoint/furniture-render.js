@@ -9,10 +9,8 @@ import { HF_PARITY, hfRenderBody } from './page-metadata.js';
 import { fnv1a } from '../hash.js';
 import { betweenUpdates, mapCurrent, rootKey } from './header-scheduler.js';
 import {
-  bandInk, bandShown, bandsApart, bandsPrintingName, cutWanted, folioUnknownFrom, furnitureBands, furnitureReadsEstablished,
-  furnitureRenderKey, geometryKey, namesNow, printsOtherName, svgInkRows,
+  bandInk, bandShown, bandsApart, cutWanted, folioUnknownFrom, furnitureBands, furnitureReadsEstablished, furnitureRenderKey, geometryKey, svgInkRows,
 } from './canonical-arrival.js';
-import { parsePdfTextBoxes } from './canonical.js';
 
 // Furniture rendered from the current source (docs/10 §10.7a, audit/scratch
 // r12 item 5). A head or foot that draws is shown from the canonical page's
@@ -320,18 +318,6 @@ function convertPage(engine, pdf, page, out) {
   });
 }
 
-// The words of each page of a render's PDF (pdftotext -bbox-layout), or null.
-function readPdfWords(engine, pdf) {
-  return new Promise((resolve) => {
-    const child = execFile('nice', ['-n', '10', 'pdftotext', '-bbox-layout', pdf, '-'],
-      { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
-        engine.isoChildren?.delete(child);
-        resolve(err ? null : parsePdfTextBoxes(String(stdout ?? '')));
-      });
-    engine.isoChildren?.add(child);
-  });
-}
-
 const renderKey = furnitureRenderKey;
 
 /** What one furniture render ships (hfRenderBody `timelines`) and in which
@@ -389,14 +375,10 @@ export function furnitureRenderWanted(engine) {
   const tries = engine.hfRenderTries ?? new Map();
   const wanted = [];
   let contexts, historical;
-  // (a page that prints the project's job or file name prints the
-  // resident's: a render of it is never drawn, canonical-arrival.js)
-  const names = namesNow(engine);
   for (const page of engine.pages) {
     const n = page.number;
     const entry = engine.hf?.get(n);
     if (n >= cut && (!runs || ![entry?.hr, entry?.fr].some((bits) => furnitureReadsEstablished(engine, bits, n)))) continue;
-    if (printsOtherName(engine, n, names)) continue;
     const spec = noted.specs[n - 1];
     if (!spec || spec.style === 'empty') continue;
     const pair = (key) => {
@@ -517,11 +499,6 @@ export async function renderFurniture(engine, helpers) {
       await convertPage(engine, final, k + 1, out);
       svgs.set(n, readFileSync(out, 'utf8'));
     }
-    // (a slot that prints the resident's job or file name as a word, from
-    // whatever source: never drawn, canonical-arrival.js bandsPrintingName;
-    // every slot when the words cannot be read)
-    const words = await readPdfWords(engine, final);
-    const printed = new Map([...order.entries()].map(([k, n]) => [n, words?.[k] ? bandsPrintingName(words[k], bands) : 'hf']));
     // (the band less the text area's edge, as bandInk reads it: what the
     // exact page has there of the body is not the furniture's)
     const rows = { h: [bands.h[0], bands.h[1] - 4], f: [bands.f[0] + 4, bands.f[1]] };
@@ -532,8 +509,6 @@ export async function renderFurniture(engine, helpers) {
     if (!(await betweenUpdates(engine, current))) return 'superseded';
     finished = true;
     let staged = 0;
-    // (what the project names that the resident prints otherwise: renderShown)
-    const names = namesNow(engine);
     for (const n of pages) {
       const svg = svgs.get(n);
       if (typeof svg !== 'string') continue;
@@ -543,7 +518,7 @@ export async function renderFurniture(engine, helpers) {
       const rec = {
         render: true, n, spec: noted.specs[n - 1], key: renderKey(engine, noted.specs[n - 1]), geometry, root,
         extent: runs ? { h: hfSlotExtent(entry?.h, 'h', geo), f: hfSlotExtent(entry?.f, 'f', geo) } : null,
-        gen: { render: true, rev, root }, names,
+        gen: { render: true, rev, root },
       };
       const evidence = slots.map((slot) => trace.get(`${n}:${slot}`));
       rec.deps = { h: evidence[0]?.deps, f: evidence[1]?.deps };
@@ -553,8 +528,7 @@ export async function renderFurniture(engine, helpers) {
       const { id, metas } = controlFor.get(n);
       rec.apart = bandsApart(engine, ...bandsInk) && bandsApart(engine, ...metas);
       const pass = proven.get(id);
-      const allowed = slots.map((slot, i) => pass[i] && furnitureReadsEstablished(engine, rec.reads[slot], n) &&
-        !printed.get(n)?.includes(slot));
+      const allowed = slots.map((slot, i) => pass[i] && furnitureReadsEstablished(engine, rec.reads[slot], n));
       if (!allowed.some(Boolean) || (!allowed.every(Boolean) && !rec.apart)) continue;
       for (const [i, which] of slots.entries()) {
         if (!allowed[i]) continue;

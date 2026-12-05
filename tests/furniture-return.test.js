@@ -445,21 +445,25 @@ test('a key in the title of sheet 10 answers with sheet 10 and takes the bands o
   }
 });
 
-// Astra round 8, 2: a head that prints \jobname (`field-survey.tex`; fancyhdr
-// with its rule, the section mark beside it). The canonical compile runs
-// under `canon` and the resident under `driver`: after a key in the prose,
-// the band cut from the exact paper of the typed source showed "canon —
-// Survey methods" where LuaLaTeX prints "field-survey — Survey methods", and
-// the resident's own head on sheet 3 showed "driver — Field measurements"
-// (ca21f57 too). Neither is drawn: the head waits for the project's own
-// compile (a Build), the foot and folio stay.
+// Astra rounds 8–10: a head that prints the job name, or chooses its words
+// by it (`field-survey.tex`; fancyhdr with its rule, the section mark beside
+// it). The canonical compile typed under `canon`, so the band cut from the
+// exact paper of the typed source showed "canon — Survey methods" where
+// LuaLaTeX prints "field-survey — Survey methods", and "Working Draft" where
+// LuaLaTeX prints "Field Survey" (the job name selects the wording without
+// appearing in it). The canonical compile now typesets under the project's
+// own job name (canonical.js #runLatex): its bands are LuaLaTeX's, and they
+// are drawn. Its own aux family stays its own: the project's stale
+// `field-survey.aux` (an \undefined in it would stop the run) is not read.
 const printsJob = String.raw`\documentclass{article}
 \usepackage{fancyhdr}
+\usepackage{etoolbox}
+\edef\SurveyEdition{\jobname}
 \pagestyle{fancy}
 \fancyhf{}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\sectionmark}[1]{\markboth{#1}{#1}}
-\fancyhead[L]{\texttt{\jobname} --- \leftmark}
+\fancyhead[L]{\texttt{\jobname} --- \ifdefstring{\SurveyEdition}{field-survey}{Field Survey}{Working Draft} --- \leftmark}
 \fancyfoot[C]{Sheet \thepage}
 \begin{document}
 \section{Survey methods}
@@ -473,13 +477,25 @@ ${lorem('d', 40)}
 `;
 const furnitureText = (dl) => dl.commands.filter((c) => c.src === '_hf' && c.op === 'glyphs').map((c) => c.text).join('');
 
-test('a head that prints the job name is never drawn from a compile under another name', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+/** The lines of the head and foot bands of every page of LuaLaTeX's own PDF
+ * of `source`, compiled as `name` (two runs). */
+function lualatexBandsAs(dir, source, name, pages, geo) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, name), source);
+  for (let i = 0; i < 2; i++) spawnSync('lualatex', ['-interaction=nonstopmode', name], { cwd: dir });
+  const pdf = path.join(dir, name.replace(/\.tex$/, '.pdf'));
+  return Array.from({ length: pages }, (_, k) => bandLines(pdf, k + 1, geo));
+}
+
+test('a head that prints the job name, or chooses its words by it, comes back as LuaLaTeX prints it', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
   const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
   const { drain } = await import('../tools/harness.mjs');
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-'));
   const project = path.join(root, 'project');
   mkdirSync(project);
   writeFileSync(path.join(project, 'field-survey.tex'), printsJob);
+  // (the project's own last compile, stale: read, it would stop the run)
+  writeFileSync(path.join(project, 'field-survey.aux'), '\\relax\n\\undefinedstale\n');
   const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: project, sourceDir: project });
   t.after(async () => {
     await engine.close();
@@ -497,113 +513,98 @@ test('a head that prints the job name is never drawn from a compile under anothe
   await engine.open(printsJob, 'field-survey.tex');
   for (const until = Date.now() + 300_000; Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev);) await sleep(40);
   await drain(engine, 120_000);
+  assert.equal(engine.canonical.info().error, null, 'the exact paper of the opened source landed');
   const at = engine.getSource().indexOf('riverbank') + 'riverbank'.length;
   await engine.edit(at, at, 's');
   const arrived = await exactOf(engine, landed);
   await drain(engine, 120_000);
-  while (Date.now() < arrived + BACK_MS) await sleep(50);
+  // (sheets 1 and 2: the runs could not establish their heads, F5; sheet 3's
+  // head the runs establish is the resident's own, typeset under `driver` as
+  // in ca21f57)
+  const lists = () => engine.getDisplayLists();
+  const banded = () => lists().filter((dl) => bandOf(dl, 'h') && bandOf(dl, 'f')).map((dl) => dl.page);
+  while (Date.now() < arrived + BACK_MS && !(banded().includes(1) && banded().includes(2))) await sleep(50);
+  await drain(engine, 120_000);
   const info = engine.canonical.info();
   assert.equal(info.rev, engine.srcRev);
-  // (what a band of it would print: the compile's own name)
   const pdf = path.join(root, 'canonical.pdf');
   writeFileSync(pdf, engine.canonical.pdfBytes(info.id));
-  const lists = engine.getDisplayLists();
-  assert.ok(lists.length >= 3, `${lists.length} sheets`);
-  assert.match(bandLines(pdf, 2, engine.geometry).h.join(' '), /canon/, 'the exact paper of the typed source prints its own job name');
-  for (const dl of lists) {
-    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
-    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
-    assert.ok(dl.commands.some((c) => c.op === 'folio' || (c.src === '_hf' && c.hfSlot === 'f')), `sheet ${dl.page} keeps its foot or folio`);
+  const shown = lists();
+  assert.ok(shown.length >= 3, `${shown.length} sheets`);
+  const exact = lualatexBandsAs(path.join(root, 'lualatex'), engine.getSource(), 'field-survey.tex', shown.length, engine.geometry);
+  assert.match(exact[1].h.join(' '), /field-survey — Field Survey — /, 'LuaLaTeX prints the job name and the wording it chooses');
+  for (const dl of shown) {
+    assert.deepEqual(bandLines(pdf, dl.page, engine.geometry), exact[dl.page - 1], `sheet ${dl.page} of the exact paper prints LuaLaTeX's head and foot`);
+  }
+  for (const n of [1, 2]) {
+    const dl = shown[n - 1];
+    assert.ok(bandOf(dl, 'h')?.hfGeneration === info.id && bandOf(dl, 'f')?.hfGeneration === info.id,
+      `sheet ${n} draws the bands of the exact paper of the typed source`);
+  }
+  for (const dl of shown) {
+    if (bandOf(dl, 'h') || bandOf(dl, 'f')) assert.ok(bandOf(dl, 'h')?.hfGeneration === info.id, `sheet ${dl.page} draws no band of another paper`);
   }
 });
 
-// Astra round 9, 4: the source does not always say that a head prints the
-// job name. With `\jobname:` in the head (the name matcher took the colon
-// for expl3's), with the head from a style installed outside the project, or
-// from a project style edited after it was read, the band of the exact paper
-// of the typed source showed "canon: 2 North Basin" where LuaLaTeX prints
-// "field-survey: 2 North Basin". The words printed in the band decide.
-test('a job name printed in a head or foot is read from the words printed there', async () => {
-  const { bandsPrintingName, namesUsed } = await import('../engine/checkpoint/canonical-arrival.js');
-  const bands = { h: [0, 80], f: [700, 800] };
-  const at = (text, top) => ({ text, left: 50, right: 50 + 6 * text.length, top, bottom: top + 10 });
-  assert.equal(bandsPrintingName([at('canon:', 50), at('2', 50), at('North', 50), at('Basin', 50)], bands, 'canon'), 'h');
-  assert.equal(bandsPrintingName([at('Survey', 740), at('2', 740), at('CANON.TEX', 740)], bands, 'canon'), 'f', 'its file\'s name, in capitals');
-  assert.equal(bandsPrintingName([at('Canonical', 50), at('forms', 50), at('canons', 740)], bands, 'canon'), '', 'other words');
-  assert.equal(bandsPrintingName([at('canon', 400)], bands, 'canon'), '', 'the body\'s');
-  assert.equal(bandsPrintingName([at('driver', 50), at('|', 50), at('2', 50), at('driver', 760)], bands), 'hf', 'the resident\'s name unless another is given');
-  // (and the source's own \jobname before a colon)
-  const engine = { lastPreamble: String.raw`\documentclass{scrartcl}\ihead{\texttt{\jobname:} \headmark}`, blocks: [], docDir: tmpdir() };
-  assert.equal(namesUsed(engine).job, true);
-});
-
-const houseHead = String.raw`\ProvidesPackage{househead}
-\pagestyle{fancy}
+// Astra round 10, 5: "Driver's handbook" is a head, not the resident's job
+// name (`driver`): it is drawn on every sheet, as in ca21f57.
+const handbook = String.raw`\documentclass{article}
+\usepackage{fancyhdr}
 \fancyhf{}
-\renewcommand{\headrulewidth}{0.4pt}
-\renewcommand{\sectionmark}[1]{\markboth{#1}{#1}}
-\fancyhead[L]{\texttt{\jobname} --- \leftmark}
-`;
-const housePrintsJob = printsJob.replace(/\\pagestyle\{fancy\}[\s\S]*?\\fancyhead\[L\][^\n]*\n/, '\\usepackage{househead}\n');
+\renewcommand{\headrulewidth}{0pt}
+\fancyhead[L]{Driver's handbook}
+\fancyfoot[C]{\thepage}
+\pagestyle{fancy}
+\begin{document}
+\section{Field survey}
+The register records water samples. This paragraph describes the sampling plan.
 
-test('a head that prints the job name from a style installed outside the project is never drawn from a compile under another name', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
-  assert.doesNotMatch(housePrintsJob, /jobname|pagestyle/, 'the project\'s source names no job');
+\clearpage
+\section{North Basin}
+Teams collected samples from the river before the spring thaw.
+
+\clearpage
+\section{Final review}
+The final review lists the sites visited on the survey.
+\end{document}
+`;
+
+test('a head whose words hold the resident\'s job name is drawn after a key', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
   const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
-  const { namesUsed } = await import('../engine/checkpoint/canonical-arrival.js');
   const { drain } = await import('../tools/harness.mjs');
-  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-house-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-handbook-'));
   const project = path.join(root, 'project');
-  const installed = path.join(root, 'texmf');
   mkdirSync(project);
-  mkdirSync(installed);
-  writeFileSync(path.join(installed, 'househead.sty'), houseHead);
-  writeFileSync(path.join(project, 'field-survey.tex'), housePrintsJob);
-  const texInputs = process.env.TEXINPUTS;
-  process.env.TEXINPUTS = `${installed}:`;
+  writeFileSync(path.join(project, 'field-survey.tex'), handbook);
   const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: project, sourceDir: project });
   t.after(async () => {
     await engine.close();
-    if (texInputs === undefined) delete process.env.TEXINPUTS;
-    else process.env.TEXINPUTS = texInputs;
     rmSync(root, { recursive: true, force: true });
   });
-  engine.canonical.idleMs = 900;
+  engine.canonical.idleMs = 650;
   engine.canonical.cooldownFactor = 0;
-  const landed = new Map();
-  const report = engine.canonical.onResult;
-  engine.canonical.onResult = (info) => {
-    const rev = info.error ? info.errorRev : info.rev;
-    if (!landed.has(rev)) landed.set(rev, { at: Date.now(), error: !!info.error });
-    return report?.(info);
+  const settled = async () => {
+    for (const until = Date.now() + 300_000; Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev);) await sleep(40);
+    await drain(engine, 120_000);
   };
-  await engine.open(housePrintsJob, 'field-survey.tex');
-  for (const until = Date.now() + 300_000; Date.now() < until && (engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev);) await sleep(40);
-  await drain(engine, 120_000);
-  const at = engine.getSource().indexOf('riverbank') + 'riverbank'.length;
+  await engine.open(handbook, 'field-survey.tex');
+  await settled();
+  const at = engine.getSource().indexOf('sampling plan') + 'sampling plan'.length;
   await engine.edit(at, at, 's');
-  const arrived = await exactOf(engine, landed);
+  await settled();
+  await sleep(BACK_MS);
   await drain(engine, 120_000);
-  while (Date.now() < arrived + BACK_MS) await sleep(50);
-  const info = engine.canonical.info();
-  assert.equal(info.rev, engine.srcRev);
-  assert.equal(namesUsed(engine).job, false, 'nothing the engine reads of the project names the job');
-  const pdf = path.join(root, 'canonical.pdf');
-  writeFileSync(pdf, engine.canonical.pdfBytes(info.id));
   const lists = engine.getDisplayLists();
-  assert.ok(lists.length >= 3, `${lists.length} sheets`);
-  assert.match(bandLines(pdf, 2, engine.geometry).h.join(' '), /canon — /, 'the exact paper of the typed source prints its own job name');
+  assert.equal(lists.length, 3);
   for (const dl of lists) {
-    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
-    assert.ok(!dl.commands.some((c) => c.op === 'chunk' && c.chunk === `__hfr-${dl.page}-h`), `sheet ${dl.page} draws no head rendered under the resident's name`);
-    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
-    assert.ok(dl.commands.some((c) => c.op === 'folio' || (c.src === '_hf' && c.hfSlot === 'f')), `sheet ${dl.page} keeps its foot or folio`);
+    assert.ok(bandOf(dl, 'h') || /Driver.s ?handbook/.test(furnitureText(dl)), `sheet ${dl.page} draws its head: ${furnitureText(dl)}`);
   }
 });
 
-// The same head after a Build: the Build is the project's own compile, its
-// bands print the project's name and are drawn; after a key, the exact paper
-// of the typed source (compiled under `canon`) brings none back.
-test('after a Build, a head that prints the job name is drawn from the Build, and from no compile under another name (production server)', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
+// The same head after a Build: the Build's bands print the project's name;
+// after a key, the exact paper of the typed source prints it too, and its
+// bands are drawn.
+test('after a Build, a head that prints the job name comes back from the exact paper of the typed source as the Build prints it (production server)', { skip: !texReady && 'lualatex not installed', timeout: 900_000 }, async (t) => {
   const project = mkdtempSync(path.join(tmpdir(), 'tdom-hf-jobname-build-'));
   t.after(() => rmSync(project, { recursive: true, force: true }));
   const filePath = path.join(project, 'field-survey.tex');
@@ -620,7 +621,8 @@ test('after a Build, a head that prints the job name is drawn from the Build, an
   let state = await sheet(1);
   for (const until = Date.now() + BACK_MS; Date.now() < until && !bandOf(state.dl, 'h'); await sleep(100)) state = await sheet(1);
   assert.ok(bandOf(state.dl, 'h'), 'the Build\'s head band is drawn on sheet 1');
-  assert.match(bandLines(built, 1, state.doc.geometry).h.join(' '), /field-survey/, 'the Build prints the project\'s name');
+  const fromBuild = bandLines(built, 1, state.doc.geometry);
+  assert.match(fromBuild.h.join(' '), /field-survey — Field Survey/, 'the Build prints the project\'s name');
   const at = printsJob.indexOf('riverbank') + 'riverbank'.length;
   await request('/edit', { start: at, end: at, text: 's' });
   let arrived = null;
@@ -628,14 +630,11 @@ test('after a Build, a head that prints the job name is drawn from the Build, an
     state = await sheet(1);
     const c = state.doc.canonical;
     if (arrived === null && c?.rev === state.doc.layoutSrcRev && !c.error) arrived = Date.now();
-    if (arrived !== null && Date.now() > arrived + BACK_MS) break;
+    if (arrived !== null && (bandOf(state.dl, 'h')?.hfGeneration === c.id || Date.now() > arrived + BACK_MS)) break;
   }
   assert.ok(arrived !== null, 'the exact paper of the typed source landed');
   const pdf = path.join(project, 'canonical.pdf');
   writeFileSync(pdf, Buffer.from(await (await fetch(`${origin}/canonical.pdf?c=${state.doc.canonical.id}`)).arrayBuffer()));
-  assert.match(bandLines(pdf, 1, state.doc.geometry).h.join(' '), /canon/, 'it prints its own job name');
-  for (const dl of state.doc.pages) {
-    assert.equal(bandOf(dl, 'h') ?? bandOf(dl, 'f'), null, `sheet ${dl.page} draws no band of it`);
-    assert.doesNotMatch(furnitureText(dl), /driver|canon/, `sheet ${dl.page} draws no other job name`);
-  }
+  assert.deepEqual(bandLines(pdf, 1, state.doc.geometry).h, fromBuild.h, 'it prints the head the Build prints');
+  assert.equal(bandOf(state.dl, 'h')?.hfGeneration, state.doc.canonical.id, 'its head band is drawn on sheet 1');
 });

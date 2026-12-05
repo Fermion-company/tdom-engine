@@ -1,6 +1,6 @@
 // LuaTeX `-recorder` output. One file list per compile: every path TeX opened
 // for reading (INPUT) or writing (OUTPUT), relative to the recorded PWD.
-// Shared by the Build import (main.fls) and the canonical compile (canon.fls).
+// Shared by the Build import (main.fls) and the canonical compile (<job>.fls).
 
 import path from 'node:path';
 import { resolveTexPath } from '../proc.js';

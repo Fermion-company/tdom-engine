@@ -47,7 +47,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { fnv1a } from '../hash.js';
-import { withProjectInputs, isPathInside, originalSearchInput } from '../project-inputs.js';
+import { canonicalJobName, withProjectInputs, isPathInside, originalSearchInput } from '../project-inputs.js';
 import { mapSourceLines } from '../../web/source-line-map.js';
 import { parseFlsFiles, MAX_FLS_INPUTS } from './fls.js';
 import { buildPdfPaintPage, PDF_PAINT_INDEX_VERSION } from './canonical-paint-index.js';
@@ -256,7 +256,12 @@ const INDEX_TOOL_TIMEOUT_MS = 60_000;
 // How long a waiting viewer has to renew its display demand for the revision
 // that replaced the one it demanded (it does so as the update reaches it).
 const DEMAND_RENEW_MS = 500;
-const MUTABLE_COMPILE_ARTIFACT = /(?:^canon\.(?:fls|log|pdf|synctex\.gz)$|\.(?:aux|bcf|blg|idx|ind|ilg|glo|gls|glg|acn|acr|alg|lof|lot|nav|out|run\.xml|snm|toc|vrb)$)/;
+const MUTABLE_COMPILE_ARTIFACT = /\.(?:aux|bcf|blg|idx|ind|ilg|glo|gls|glg|acn|acr|alg|lof|lot|nav|out|run\.xml|snm|toc|vrb)$/;
+const MUTABLE_JOB_OUTPUT = /^(?:fls|log|pdf|synctex\.gz)$/;
+// What #removeWorkArtifacts takes of a job's own files (and of `canon-<id>`).
+const WORK_JOB_OUTPUT = /^(?:aux|bbl|bcf|blg|fls|log|lof|lot|out|pdf|run\.xml|svg|synctex\.gz|toc)$/;
+
+const CANON_JOB = 'canon';
 
 export class CanonicalRenderer {
   constructor({
@@ -385,6 +390,7 @@ export class CanonicalRenderer {
     this.svgOutputSeq = 0;
     this.onResult = null; // callback({...info}) after every compile attempt
     this.projectSeedKey = null; // docDir + main file of the open document (restoreProjectSeeds)
+    this.jobName = CANON_JOB; // the job the next compile typesets under (canonicalJobName)
     this.projectSeedsPlaced = false; // the next compile starts from kept aux (retried without on failure)
     this.disposed = false;
     this.resetting = false;
@@ -468,7 +474,7 @@ export class CanonicalRenderer {
     if (this.realInputOverlayDir && isPathInside(this.realInputOverlayDir, real)) {
       return path.join(this.docDir, path.relative(this.realInputOverlayDir, real));
     }
-    // The compile's own files (canon.tex, canon.bbl, canon.ind) keep the work
+    // The compile's own files (canon.tex, <job>.bbl, <job>.ind) keep the work
     // directory's spelling, which every comparison with path.join(workDir, …)
     // uses (the root's sync source, #recordedProjectInputs), also when the
     // work directory lies under a document directory spelled through a link.
@@ -507,9 +513,16 @@ export class CanonicalRenderer {
     return sha256;
   }
 
-  #recordedProjectInputs() {
+  /** A file of job `job` (the next compile's when not named) in the work
+   * directory: `canon.tex` is the root every job reads, the others are what
+   * TeX writes under the job name. */
+  jobFile(ext, job = this.jobName) {
+    return path.join(this.workDir, `${job}.${ext}`);
+  }
+
+  #recordedProjectInputs(job = this.jobName) {
     let text;
-    try { text = readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'); } catch { return null; }
+    try { text = readFileSync(this.jobFile('fls', job), 'utf8'); } catch { return null; }
     const files = parseFlsFiles(text, this.docDir);
     if (!files) return null;
     const rootTex = path.join(this.workDir, 'canon.tex');
@@ -524,8 +537,8 @@ export class CanonicalRenderer {
   }
 
   /** Manifest of the project inputs the compile that just finished read. */
-  #inputManifestFromRecorder(syncInputAliases, verifyBytes) {
-    const inputs = this.#recordedProjectInputs();
+  #inputManifestFromRecorder(syncInputAliases, verifyBytes, job) {
+    const inputs = this.#recordedProjectInputs(job);
     if (!inputs) return null;
     let manifest = verifyBytes ? new Map() : null;
     for (const [logical, recorded] of inputs) {
@@ -549,7 +562,7 @@ export class CanonicalRenderer {
   async #readSyncSources(generation, compileStartedAt) {
     const { syncSources, inputManifest: manifest, synctex } = generation;
     if (!manifest?.size) return;
-    const bibliography = path.join(this.workDir, 'canon.bbl');
+    const bibliography = this.jobFile('bbl', generation.job);
     const candidates = new Set([...manifest.keys()].filter(file => /\.(?:tex|sty|cls|bib|bbl)$/i.test(file)));
     // SyncTeX names inputs that TeX tokenized, including files with arbitrary
     // extensions. Recorder alone also lists images, fonts and other assets.
@@ -833,7 +846,7 @@ export class CanonicalRenderer {
     const seeds = seedFiles && typeof seedFiles === 'object' ? seedFiles : {};
     try {
       for (const ext of BUILD_SEED_EXTENSIONS) {
-        const file = path.join(this.workDir, `canon.${ext}`);
+        const file = this.jobFile(ext);
         const content = seeds[ext];
         if (typeof content === 'string') writeFileSync(file, content, 'utf8');
         else rmSync(file, { force: true });
@@ -842,7 +855,7 @@ export class CanonicalRenderer {
       // A half-written seed set must not survive: the next compile then runs
       // its full fixpoint from nothing, exactly as before seeding existed.
       for (const ext of BUILD_SEED_EXTENSIONS) {
-        try { rmSync(path.join(this.workDir, `canon.${ext}`), { force: true }); } catch { /* best effort */ }
+        try { rmSync(this.jobFile(ext), { force: true }); } catch { /* best effort */ }
       }
     }
   }
@@ -863,10 +876,16 @@ export class CanonicalRenderer {
       ? createHash('sha256').update(`${this.docDir}\0${path.resolve(this.docDir, mainFile)}`).digest('hex').slice(0, 32)
       : null;
     this.projectSeedsPlaced = false;
+    // (the project's job name from here on; a compile running keeps its own)
+    const job = canonicalJobName(mainFile);
+    if (job !== this.jobName) {
+      if (!this.running) this.#removeWorkArtifacts([this.jobName]);
+      this.jobName = job;
+    }
     if (!place || !this.projectSeedKey || process.env.TDOM_CANON_PROJECT_SEEDS === '0' ||
         this.last || this.running || this.disposed) return false;
     // A seed set already in place (a Build import) is newer than ours.
-    if (existsSync(path.join(this.workDir, 'canon.aux'))) return false;
+    if (existsSync(this.jobFile('aux'))) return false;
     let stored;
     try {
       stored = JSON.parse(readFileSync(path.join(this.workDir, PROJECT_SEED_DIR, `${this.projectSeedKey}.json`), 'utf8'));
@@ -897,17 +916,17 @@ export class CanonicalRenderer {
     try { rmSync(path.join(this.workDir, PROJECT_SEED_DIR, `${this.projectSeedKey}.json`), { force: true }); } catch { /* best effort */ }
   }
 
-  #persistProjectSeeds(seedFiles, source) {
+  #persistProjectSeeds(seedFiles, source, job = this.jobName) {
     if (!this.projectSeedKey || process.env.TDOM_CANON_PROJECT_SEEDS === '0') return;
-    // \include writes one aux per child, which canon.aux only \@input's and
-    // the pass loop's aux-family check does not hash: a restored canon.aux
+    // \include writes one aux per child, which <job>.aux only \@input's and
+    // the pass loop's aux-family check does not hash: a restored <job>.aux
     // could read stale (or another project's) child aux files and stop after
     // one pass. Such projects keep the fixpoint from nothing.
     let childAux = true;
     try {
-      const files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir);
+      const files = parseFlsFiles(readFileSync(this.jobFile('fls', job), 'utf8'), this.docDir);
       childAux = !files || [...files.outputs].some((file) =>
-        file.endsWith('.aux') && path.resolve(file) !== path.join(this.workDir, 'canon.aux'));
+        file.endsWith('.aux') && path.resolve(file) !== this.jobFile('aux', job));
     } catch { /* no recorder: treat as unknown */ }
     if (childAux) {
       this.#dropProjectSeeds();
@@ -998,9 +1017,14 @@ export class CanonicalRenderer {
     this.syncTransformInFlight.clear();
   }
 
-  #removeWorkArtifacts() {
+  /** The compile files of the work directory; `jobs` given, only what TeX
+   * wrote under those job names (a project opened under another name). */
+  #removeWorkArtifacts(jobs = null) {
+    const ofJob = (name, job) => name.startsWith(`${job}.`) && WORK_JOB_OUTPUT.test(name.slice(job.length + 1));
     for (const name of readFileNames(this.workDir)) {
-      if (/^canon(?:-\d+)?\.(?:aux|bbl|bcf|blg|fls|log|lof|lot|out|pdf|run\.xml|svg|synctex\.gz|tex|toc)$/.test(name) ||
+      if (jobs ? jobs.some((job) => ofJob(name, job)) :
+        /^canon(?:-\d+)?\.(?:aux|bbl|bcf|blg|fls|log|lof|lot|out|pdf|run\.xml|svg|synctex\.gz|tex|toc)$/.test(name) ||
+          ofJob(name, this.jobName) ||
           /^canon-\d+-p\d+(?:-\d+)?\.svg$/.test(name) ||
           /^canon-import-[0-9a-f-]+\.(?:pdf|synctex\.gz)$/.test(name) ||
           /^canon-(?:\d+|import-[0-9a-f-]+)-pages\.synctex\.gz(?:\.part)?$/.test(name)) {
@@ -1009,8 +1033,26 @@ export class CanonicalRenderer {
     }
   }
 
-  #removeMutableCompileArtifacts() {
+  /** The empty aux files #compileOnce put in place that its last pass
+   * neither read nor wrote (as the recorder lists them; without one, those
+   * still empty): no file of the compile's, as before it ran. */
+  #dropUnopenedShadows(shadows, job) {
+    if (!shadows.length) return;
+    let files = null;
+    try {
+      files = parseFlsFiles(readFileSync(this.jobFile('fls', job), 'utf8'), this.docDir, { maxInputs: Infinity });
+    } catch { /* no recorder */ }
+    for (const file of shadows) {
+      try {
+        const opened = files ? files.inputs.has(file) || files.outputs.has(file) : statSync(file).size > 0;
+        if (!opened) rmSync(file, { force: true });
+      } catch { /* gone already */ }
+    }
+  }
+
+  #removeMutableCompileArtifacts(job = this.jobName) {
     const pending = [this.workDir];
+    const ofJob = (name) => name.startsWith(`${job}.`) && MUTABLE_JOB_OUTPUT.test(name.slice(job.length + 1));
     while (pending.length) {
       const dir = pending.pop();
       let entries = [];
@@ -1018,7 +1060,7 @@ export class CanonicalRenderer {
       for (const entry of entries) {
         const file = path.join(dir, entry.name);
         if (entry.isDirectory()) pending.push(file);
-        else if (entry.isFile() && MUTABLE_COMPILE_ARTIFACT.test(entry.name)) {
+        else if (entry.isFile() && (MUTABLE_COMPILE_ARTIFACT.test(entry.name) || ofJob(entry.name))) {
           rmSync(file, { force: true });
         }
       }
@@ -1162,7 +1204,7 @@ export class CanonicalRenderer {
   #placePaginationSeed(job) {
     const hint = job.pagination;
     if (!hint || this.last?.id !== hint.baseline || job.inputEpoch !== this.inputEpoch) return false;
-    const aux = path.join(this.workDir, 'canon.aux');
+    const aux = this.jobFile('aux');
     const staged = aux + '.pagination-tmp';
     try {
       if (readFileSync(aux, 'utf8') !== hint.before) return false;
@@ -2061,7 +2103,9 @@ export class CanonicalRenderer {
     const srcHash = this.#sourceHash(source, inputEpoch);
     const tex = path.join(this.workDir, 'canon.tex');
     writeFileSync(tex, source.replace(/\r\n?/g, '\n'), 'utf8');
-    const auxFiles = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
+    // (the job this compile typesets under, whatever an open names meanwhile)
+    const job = this.jobName;
+    const auxFiles = BUILD_SEED_EXTENSIONS.map((ext) => `${job}.${ext}`);
     const auxState = () =>
       auxFiles
         .map((f) => {
@@ -2079,17 +2123,24 @@ export class CanonicalRenderer {
     const furnitureWatch = this.furnitureWatch ?? '';
     const furnitureWatchFile = furnitureWatch ? path.join(this.workDir, 'canon.furniture-watch') : null;
     if (furnitureWatchFile) writeFileSync(furnitureWatchFile, furnitureWatch);
+    // Under the project's job name, an aux file this directory lacks is
+    // looked for where the project's own compile left its own (the project
+    // folder, on TEXINPUTS): a stale or foreign aux family must not start a
+    // compile that would start from nothing (or from its seeds). An empty one
+    // reads as none; those the compile does not open go again after it.
+    const shadows = auxFiles.map((name) => path.join(this.workDir, name)).filter((file) => !existsSync(file));
+    for (const file of shadows) writeFileSync(file, '');
     let before = auxState();
     try {
     // aux fixpoint, the honest way latexmk does it: rerun while the aux
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
-      log = await this.#runLatex(tex, background, furnitureWatchFile);
+      log = await this.#runLatex(tex, background, furnitureWatchFile, job);
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
-      const indexChanged = await this.#runIndexTools(background);
+      const indexChanged = await this.#runIndexTools(background, job);
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
       const after = auxState();
@@ -2106,7 +2157,8 @@ export class CanonicalRenderer {
     // here; an export keeps its bytes without promotion.
     const obsolete = this.#compileObsolete(rev);
     if (obsolete && superseding) throw superseded();
-    const pdf = path.join(this.workDir, 'canon.pdf');
+    this.#dropUnopenedShadows(shadows, job);
+    const pdf = this.jobFile('pdf', job);
     const pageCount = pageCountFrom(log);
     if (!existsSync(pdf) || !pageCount) {
       const error = new Error(texErrorFrom(log) || 'lualatex produced no PDF');
@@ -2118,7 +2170,7 @@ export class CanonicalRenderer {
     const id = ++this.idSeq;
     const kept = path.join(this.workDir, `canon-${id}.pdf`);
     copyFileSync(pdf, kept);
-    const synctexSource = path.join(this.workDir, 'canon.synctex.gz');
+    const synctexSource = this.jobFile('synctex.gz', job);
     const keptSynctex = path.join(this.workDir, `canon-${id}.synctex.gz`);
     const hasSynctex = existsSync(synctexSource);
     if (hasSynctex) copyFileSync(synctexSource, keptSynctex);
@@ -2129,16 +2181,17 @@ export class CanonicalRenderer {
     );
     const firstPaper = papers[0] ?? null;
     const seedFiles = {};
-    for (const name of [...auxFiles, 'canon.ind']) {
+    for (const name of [...auxFiles, `${job}.ind`]) {
       const file = path.join(this.workDir, name);
       if (existsSync(file)) seedFiles[path.extname(name).slice(1)] = readFileSync(file, 'utf8');
     }
     // Only a compile no input change interrupted can vouch for the bytes it
     // read; otherwise the generation keeps epoch-only identity.
     const syncInputAliases = new Map();
-    const inputManifest = this.#inputManifestFromRecorder(syncInputAliases, inputEpoch === this.inputEpoch);
+    const inputManifest = this.#inputManifestFromRecorder(syncInputAliases, inputEpoch === this.inputEpoch, job);
     const generation = {
       id,
+      job,
       rev,
       srcHash,
       rootDigest: this.#rootDigest(source),
@@ -2167,7 +2220,7 @@ export class CanonicalRenderer {
       // full five-field \newlabel records (including destination anchors)
       // cannot be reconstructed from the renderer's scalar label table.
       seedFiles,
-      furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch) : null,
+      furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch, job) : null,
     };
     if (this.disposed || compileEpoch !== this.compileEpoch) {
       this.#deleteGenerationFiles(generation);
@@ -2175,7 +2228,7 @@ export class CanonicalRenderer {
     }
     this.#registerGeneration(generation, { promote: !obsolete });
     this.#captureSyncSources(generation, source, compileStartedAt);
-    if (!obsolete) this.#persistProjectSeeds(seedFiles, source);
+    if (!obsolete) this.#persistProjectSeeds(seedFiles, source, job);
     // Keep PDF import/open off the typing path. This intentionally does not
     // await: canonical pixels are already committed and the index is merely
     // an optional fast-proof accelerator.
@@ -2193,9 +2246,9 @@ export class CanonicalRenderer {
       // what TeX actually opened before its temporary recorder is removed.
       if (this.onFailedInputs && !this.disposed && !error?.tdomSuperseded &&
           compileEpoch === this.compileEpoch && inputEpoch === this.inputEpoch) {
-        try { this.onFailedInputs(this.#recordedProjectInputs() ?? [], rev, startedAt); } catch { /* keep the TeX error */ }
+        try { this.onFailedInputs(this.#recordedProjectInputs(job) ?? [], rev, startedAt); } catch { /* keep the TeX error */ }
       }
-      try { this.#removeMutableCompileArtifacts(); } catch { /* preserve the compile error */ }
+      try { this.#removeMutableCompileArtifacts(job); } catch { /* preserve the compile error */ }
       throw error;
     }
   }
@@ -2206,13 +2259,13 @@ export class CanonicalRenderer {
    * call (when shell escape allows it at all) looks for the .idx beside the
    * document and finds nothing: the editing view lacked the index the Build
    * has, with a different page count (issue #68 of tex64-internal).
-   * Bibliographies do not need this; the server materializes canon.bbl from
+   * Bibliographies do not need this; the server materializes <job>.bbl from
    * the project's .bib files before compiling. makeindex runs only when an
    * .idx changed since it last ran, so an edit that touches no index entry
    * costs nothing. Returns whether any .ind changed (one more pass). */
-  async #runIndexTools(background) {
+  async #runIndexTools(background, job) {
     let files = null;
-    try { files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir); } catch { /* no recorder */ }
+    try { files = parseFlsFiles(readFileSync(this.jobFile('fls', job), 'utf8'), this.docDir); } catch { /* no recorder */ }
     const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
     const requestedNice = Number(process.env.TDOM_CANON_NICE ?? 10);
     const niceLevel = Number.isFinite(requestedNice) ? requestedNice : 10;
@@ -2249,7 +2302,7 @@ export class CanonicalRenderer {
     return changed;
   }
 
-  async #runLatex(tex, background, furnitureWatchFile) {
+  async #runLatex(tex, background, furnitureWatchFile, job) {
     let out = '';
     try {
       const latexArgs = [
@@ -2257,7 +2310,7 @@ export class CanonicalRenderer {
         '-recorder',
         '-interaction=nonstopmode',
         '-halt-on-error',
-        '-jobname=canon',
+        `-jobname=${job}`,
         '-output-directory',
         this.workDir,
         furnitureWatchFile
@@ -2311,9 +2364,9 @@ export class CanonicalRenderer {
     return Math.max(0, Math.round((this.last?.ms ?? 0) - (this.last?.furnitureMs ?? 0)));
   }
 
-  #readFurnitureState(pageCount, watch) {
+  #readFurnitureState(pageCount, watch, job) {
     let content;
-    try { content = readFileSync(path.join(this.workDir, 'canon.log'), 'utf8'); } catch { return null; }
+    try { content = readFileSync(this.jobFile('log', job), 'utf8'); } catch { return null; }
     const pages = new Map();
     const covered = watch.trim().split('\n').filter((name) => name !== 'c@page');
     let values = new Map(), snapshot = [];
@@ -2346,14 +2399,6 @@ export class CanonicalRenderer {
 
   furnitureState(id, page) {
     return this.#resolveGeneration(id)?.furniture?.get(page) ?? null;
-  }
-
-  /** Whether generation `id` was typeset under this renderer's own job name
-   * (`canon`, #runLatex), where the project's \jobname prints that name: not
-   * an imported Build, the project's own compile. Unknown: true. */
-  typesetUnderOwnName(id) {
-    const generation = this.#resolveGeneration(id);
-    return !generation || !Object.hasOwn(generation, 'importedBuildProfile');
   }
 
   /** Resolve the PDF content transform shared by all text on one page.
@@ -2473,7 +2518,7 @@ export class CanonicalRenderer {
    * or in its overlay. */
   #projectSourceFile(file) {
     const resolved = path.resolve(file);
-    return resolved === path.join(this.workDir, 'canon.tex') || resolved === path.join(this.workDir, 'canon.bbl') ||
+    return resolved === path.join(this.workDir, 'canon.tex') || resolved === this.jobFile('bbl') ||
       isPathInside(this.docDir, resolved) || (!!this.overlayDir && isPathInside(this.overlayDir, resolved));
   }
 
@@ -3085,32 +3130,6 @@ export class CanonicalRenderer {
     return job;
   }
 
-  /** The words of pages `first` to `last` of generation `id` (pdftotext
-   * -bbox-layout, one array a page; null when they cannot be read), from the
-   * whole document's when it is kept, otherwise read for those pages only and
-   * not kept (canonical-arrival.js reads the head and foot of the pages it
-   * cuts bands from). */
-  async pageRangeTextBoxes(id, first, last) {
-    const cur = this.#resolveGeneration(id);
-    if (!cur || !Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > cur.pageCount) return null;
-    const full = this.textBoxCache.get(cur.id);
-    if (full) return full.length >= last ? full.slice(first - 1, last) : null;
-    const generation = this.#acquireGeneration(cur.id);
-    if (!generation) return null;
-    try {
-      const result = await this.#exec('pdftotext', ['-f', String(first), '-l', String(last), '-bbox-layout', generation.pdf, '-'], {
-        timeout: 60_000,
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      const pages = parsePdfTextBoxes(result.stdout || '');
-      return pages.length === last - first + 1 ? pages : null;
-    } catch {
-      return null;
-    } finally {
-      this.#releaseGeneration(generation);
-    }
-  }
-
   async pageEditGlyphs(id, pageNumber) {
     const generation = this.#resolveGeneration(id);
     if (!generation || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > generation.pageCount) return null;
@@ -3451,7 +3470,7 @@ function readFileNames(dir) {
   }
 }
 
-/** "Output written on …canon.pdf (N pages, …" — nonstopmode always logs it. */
+/** "Output written on …<job>.pdf (N pages, …" — nonstopmode always logs it. */
 function pageCountFrom(log) {
   const m = String(log).match(/Output written on [^\n]*?\((\d+) pages?/);
   return m ? Number(m[1]) : 0;

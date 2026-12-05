@@ -422,8 +422,6 @@ export class CheckpointEngine {
       this.canonical.invalidateInputs(projectInputChanges);
       // (what the project's packages say of KKluaverb's scanner is read again: kkluaverb.js)
       if (this.preGate) this.preGate.kkluaverb = undefined;
-      // (and whether they name the job or the file: canonical-arrival.js namesUsed)
-      this.hfPreambleNames = undefined;
     }
     this.store.applyEdit(file, start, end, replacement);
     const editContext = Object.freeze({
@@ -4175,7 +4173,6 @@ export class CheckpointEngine {
     announceResourceReads(this.resourceReads, [...changed, ...removed]);
     this.canonical.invalidateInputs(projectInputChanges);
     if (this.preGate) this.preGate.kkluaverb = undefined;
-    this.hfPreambleNames = undefined;
     const editContext = childEdit && Object.freeze({ ...childEdit, baseSrcRev: this.srcRev });
     return this.#update({ editLabel: 'external-include', editContext, projectInputChanges });
   }

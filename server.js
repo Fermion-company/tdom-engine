@@ -3564,7 +3564,7 @@ const server = http.createServer(async (req, res) => {
       const mapsDisplayedPaper = Number.isSafeInteger(body.displayedSourceRev);
       const id = body.id != null ? Number(body.id) : mapsDisplayedPaper ? null : renderer.info().id;
       const canonicalSource = path.join(renderer.workDir, 'canon.tex');
-      const bibliography = path.join(renderer.workDir, 'canon.bbl');
+      const bibliography = renderer.jobFile('bbl');
       const epoch = documentEpoch;
       const root = path.resolve(activeProject.filePath);
       const behind = () => mapsDisplayedPaper &&
@@ -4064,7 +4064,7 @@ const server = http.createServer(async (req, res) => {
             setOuterPaper(null);
             closeBibliographyWatchers();
             rmSync(path.join(engine.workDir, 'driver.bbl'), { force: true });
-            rmSync(path.join(engine.canonical.workDir, 'canon.bbl'), { force: true });
+            for (const job of new Set(['canon', engine.canonical.jobName])) rmSync(engine.canonical.jobFile('bbl', job), { force: true });
           }
           activeProject.preambleInputs?.close();
           activeProject = context;
