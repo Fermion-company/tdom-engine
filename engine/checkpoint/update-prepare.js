@@ -11,7 +11,7 @@ import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
-import { kkluaverbLiterals, kkluaverbPreamble } from './kkluaverb.js';
+import { kkluaverbLiterals, kkluaverbPreamble, kkluaverbReadsCurrent } from './kkluaverb.js';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -84,7 +84,13 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // background} made a 435-page book opaque, tex64-internal #150): the
   // root's body first, as the segmenter's alias events come from it, then
   // with the blocks of the files it includes.
-  if (engine.preGate.kkluaverb === undefined) engine.preGate.kkluaverb = kkluaverbPreamble(preamble, engine);
+  // (read again when a file of the project it read changed: the packages
+  // and the files they input)
+  if (engine.preGate.kkluaverb === undefined || !kkluaverbReadsCurrent(engine.preGate.kkluaverbReads)) {
+    const reads = [];
+    engine.preGate.kkluaverb = kkluaverbPreamble(preamble, engine, reads);
+    engine.preGate.kkluaverbReads = reads;
+  }
   const rootLiterals = kkluaverbLiterals(engine.preGate.kkluaverb, bodyText, []);
   const rawStructuralGate = classifyStructuralAliases(preamble, rootLiterals ? rootLiterals.root : bodyText);
   let segs = segmentBody(bodyText, bounds.body.start, {

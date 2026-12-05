@@ -173,7 +173,7 @@ export function visitProjectPackages(preamble, { docDir, sourceDir = docDir, ove
     let bytes;
     try { bytes = readFileSync(resolved.readPath); } catch { return; }
     const text = bytes.toString('utf8');
-    onInput(resolved.actualPath, text, bytes);
+    onInput(resolved.actualPath, text, bytes, resolved.readPath);
     visit(text, depth + 1);
   };
   const visit = (text, depth) => {

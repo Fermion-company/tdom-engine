@@ -13,7 +13,8 @@ import { codeLiterals, kkluaverbLiterals, kkluaverbPreamble } from '../engine/ch
 // \AddToHookNext{shipout/background}. The scanner reads such a literal as
 // text before TeX reads the line (KKluaverb.lua scanner_for_verb).
 
-const LOADED = { pairs: [['|', '|']] };
+// (KKluaverb loaded with its own delimiters, in force where the body starts)
+const LOADED = { pairs: [['|', '|']], base: ['|', '|'] };
 const HOOK = String.raw`\AddToHookNext{shipout/background}{\put(0,0){X}}`;
 
 test('a \\KKcodeS literal is found as the scanner reads it: to the first \\KKcodeE that the escape does not make text', () => {
@@ -66,8 +67,8 @@ test('the project loads KKluaverb from its preamble or a package of its own, out
     writeFileSync(path.join(dir, 'styles', 'off.sty'), '\\RequirePackage{KKluaverb}\n\\KKvScanOff\n');
     writeFileSync(path.join(dir, 'styles', 'shows.sty'), '\\RequirePackage{KKluaverb}\n% \\KKcodeS\n');
     const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n${preamble}\n`, { docDir: dir });
-    assert.deepEqual(facts('\\usepackage{KKluaverb}'), { pairs: [] });
-    assert.deepEqual(facts('\\usepackage{styles/main}'), { pairs: [['§', '§']] });
+    assert.deepEqual(facts('\\usepackage{KKluaverb}'), { pairs: [], base: ['|', '|'] });
+    assert.deepEqual(facts('\\usepackage{styles/main}'), { pairs: [['§', '§']], base: null });
     assert.equal(facts(''), null);
     assert.equal(facts('% \\usepackage{KKluaverb}'), null);
     assert.equal(facts('\\IfFileExists{KKluaverb.sty}{\\usepackage{KKluaverb}}{}'), null);
@@ -176,9 +177,9 @@ test('KKluaverb counts as loaded only where the load is made whenever the docume
     write('guarded.sty', '\\newif\\ifexamples\n\\ifexamples\n\\RequirePackage{KKluaverb}\n\\fi\n');
     write('chain.sty', '\\RequirePackage{exampleprint}\n');
     const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n${preamble}\n`, { docDir: dir });
-    assert.deepEqual(facts('\\usepackage{styles/main}'), { pairs: [] });
-    assert.deepEqual(facts('\\usepackage{chain}'), { pairs: [] });
-    assert.deepEqual(facts('\\usepackage{subfiles}\n\\usepackage{styles/main}\n\\newif\\ifshort\n\\usepackage{tikz}'), { pairs: [] });
+    assert.deepEqual(facts('\\usepackage{styles/main}'), { pairs: [], base: ['|', '|'] });
+    assert.deepEqual(facts('\\usepackage{chain}'), { pairs: [], base: ['|', '|'] });
+    assert.deepEqual(facts('\\usepackage{subfiles}\n\\usepackage{styles/main}\n\\newif\\ifshort\n\\usepackage{tikz}'), { pairs: [], base: ['|', '|'] });
     for (const preamble of [
       '\\newif\\ifshowexamples\n\\ifshowexamples\n\\usepackage{KKluaverb}\n\\fi',
       '\\iffalse\n\\usepackage{KKluaverb}\n\\fi',
@@ -210,7 +211,7 @@ test('a file read through the scanner that the gates do not read leaves the read
     write('figures/runs-on.tex', '\\KKcodeS\nnever closed\n');
     // the preamble and its packages: only \input{…} of the project's own files
     const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n\\usepackage{KKluaverb}\n${preamble}\n`, { docDir: dir });
-    assert.deepEqual(facts('\\input{colours}'), { pairs: [] });
+    assert.deepEqual(facts('\\input{colours}'), { pairs: [], base: ['|', '|'] });
     assert.equal(facts('\\input print-options'), null);
     assert.equal(facts('\\input{print-options}'), null);
     assert.equal(facts('\\input{missing}'), null);
@@ -233,6 +234,97 @@ test('a file read through the scanner that the gates do not read leaves the read
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Astra round 10: a command that can read a file was looked for in the forms
+// the gates follow, so `\input% comment` before the name and expl3's
+// \file_if_exist_input:n read print-options.tex (\KKvScanOff) unseen. Every
+// such command is found by its name; only the strict forms are followed.
+test('every command that can read a file is found by its name, and only the strict forms are followed', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tdom-kkluaverb-reads-'));
+  try {
+    const write = (name, text) => {
+      mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      writeFileSync(path.join(dir, name), text);
+    };
+    write('print-options.tex', '\\KKvScanOff\n');
+    write('colours.tex', '\\definecolor{x}{gray}{0.5}\n');
+    write('tikzlibraryhouse.code.tex', '\\KKvScanOff\n');
+    const facts = (preamble) => kkluaverbPreamble(`\\documentclass{article}\n\\usepackage{KKluaverb}\n${preamble}\n`, { docDir: dir });
+    assert.deepEqual(facts('\\input{colours}\n\\usetikzlibrary{calc, arrows.meta}'), { pairs: [], base: ['|', '|'] });
+    for (const preamble of [
+      '\\ExplSyntaxOn\n\\file_if_exist_input:n {print-options.tex}\n\\ExplSyntaxOff',
+      '\\ExplSyntaxOn\n\\file_input:n {print-options}\n\\ExplSyntaxOff',
+      '\\InputIfFileExists{print-options}{}{}',
+      '\\input% the shared profile\n  {colours}',
+      '\\makeatletter\n\\@input{print-options.tex}\n\\makeatother',
+      '\\directlua{tex.print("\\\\KKvScanOff")}',
+      '\\ExplSyntaxOn\n\\lua_now:e {tex.print("x")}\n\\ExplSyntaxOff',
+      '\\usetikzlibrary{house}',
+      '\\usepackage{\\profilename}',
+    ]) assert.equal(facts(preamble), null, preamble);
+
+    const block = [String.raw`\KKcodeS`, HOOK, String.raw`\KKcodeE`].join('\n');
+    const read = (blocks, facts = LOADED) => kkluaverbLiterals(facts, '', blocks, { docDir: dir });
+    assert.ok(read([block, String.raw`\input{colours}\relax The field team`, String.raw`\input colours The field team`]));
+    for (const text of [
+      '\\input% use the shared print profile\n  {print-options.tex} The field team confirms the plan.',
+      '\\input% use the shared print profile\n  {colours} The field team confirms the plan.',
+      String.raw`\ExplSyntaxOn \file_if_exist_input:n {colours} \ExplSyntaxOff`,
+      String.raw`\InputIfFileExists{colours}{}{}`, String.raw`\input colours\relax`, String.raw`\input{colours}\input\profile`,
+      String.raw`\directlua{tex.print("x")}`, String.raw`\ExplSyntaxOn \lua_now:e {x} \ExplSyntaxOff`, String.raw`\usetikzlibrary{calc}`,
+      String.raw`\ExplSyntaxOn \ior_open:Nn \g_tmpa_ior {colours} \ExplSyntaxOff`,
+      String.raw`\csname input\endcsname{print-options}`, String.raw`\ExplSyntaxOn \use:c {file_input:n} {print-options} \ExplSyntaxOff`,
+    ]) assert.equal(read([block, text]), null, text);
+    // a command in a \KKverb literal is text only where the pair in force is
+    // known: the project's own, switched away and back in one block with
+    // nothing between that could make one switch without the other
+    const prose = String.raw`Prose on \KKverb|\input| and \KKverb|\file_input:n|.`;
+    assert.ok(read([block, prose]));
+    const note = ['\\KKvSetDelims{§}{§}', '\\TeXnote{\\KKverb§#1§ and \\KKverb§||§ and', '\\begin{center}\\KKverb§\\relax§\\end{center}}', '\\KKvSetDelims{|}{|}'];
+    assert.ok(read([block, note.join('\n'), prose]));
+    for (const blocks of [
+      ['\\KKvSetDelims{§}{§}', prose],
+      [note.slice(0, 3).join('\n'), note[3], prose],
+      [[note[0], '\\iffalse', note[3], '\\fi'].join('\n'), prose],
+      [[note[0], `{${note[3]}}`].join('\n'), prose],
+      [[note[0], '\\TeXnote{', note[3], '}'].join('\n'), prose],
+      [[note[0], `\\KKverb§${note[3]}§`, note[3]].join('\n'), prose],
+      [[`${note[0]} ${note[3]}`].join('\n'), prose],
+    ]) assert.equal(read([block, ...blocks]), null, blocks.join(' / '));
+    assert.equal(read([block, prose], { pairs: [['§', '§']], base: null }), null);
+    // the switch inside the bracket reads its lines with either pair: a command in a literal of one only runs
+    assert.equal(read([block, [note[0], '\\KKverb§\\input§', note[3]].join('\n')]), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Astra round 10: a file read again only when it changed kept the reading of
+// a file below it, so \KKvScanOff written into the profile a profile inputs
+// went unseen, and the printed REVIEW COPY stamp was lost.
+test('what a block or the preamble inputs is read again when any file below it changes', async (t) => {
+  const h = harness(t, {
+    'house-profile.tex': '\\input{print-options}\n',
+    'print-options.tex': '% Default profile\n',
+    'setup.tex': '\\input{colours}\n',
+    'colours.tex': '\\definecolor{x}{gray}{0.5}\n',
+  });
+  assert.equal(await h.open(book('\\usepackage{KKluaverb}\n\\input{setup}', '\\input{house-profile}\\relax The field team.')), null);
+  assert.equal(h.engine.mode, 'structured');
+  assert.equal(await h.edit('The end.', 'The end!'), null);
+
+  writeFileSync(path.join(h.engine.docDir, 'print-options.tex'), '\\KKvScanOff\n');
+  const changed = await h.edit('The end!', 'The end.');
+  assert.ok(changed?.some((reason) => /shipout|output-hook/.test(reason)), String(changed));
+  writeFileSync(path.join(h.engine.docDir, 'print-options.tex'), '% Default profile, again\n');
+  assert.equal(await h.edit('The end.', 'The end!'), null);
+  assert.equal(h.engine.mode, 'structured');
+
+  // the preamble's: a file its \input reads inputs one that turns the scanner off
+  writeFileSync(path.join(h.engine.docDir, 'colours.tex'), '\\definecolor{x}{gray}{0.5}\n\\KKvScanOff\n');
+  const preamble = await h.edit('The end!', 'The end.');
+  assert.ok(preamble?.some((reason) => /shipout|output-hook/.test(reason)), String(preamble));
 });
 
 test('the review copy documents of Astra round 9 are judged as TeX reads them', async (t) => {

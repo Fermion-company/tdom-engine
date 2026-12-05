@@ -204,7 +204,7 @@ export function initializeEngineState(
   // body verdict lives per block and is re-scanned only when a block's
   // text changes (the old design ran a whole-document regex sweep per
   // keystroke)
-  engine.preGate = null; // {preHash, gate, kkluaverb}
+  engine.preGate = null; // {preHash, gate, kkluaverb, kkluaverbReads}
   engine.unsafeBodyBlocks = new Map(); // block.id -> unsafe-body reason
   // (the reading of KKluaverb's literals those verdicts were made with: kkluaverb.js)
   engine.bodyGateReading = undefined;
