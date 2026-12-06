@@ -11,7 +11,10 @@ import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
-import { kkluaverbLiterals, kkluaverbPreamble, kkluaverbReadsCurrent } from './kkluaverb.js';
+import { kkluaverbLiterals } from './kkluaverb.js';
+import { kkluaverbReadsCurrent, probeKKluaverb } from './kkluaverb-probe.js';
+
+const CODE_LITERAL = '\\KKcodeS';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -22,6 +25,28 @@ function blockLayout(block) {
     layoutMemo.set(block, kept);
   }
   return kept;
+}
+
+// What TeX holds of KKluaverb's scanner when the body starts, for the
+// preamble of `engine.preGate` (kkluaverb-probe.js): measured once per
+// preamble, and again when a file the run read changed (a digest of its
+// bytes) or the host reported a change to the project's inputs (engine-v3.js
+// clears it). A run the reset overtook is not taken: it is made again.
+async function scannerFacts(engine, preamble) {
+  for (;;) {
+    const gate = engine.preGate;
+    if (gate.kkluaverb !== undefined && kkluaverbReadsCurrent(gate.kkluaverbReads)) return gate.kkluaverb;
+    const probe = gate.kkluaverbProbe ??= probeKKluaverb(engine, preamble);
+    const { facts, reads } = await probe;
+    if (engine.closed) return null;
+    // (another preamble's gate now: these facts are this update's, not kept)
+    if (engine.preGate !== gate) return facts;
+    if (gate.kkluaverbProbe !== probe) continue;
+    gate.kkluaverbProbe = null;
+    gate.kkluaverb = facts;
+    gate.kkluaverbReads = reads;
+    return facts;
+  }
 }
 
 export function recordFurniturePreamble(engine, preamble) {
@@ -83,15 +108,13 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // is certain (kkluaverb.js: one listing with \AddToHookNext{shipout/
   // background} made a 435-page book opaque, tex64-internal #150): the
   // root's body first, as the segmenter's alias events come from it, then
-  // with the blocks of the files it includes.
-  // (read again when a file of the project it read changed: the packages
-  // and the files they input)
-  if (engine.preGate.kkluaverb === undefined || !kkluaverbReadsCurrent(engine.preGate.kkluaverbReads)) {
-    const reads = [];
-    engine.preGate.kkluaverb = kkluaverbPreamble(preamble, engine, reads);
-    engine.preGate.kkluaverbReads = reads;
-  }
-  const rootLiterals = kkluaverbLiterals(engine.preGate.kkluaverb, bodyText, []);
+  // with the blocks of the files it includes. What the scanner is when the
+  // body starts is measured by a LuaLaTeX run of the preamble, made only for
+  // a document with a \KKcodeS in its body or in a file it includes
+  // (scannerFacts).
+  const rootShowsCode = bodyText.includes(CODE_LITERAL);
+  let scanner = rootShowsCode ? await scannerFacts(engine, preamble) : null;
+  let rootLiterals = scanner && kkluaverbLiterals(scanner, bodyText, []);
   const rawStructuralGate = classifyStructuralAliases(preamble, rootLiterals ? rootLiterals.root : bodyText);
   let segs = segmentBody(bodyText, bounds.body.start, {
     structuralEvents: rawStructuralGate.segmentEvents,
@@ -103,7 +126,13 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     structuralEvents: rawStructuralGate.segmentEvents,
     literalEnvs: bounds.literalEnvs,
   });
-  const literals = rootLiterals && kkluaverbLiterals(engine.preGate.kkluaverb, bodyText,
+  if (!rootShowsCode && segs.some((seg) => seg.text.includes(CODE_LITERAL))) {
+    // (a \KKcodeS only in an included file: the root's body has none, so
+    // its reading, and the segments made from it, are the same)
+    scanner = await scannerFacts(engine, preamble);
+    rootLiterals = scanner && kkluaverbLiterals(scanner, bodyText, []);
+  }
+  const literals = rootLiterals && kkluaverbLiterals(scanner, bodyText,
     segs.map((seg) => ({ text: seg.text, baseDir: seg.resourceBaseDir ?? null })), engine);
   const gateText = (blockText) => (literals ? literals.mask(blockText) : blockText);
   // (an included file made the reading uncertain: the root's body as TeX reads it)
