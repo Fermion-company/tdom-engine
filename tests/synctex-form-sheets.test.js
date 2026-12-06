@@ -6,8 +6,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -167,4 +171,112 @@ test('a click on a form the project defines lands where the form is written', to
   } finally {
     c.dispose();
   }
+});
+
+// The same letterhead as the running head of a tcolorbox `most` document
+// (Astra r11). SyncTeX answers a click on its word outside the project, and
+// the copy without form sheets answers with the \newpage line, which prints
+// nothing there: that answer is not taken, and the click stays unanswered as
+// in ca21f57. The copy's answers for the body's words are taken where the
+// word is on the line they land on.
+const RUNNING = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\input{letterhead}
+\usepackage{fancyhdr}
+\fancyhf{}
+\fancyhead[L]{\PrintLetterhead}
+\pagestyle{fancy}
+\begin{document}
+ProbeFirstA samples arrived at the regional laboratory on Monday.\\
+ProbeFirstB inspectors recorded a second reading at the intake.\\
+ProbeFirstC the laboratory signed the report before dispatch.
+\newpage
+ProbeLaterA the team returned to take another sample.
+\end{document}
+`;
+
+async function until(read, description) {
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value) return value;
+    await sleep(100);
+  }
+  assert.fail(description);
+}
+
+async function withServer(t, visit) {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  await new Promise(resolve => reservation.close(resolve));
+  const work = dirFor(t, 'tdom-form-sheets-work-');
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PORT: String(port), TDOM_WORKDIR: path.join(work, 'work'), TDOM_SAMPLE: 'demo-lua.tex' },
+  });
+  t.diagnostic('engine pid ' + child.pid);
+  let output = '';
+  const append = chunk => { output = (output + chunk).slice(-16_384); };
+  child.stdout.on('data', append);
+  child.stderr.on('data', append);
+  const stopped = once(child, 'exit');
+  const request = async (url, body) => {
+    const response = await fetch('http://127.0.0.1:' + port + url, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  try {
+    await until(() => {
+      assert.equal(child.exitCode, null, output);
+      return request('/status').catch(() => null);
+    }, 'engine did not start');
+    return await visit(request);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      await Promise.race([stopped, sleep(5000, null, { ref: false })]);
+      if (child.exitCode === null && child.signalCode === null) {
+        process.kill(-child.pid, 'SIGKILL');
+        await stopped;
+      }
+    }
+  }
+}
+
+test('a click is answered from the copy only where the word printed there is on its line', { ...toolsOpts, timeout: 240_000 }, async (t) => {
+  const project = dirFor(t, 'tdom-form-sheets-project-');
+  writeFileSync(path.join(project, 'letterhead.tex'), LETTERHEAD);
+  const filePath = path.join(project, 'main.tex');
+  writeFileSync(filePath, RUNNING);
+  await withServer(t, async (request) => {
+    const opened = await request('/open', { filePath, projectRoot: project, text: RUNNING });
+    assert.equal(opened.status, 200);
+    const canonical = await until(async () => {
+      const { data } = await request('/status');
+      assert.ok(!data.canonical?.error, data.canonical?.error);
+      return data.canonical?.id && data.canonical.rev === data.srcRev && !data.busy && data.canonical;
+    }, 'main.tex did not compile');
+    const { data } = await request('/canonical/boxes?c=' + canonical.id);
+    for (const displayed of [true, false]) {
+      const click = async (text) => {
+        const box = data.pages[0].find(item => item.text === text);
+        assert.ok(box, `${text} is printed on page 1`);
+        return request('/synctex', { page: 1, x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2,
+          id: canonical.id, ...(displayed && { displayedSourceRev: canonical.rev }) });
+      };
+      for (const word of ['Northbridge', 'Laboratory']) {
+        assert.deepEqual(await click(word), { status: 404, data: { error: 'source location is outside the project' } },
+          `the letterhead's ${word}`);
+      }
+      for (const [word, line] of [['ProbeFirstA', 9], ['ProbeFirstB', 10], ['ProbeFirstC', 11]]) {
+        const reply = await click(word);
+        assert.equal(reply.status, 200, `${word}: ${JSON.stringify(reply.data)}`);
+        assert.equal(path.basename(reply.data.file), 'main.tex', word);
+        assert.equal(reply.data.line, line, word);
+      }
+    }
+  });
 });

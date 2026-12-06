@@ -3677,6 +3677,30 @@ const server = http.createServer(async (req, res) => {
         ...(mapsDisplayedPaper && { sourceLine }) };
       const refined = await refineSyncHitByWords(args).catch(() => null);
       if (invalidPaper()) return unavailable();
+      // An answer of the SyncTeX copy without form sheets (canonical.js
+      // reverseSync, `viaCopy`) is taken only where what is printed at the
+      // click is on the line the click lands on (after the refinement above),
+      // as that line was compiled: the clicked word next to one of its
+      // printed neighbours, or alone where it has none (four letters or
+      // more); a Japanese run is matched by itself (scoreReverseText). With no
+      // word at the click, or another line, the click is answered as before
+      // the copy was asked (#149, Astra r11: a running letterhead's word got
+      // \newpage; refined by the word alone, a word the letterhead shares with
+      // the body would get a body line).
+      if (hit.viaCopy) {
+        const word = syncWord(context?.word);
+        const prev = syncWord(context?.prev), next = syncWord(context?.next);
+        let printed = false;
+        if (word) {
+          await renderer.syncSourcesFor(id);
+          if (invalidPaper()) return unavailable();
+          const value = scoreReverseText(syncSourceWords(sourceLine(refined?.file ?? file, refined?.line ?? hit.line)),
+            { word, prev, next });
+          printed = value >= 2 || value === 1 && (/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(word) ||
+            !prev && !next && word.length >= 4);
+        }
+        if (!printed) return json(res, { error: 'source location is outside the project' }, 404);
+      }
       if (!behind()) {
         const line = refined?.line ?? hit.line, target = refined?.file ?? file;
         return json(res, { file: target, line, column: refined ? 1 : hit.column,

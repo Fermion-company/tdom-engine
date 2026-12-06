@@ -2452,7 +2452,11 @@ export class CanonicalRenderer {
       const pages = await this.#reverseSyncPdf(cur);
       if (pages === cur.pdf) return hit;
       const again = await ask(pages);
-      return again && this.#projectSourceFile(again.file) ? again : hit;
+      // (marked: the copy has no record of a word a form draws and answers
+      // with whatever holds the point, so the click handler takes the answer
+      // only where the word printed there is on the line it lands on, server.js
+      // /synctex; a running letterhead's word got \newpage: Astra r11)
+      return again && this.#projectSourceFile(again.file) ? { ...again, viaCopy: true } : hit;
     } catch {
       return null;
     } finally {
