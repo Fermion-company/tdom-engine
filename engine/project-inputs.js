@@ -99,20 +99,3 @@ export function resolveProjectInput(
 export function isPathInside(root, candidate) {
   return inside(path.resolve(root), path.resolve(candidate));
 }
-
-// The canonical compile typesets under the project's own job name, the one
-// its own compile has: what \jobname, \c_sys_jobname_str or currfile print
-// on the paper, and every choice a head makes by it, is then the project's
-// (Astra round 10: a head choosing its words by the job name printed
-// "Working Draft" for "Field Survey", and canonical paper printed "canon").
-// A name TeX or a file name could read otherwise, or one this renderer's own
-// files use (`canon-<id>.pdf`), keeps `canon` (checkpoint/canonical.js).
-export function canonicalJobName(mainFile) {
-  if (typeof mainFile !== 'string' || !mainFile) return 'canon';
-  const name = path.basename(mainFile, path.extname(mainFile));
-  if (!name || /[\s"'%#\\{}$&~^`*?|<>:;\u0000-\u001f\u007f]/.test(name) || /^[-.]/.test(name) ||
-      /^canon-/i.test(name)) return 'canon';
-  // (Windows hands a command line to TeX in its code page)
-  if (process.platform === 'win32' && /[^\x20-\x7e]/.test(name)) return 'canon';
-  return name;
-}

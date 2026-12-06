@@ -12,7 +12,7 @@ import {
 } from './fs.js';
 import path from 'node:path';
 import { fnv1a } from './hash.js';
-import { canonicalJobName, resolveProjectInput, withProjectInputs } from './project-inputs.js';
+import { resolveProjectInput, withProjectInputs } from './project-inputs.js';
 
 const execFileP = promisify(execFile);
 
@@ -125,8 +125,7 @@ export async function prepareExternalBibliography({
   mkdirSync(workDir, { recursive: true });
   mkdirSync(canonicalWorkDir, { recursive: true });
   const driverBbl = path.join(workDir, 'driver.bbl');
-  // (the canonical compile reads it under the project's job name)
-  const canonBbl = path.join(canonicalWorkDir, `${canonicalJobName(documentFile)}.bbl`);
+  const canonBbl = path.join(canonicalWorkDir, 'canon.bbl');
   if (!descriptor) {
     rmSync(driverBbl, { force: true });
     rmSync(canonBbl, { force: true });
@@ -221,7 +220,7 @@ async function prepareBiblatex(source, descriptor, docDir, env, workDir, driverB
   replaceFile(driverBbl, generated);
 }
 
-// The canonical compile reads <job>.bbl and the resident driver re-expands
+// The canonical compile reads canon.bbl and the resident driver re-expands
 // driver.bbl while a citation edit regenerates them. An in-place write lets
 // such a reader see a truncated file or split a UTF-8 sequence; a rename in
 // the same directory swaps the whole file, so an open reader keeps the bytes

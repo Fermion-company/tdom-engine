@@ -33,7 +33,6 @@ import {
   syncTeXBoxToDisplayed,
   pageTextBoxesShowCounterRotation,
 } from '../engine/checkpoint/canonical.js';
-import { canonicalJobName } from '../engine/project-inputs.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { canonicalGeometryMismatchReasons } from '../engine/checkpoint/canonical-arrival.js';
 import { classifyDocument, verifyTokens, tokenContainment } from '../engine/checkpoint/safety.js';
@@ -1755,13 +1754,12 @@ test('a reopened project starts its first compile from the aux family its last c
   const other = new CanonicalRenderer({ workDir: canonDir, docDir, overlayDir, debounceMs: 0 });
   try {
     assert.equal(other.restoreProjectSeeds('main.tex', edited, { place: false }), false);
-    assert.equal(existsSync(other.jobFile('aux')), false, 'a Build import keeps its own seeds');
+    assert.equal(existsSync(path.join(other.workDir, 'canon.aux')), false, 'a Build import keeps its own seeds');
     assert.equal(other.restoreProjectSeeds('other.tex', edited), false);
-    assert.equal(other.jobName, 'other');
-    assert.equal(existsSync(other.jobFile('aux')), false, 'another main file has its own aux');
+    assert.equal(existsSync(path.join(other.workDir, 'canon.aux')), false, 'another main file has its own aux');
     const repackaged = edited.replace('\\begin{document}', '\\usepackage{xcolor}\n\\begin{document}');
     assert.equal(other.restoreProjectSeeds('main.tex', repackaged), false);
-    assert.equal(existsSync(other.jobFile('aux')), false, 'aux from another preamble stays out');
+    assert.equal(existsSync(path.join(other.workDir, 'canon.aux')), false, 'aux from another preamble stays out');
   } finally {
     other.dispose();
   }
@@ -1827,51 +1825,6 @@ test('an \\include project keeps no aux seeds', opts, async () => {
   } finally {
     c.dispose();
   }
-});
-
-// Astra round 10 (#139): \jobname printed "canon" on canonical paper, and a
-// head choosing its words by the job name chose others than LuaLaTeX. The
-// canonical compile typesets under the project's own job name; the aux family
-// it reads stays its own, not the one the project's own compile left beside
-// the source (read under that name, a stale one would stop the run).
-test('the canonical compile typesets under the project\'s job name and reads no aux family of the project\'s own compile', opts, async () => {
-  const { docDir, overlayDir, canonDir } = identityFixture('-project-job');
-  const root = MULTI_PASS_ROOT.replace('Body one.', 'Body one. JOB[\\jobname] EXPL[\\csname c_sys_jobname_str\\endcsname]');
-  writeFileSync(path.join(docDir, 'field-survey.tex'), root);
-  for (const ext of ['aux', 'toc', 'lof']) writeFileSync(path.join(docDir, `field-survey.${ext}`), '\\tdomStaleProjectAux\n');
-  const c = new CanonicalRenderer({ workDir: canonDir, docDir, overlayDir, debounceMs: 0 });
-  try {
-    c.restoreProjectSeeds('field-survey.tex', root);
-    assert.equal(c.jobName, 'field-survey');
-    const gen = await c.ensure(root, 1);
-    assert.equal(c.info().error, null, 'the project\'s stale aux family is not read');
-    assert.ok(gen.passes >= 2, 'the table of contents is built from nothing');
-    const texts = await c.pageTexts();
-    assert.match(texts.join('\n'), /JOB\[field-survey\] EXPL\[field-survey\]/);
-    assert.match(texts.join('\n'), /1\s+First\s+1/, 'its own table of contents');
-    assert.ok(existsSync(c.jobFile('aux')) && existsSync(c.jobFile('toc')), 'the aux and toc it wrote');
-    for (const ext of ['lof', 'lot', 'out']) assert.equal(existsSync(c.jobFile(ext)), false, `no ${ext}: the compile opened none`);
-    assert.equal(existsSync(path.join(c.workDir, 'canon.aux')), false);
-    // another main file of the folder: its own name, and the first one's files go
-    c.restoreProjectSeeds('other.tex', root, { place: false });
-    assert.equal(c.jobName, 'other');
-    assert.equal(existsSync(path.join(c.workDir, 'field-survey.aux')), false);
-    assert.ok(existsSync(gen.pdf), 'the generation keeps its paper');
-  } finally {
-    c.dispose();
-  }
-});
-
-test('a job name TeX or the file system could read otherwise keeps the canonical name', () => {
-  assert.equal(canonicalJobName('field-survey.tex'), 'field-survey');
-  assert.equal(canonicalJobName('/project/chapters/notes.v2.tex'), 'notes.v2');
-  assert.equal(canonicalJobName('report.ltx'), 'report');
-  assert.equal(canonicalJobName('Canon.tex'), 'Canon');
-  for (const name of ['my report.tex', 'a%b.tex', 'a#b.tex', 'a{b}.tex', 'a$b.tex', 'a~b.tex', 'a&b.tex', 'a^b.tex', "o'brien.tex",
-    'canon-3.tex', 'CANON-import.tex', '.tex', '-x.tex', '', null, undefined]) {
-    assert.equal(canonicalJobName(name), 'canon', String(name));
-  }
-  assert.equal(canonicalJobName('数学.tex'), process.platform === 'win32' ? 'canon' : '数学');
 });
 
 test('schedule() of the revision already compiling adds no second compile, except for a Build lease', opts, async () => {

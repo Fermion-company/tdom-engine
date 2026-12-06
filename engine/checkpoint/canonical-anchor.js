@@ -1082,8 +1082,7 @@ function sourceLocationAtOffset(source, text, offset) {
 }
 
 export function dirtyWithoutPatchFallback(report) {
-  // (a head or foot taken off an owed page is no page of the edit's: page-patches.js)
-  if (!report?.dirtySourceNodes?.length || report.patches?.some((patch) => patch.type !== 'withdraw-furniture')) return null;
+  if (!report?.dirtySourceNodes?.length || report.patches?.length) return null;
   return {
     kind: 'canonical-fallback',
     reason: 'dirty-source-without-structured-patch',

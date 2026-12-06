@@ -209,8 +209,7 @@ See \cite{knuth1984}.
       canonicalWorkDir,
     });
     assert.equal(result.prepared, true);
-    // (the canonical compile reads it under the project's job name)
-    for (const file of [path.join(workDir, 'driver.bbl'), path.join(canonicalWorkDir, 'main.bbl')]) {
+    for (const file of [path.join(workDir, 'driver.bbl'), path.join(canonicalWorkDir, 'canon.bbl')]) {
       const bbl = readFileSync(file, 'utf8');
       assert.match(bbl, /\\bibitem\{knuth1984\}/);
       assert.match(bbl, /The TeXbook/);
@@ -220,7 +219,7 @@ See \cite{knuth1984}.
   }
 });
 
-test('a regenerated bibliography replaces driver.bbl and the canonical compile\'s .bbl by rename, not in place', {
+test('a regenerated bibliography replaces driver.bbl and canon.bbl by rename, not in place', {
   skip: bibtexAvailable ? false : 'bibtex not installed',
 }, async () => {
   const docDir = mkdtempSync(path.join(tmpdir(), 'tdom-bib-rename-'));
@@ -255,7 +254,7 @@ See \cite{${key}}.
       canonicalWorkDir,
     });
   };
-  const files = [path.join(workDir, 'driver.bbl'), path.join(canonicalWorkDir, 'main.bbl')];
+  const files = [path.join(workDir, 'driver.bbl'), path.join(canonicalWorkDir, 'canon.bbl')];
   const fds = [];
   try {
     assert.equal((await prepare('knuth1984')).prepared, true);

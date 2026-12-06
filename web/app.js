@@ -2850,7 +2850,7 @@ function applyReport(report) {
   const provisionalPatches = [];
   // (a report older than the page set: stageProvisionalPatches)
   const end = pageSetEnd(listsRev);
-  for (const patch of withdrawFurniturePatches(report.patches)) {
+  for (const patch of report.patches) {
     if (previewPolicy !== 'structured') continue;
     // A leased refusal came before the plan could prove that this edit
     // leaves line breaks and page count alone, and a retiring delta still
@@ -2970,40 +2970,11 @@ let heldPatchTimer = null;
 let lastReportFrozen = false;
 // (the engine run the adopted /doc came from: a /doc of another is not this document's)
 let adoptedDocBoot = null;
-// An owed page's head, foot or folio that is no longer the page's
-// (page-patches.js withdraw-furniture: 'h', 'f', '#' for the provisional
-// folio): the list the viewer holds for the page, without them, until the
-// page's own list comes. Only from the list the engine took them from
-// (`shown`, its hash): a page that holds another list keeps it.
-function withdrawFurniturePatches(patches) {
-  if (!Array.isArray(patches) || !patches.some(patch => patch?.type === 'withdraw-furniture')) return patches ?? [];
-  const out = [];
-  for (const patch of patches) {
-    if (patch?.type !== 'withdraw-furniture') {
-      out.push(patch);
-      continue;
-    }
-    const dl = provisionalDisplayLists.get(patch.page);
-    const gone = String(patch.slots ?? '');
-    if (!dl || !Array.isArray(dl.commands) || dl.hash !== patch.shown || !gone) continue;
-    const commands = dl.commands.filter(cmd => {
-      const slot = cmd.op === 'folio' ? '#' : cmd.src === '_hf' ? cmd.hfSlot ?? furnitureSlotOf(cmd) : null;
-      return !(slot && gone.includes(slot));
-    });
-    const unknown = ['h', 'f'].filter(which => String(dl.hfUnknown ?? '').includes(which) || gone.includes(which)).join('');
-    const displayList = { ...dl, commands, hash: `${dl.hash}~${gone}` };
-    if (unknown) displayList.hfUnknown = unknown;
-    if (Number(patch.since) > 0) displayList.hfSince = Number(patch.since);
-    out.push({ type: 'replace-page', page: patch.page, displayList });
-  }
-  return out;
-}
 function applyPatchEvent(msg) {
-  const patches = withdrawFurniturePatches(msg.patches);
   // (the page count of the patch's revision: the page set as of it)
-  stageProvisionalPatches(patches, true, Number.isInteger(msg.pageCount) ? msg.pageCount : null, null, msg.rev,
+  stageProvisionalPatches(msg.patches, true, Number.isInteger(msg.pageCount) ? msg.pageCount : null, null, msg.rev,
     msg.srcRev === appliedSrcRev && !lastReportFrozen);
-  for (const patch of patches) {
+  for (const patch of msg.patches) {
     if (patch.type === 'replace-page') updateCanonState(patch.displayList.page);
   }
 }
@@ -3080,7 +3051,6 @@ function noteMissedPatch(msg) {
   const pages = docResync.pages;
   for (const patch of msg.patches) {
     if (patch.type === 'replace-page') pages.add(patch.displayList.page);
-    else if (patch.type === 'withdraw-furniture') pages.add(patch.page);
     else if (patch.type === 'remove-pages') {
       for (const page of provisionalDisplayLists.keys()) if (page >= patch.from) pages.add(page);
     }
