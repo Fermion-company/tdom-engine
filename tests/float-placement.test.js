@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, waitDifferences, rescueDifferences, dumpLines } from './helpers/paper-compare.js';
+import { texReady, provisionalPaper, exactLines, markerHits, paperDifferences, pictureDifferences, waitDifferences, rescueDifferences, dumpLines } from './helpers/paper-compare.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
 
@@ -404,12 +404,10 @@ for (const [name, source, markers] of cases) {
   });
 }
 
-// ---- #147 (audit 18): the exact compile of an edited multicols figure*
-// fails (its re-split does not fit the rooms the page gives it): the picture
-// of the old caption is not drawn as the current text, its page waits for
-// the exact paper (rescue-block.js outdateFailedPictures)
-test('an edited figure* whose exact compile fails shows no old caption as current', { skip: !texReady && 'lualatex not installed' }, async () => {
-  const source = said19('article', 'multicol', String.raw`Beforemark ${said(33)}Firstend.
+// a multicols below a [!t] figure, its figure* taken to the next page: its
+// split at its place on the page is rejected (iso-result.js: not split for
+// the rooms the figure leaves it)
+const tightMulticols = said19('article', 'multicol', String.raw`Beforemark ${said(33)}Firstend.
 
 \begin{figure}[!t]
 \centering
@@ -428,6 +426,13 @@ Coltail ${said(70)}Colend.
 \end{multicols}
 
 Aftermark ${said(3)}Lastend.`);
+
+// ---- #147 (audit 18): the exact compile of an edited multicols figure*
+// fails (its re-split does not fit the rooms the page gives it): the picture
+// of the old caption is not drawn as the current text, its page waits for
+// the exact paper (rescue-block.js outdateFailedPictures)
+test('an edited figure* whose exact compile fails shows no old caption as current', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const source = tightMulticols;
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-floats-'));
   const engine = new CheckpointEngine({ workDir: path.join(root, 'engine') });
   engine.canonical.schedule = () => {};
@@ -459,6 +464,52 @@ Aftermark ${said(3)}Lastend.`);
     }
     assert.ok(pictures.length, 'the multicols is drawn from its pictures');
     assert.deepEqual(old, [], 'a picture of the old caption drawn as the current text');
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ... and opened, the same block keeps the split compiled before its place
+// was known (page offset 0, no rooms) when its split at its place is
+// rejected: those pictures are not this page's (the columns began 10bp low
+// and broke where LaTeX does not), so they are not drawn as current either
+// (rescue-block.js outdateFailedPictures; external-tight of the audit)
+test('a multicols whose split at its place is rejected draws no split made for another place', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-floats-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'engine') });
+  engine.canonical.schedule = () => {};
+  try {
+    await engine.open(tightMulticols);
+    await drain(engine, 120_000);
+    const exact = exactLines(path.join(root, 'exact'), tightMulticols);
+    const [hit] = markerHits(exact, 'Colstart');
+    assert.ok(hit, 'Colstart on LuaLaTeX\'s paper');
+    const block = engine.blocks.find((b) => b.text.includes('\\begin{multicols}'));
+    assert.ok(block, 'the multicols block');
+    const ofBlock = (key) => key === block.id || key.startsWith(`${block.id}#`) || key.startsWith(`${block.id}@`);
+    let pictures = 0;
+    const off = [];
+    for (const dl of engine.getDisplayLists()) {
+      for (const c of dl.commands) {
+        if (c.op !== 'chunk' || !ofBlock(c.chunk ?? '')) continue;
+        pictures++;
+        if (c.st) continue;
+        // the picture's words where the page draws them (its page of the
+        // isolated compile's PDF, moved as the chunk command moves it)
+        const meta = engine.chunks.get(c.chunk);
+        if (!meta?.editPdf) continue;
+        const page = String(meta.editPage ?? 1);
+        const html = spawnSync('pdftotext', ['-f', page, '-l', page, '-bbox', '-', '-'], { input: meta.editPdf }).stdout.toString();
+        for (const m of html.matchAll(/<word [^>]*yMax="([\d.]+)">Colstart<\/word>/g)) {
+          const y = Number(m[1]) + c.y - (c.sy ?? 0) - (meta.editY ?? 0);
+          if (y < c.y - 1 || y > c.y + c.h + 1) continue;
+          if (dl.page !== hit.page || Math.abs(y - hit.y) > 3) off.push(`p${dl.page}@${y.toFixed(1)}, LuaLaTeX p${hit.page}@${hit.y}`);
+        }
+      }
+    }
+    assert.ok(pictures, 'the multicols is drawn from its pictures');
+    assert.deepEqual(off, [], 'Colstart drawn as current where LuaLaTeX does not print it');
   } finally {
     await engine.close();
     rmSync(root, { recursive: true, force: true });

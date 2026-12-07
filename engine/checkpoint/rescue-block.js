@@ -1,4 +1,21 @@
 import { splitForRoomsRejected } from './iso-result.js';
+import { compileOffset, compileRooms, compileShort, opensOnFreshPage, sameShort } from './util/galley.js';
+
+// Whether a galley is split for the place its block now asks for: the offset,
+// rooms, page top and shortfall its isolated compile is given (iso-context.js,
+// rescue-cache.js) are the ones the galley was compiled with. A galley that is
+// not split stands anywhere.
+function splitForHere(block, g) {
+  if (!g.tdomSplit) return true;
+  if (Math.abs(compileOffset(block) - (g.tdomPageOff ?? 0)) > 0.001) return false;
+  const want = compileRooms(block);
+  const have = g.tdomPageRooms ?? [];
+  for (let i = 0; i < Math.max(want.length, have.length); i++) {
+    if (Math.abs((want[i] ?? 0) - (have[i] ?? 0)) > 0.001) return false;
+  }
+  const top = block.pageTop === true && compileOffset(block) === 0 && !opensOnFreshPage(block);
+  return top === !!g.tdomPageTop && sameShort(compileShort(block), g.tdomPageShort ?? null);
+}
 
 export async function rescueBlock(engine, idx, why, callbacks) {
   const {
@@ -106,15 +123,23 @@ export function isoGalley(iso) {
  * so every line drawn from them is stale (stream.js) and its page waits for
  * the exact paper instead of showing the old text as the current one (a
  * multicols figure* caption edited while its re-split was rejected kept its
- * old caption: tex64-internal #147). Pictures of the same text (only the
- * rooms moved) stay, and so do the last good pictures of a broken text (a
- * freeze: LuaLaTeX makes no paper of it, docs/10). Returns whether a chunk
- * changed.
+ * old caption: tex64-internal #147). So do pictures of the same text split
+ * for another place than the one the failed compile was for (another page
+ * offset, other rooms, the top of the page or not, another longtable
+ * shortfall: rescue-offsets.js re-splits for these): their breaks are not the
+ * page's. A multicols opened below a [!t] figure kept the split compiled at
+ * page offset 0 when its split at 334.75bp was rejected, and drew it as the
+ * current one, its first lines 10bp low and its columns broken where LaTeX
+ * does not break them (external-tight of #147's audit). Pictures of the same
+ * text split for this place stay, and so do the last good pictures of a
+ * broken text (a freeze: LuaLaTeX makes no paper of it, docs/10). Returns
+ * whether a chunk changed.
  */
 export function outdateFailedPictures(block, chunks, failure) {
   if (!splitForRoomsRejected(failure)) return false;
   const g = block?.galley;
-  if (!g?.gfx || g.tdomPaintSourceHash == null || g.tdomPaintSourceHash === block.hash) return false;
+  if (!g?.gfx || g.tdomPaintSourceHash == null) return false;
+  if (g.tdomPaintSourceHash === block.hash && splitForHere(block, g)) return false;
   const keys = new Set([block.id]);
   for (const it of g.items ?? []) if (it.chunk) keys.add(it.chunk);
   for (const f of g.floats ?? []) keys.add(`${block.id}#${f.n}`);
