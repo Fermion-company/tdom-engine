@@ -90,7 +90,17 @@ const QUOTES_TOKEN = /^\\(?:string|noexpand|meaning|show)$/;
 
 /** the end of the braced argument at `at` (after spaces), or `at` */
 function bracedEnd(source, at) {
-  const open = at + /^\s*/.exec(source.slice(at))[0].length;
+  // (TeX looks for the brace past spaces, line ends, comments and \relax)
+  let open = at;
+  for (;;) {
+    open += /^\s*/.exec(source.slice(open))[0].length;
+    if (source[open] === '%') {
+      const length = source.slice(open).search(LINE_BREAK);
+      if (length < 0) return at;
+      open += length;
+    } else if (/^\\relax(?![A-Za-z@])/.test(source.slice(open, open + 7))) open += 6;
+    else break;
+  }
   if (source[open] !== '{') return at;
   let depth = 0;
   for (let i = open; i < source.length; i++) {
@@ -149,11 +159,15 @@ function printingLines(source) {
   const groups = [];
   const ABSENT = Symbol('absent');
   const declare = (name, conditional, global) => {
-    // (in an argument, or with no group open, a declaration lasts)
-    if (global || groups.at(-1) === ARGUMENT) {
+    // (an argument's braces are no group: a declaration in one belongs to
+    // the group around it, \begingroup, an environment or bare braces,
+    // and with none open, or with \global, it lasts)
+    let owner = -1;
+    if (!global) for (let i = groups.length - 1; i >= 0 && owner < 0; i--) if (groups[i] !== ARGUMENT) owner = i;
+    if (owner < 0) {
       for (const saved of groups) if (saved !== ARGUMENT) saved?.delete(name);
-    } else if (groups.length) {
-      const saved = groups[groups.length - 1] ??= new Map();
+    } else {
+      const saved = groups[owner] ??= new Map();
       if (!saved.has(name)) saved.set(name, declared.has(name) ? declared.get(name) : ABSENT);
     }
     declared.set(name, conditional);

@@ -151,6 +151,23 @@ for (const [name, after, expected] of [
     [String.raw`\begin{document}`, String.raw`{\let\ifreview\iftrue}`, String.raw`\iffalse`, String.raw`\ifdefined\ifreview x\fi`, printedQuestion, String.raw`\fi`, labelled], 8],
   ['a false branch after a conditional \\let in braces after text',
     [String.raw`Notes {\let\ifreview\iftrue} here.`, String.raw`\iffalse`, String.raw`\ifdefined\ifreview x\fi`, printedQuestion, String.raw`\fi`, labelled], 7],
+  // (Astra 21: an argument's braces are no group, but the group around the
+  // argument is: an unprefixed declaration in it ends with that group. TeX
+  // finds an argument's brace, and \string its token, past a comment.)
+  ['a false branch after conditional \\let in a file guard in a group',
+    [String.raw`\begingroup`, String.raw`\IfFileExists{review.cfg}{\let\ifreview\iftrue}{\let\ifreview\iffalse}`,
+      String.raw`\ifreview Reviewer notes. \fi`, String.raw`\endgroup`,
+      String.raw`\iffalse`, String.raw`\ifdefined\ifreview`, 'Reviewer material.', String.raw`\fi`, printedQuestion, String.raw`\fi`, labelled], 12],
+  ['a false branch after \\newif in a declaration guard in an environment',
+    [String.raw`\begin{center}\@ifundefined{ifreview}{\newif\ifreview}{}\end{center}`, String.raw`\iffalse`,
+      String.raw`\ifdefined\ifreview x\fi`, printedQuestion, String.raw`\fi`, labelled], 7],
+  ['a false branch after a \\global\\let in an argument in a group',
+    [String.raw`\begingroup\AtBeginDocument{\global\let\ifreview\iftrue}\endgroup`, String.raw`\iffalse`,
+      String.raw`\ifreview x\fi`, printedQuestion, String.raw`\fi`, labelled], 7],
+  ['nothing after a conditional \\detokenize quotes past a comment',
+    [String.raw`Use {\ttfamily\detokenize% the test's name`, String.raw`    {\ifXeTeX}} here.`, labelled], 4],
+  ['nothing after a conditional \\string quotes past a comment',
+    [String.raw`The {\ttfamily\string% the test's name`, String.raw`  \ifXeTeX} test.`, labelled], 4],
   ['a draft after end of document', [labelled, String.raw`\end{document}`, printedQuestion], 2],
   ['an escaped backslash before a real comment', [String.raw`\\% ` + printedQuestion, labelled], 3],
   ['an escaped percent before real ink', ['% ' + printedQuestion, String.raw`\% ` + labelled], 3],
