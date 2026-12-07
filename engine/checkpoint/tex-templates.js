@@ -364,7 +364,7 @@ export function buildDriverSource({
     '\\else\\@setfpsbit8\\fi\\fi\\fi\\fi\\fi}' +
     '\\ifcsname ftype@\\@captype\\endcsname\\@tempcntb\\csname ftype@\\@captype\\endcsname' +
     '\\multiply\\@tempcntb\\@xxxii\\advance\\@tempcnta\\@tempcntb\\fi}');
-  L.push('\\def\\TDOM@capfloat#1[#2]{\\def\\@captype{#1}\\TDOM@fpscount{#2}\\ifhmode\\@bsphack\\fi' +
+  L.push('\\def\\TDOM@capfloat#1[#2]{\\def\\@captype{#1}\\TDOM@fpscount{#2}\\gdef\\TDOM@fwait{}\\ifhmode\\@bsphack\\fi' +
     '\\let\\@currbox\\TDOMfloatbox\\let\\TDOM@infloat\\@firstoftwo' +
     '\\global\\setbox\\TDOMfloatbox\\vbox\\bgroup\\let\\@endfloatbox\\TDOM@endfloatbox' +
     '\\hsize\\columnwidth\\@parboxrestore\\@floatboxreset}');
@@ -372,8 +372,15 @@ export function buildDriverSource({
   L.push('\\def\\end@float{\\TDOM@infloat\\TDOM@endcapture\\TDOM@endfloat}');
   L.push('\\def\\TDOM@endcapture{\\@endfloatbox\\global\\advance\\TDOMfloatn\\@ne' +
     '\\special{tdomfloat:\\number\\TDOMfloatn}' +
-    "\\directlua{tdom_float(\\number\\TDOMfloatn,'\\luaescapestring{\\TDOMfp}','\\luaescapestring{\\@captype}')}" +
+    "\\directlua{tdom_float(\\number\\TDOMfloatn,'\\luaescapestring{\\TDOMfp}','\\luaescapestring{\\@captype}','\\TDOM@fwait')}" +
     '\\ifhmode\\@Esphack\\fi}');
+  // rotating's sidewaysfigure and sidewaystable turn their box by the parity
+  // of the page the last run's aux gave them (\rot@pageref) when the document
+  // is twoside: the resident has no such page, so the float waits for the
+  // exact paper there (stream.js makeFloat). One-sided, the turn is fixed.
+  L.push('\\gdef\\TDOM@fwait{}\\def\\TDOM@rotwait{\\if@rot@twoside\\gdef\\TDOM@fwait{1}\\fi}');
+  L.push('\\ifdefined\\rot@pageref\\let\\TDOM@rotpageref\\rot@pageref' +
+    '\\def\\rot@pageref{\\TDOM@rotwait\\TDOM@rotpageref}\\fi');
   // (a two-column page's starred float keeps LaTeX's own \@xfloat: that
   // document is drawn from the canonical, canonical-anchor.js)
   L.push('\\let\\TDOM@xdblfloat\\@xdblfloat\\def\\@xdblfloat{\\let\\@xfloat\\TDOM@xfloat\\TDOM@xdblfloat}');

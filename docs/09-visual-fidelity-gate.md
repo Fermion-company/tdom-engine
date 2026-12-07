@@ -163,7 +163,7 @@ glyph 層で描けない glyph run（§9.3 の `glyphRunDrawable` が偽）は�
 
 ### 9.5b exact のまま残る行
 
-glyph 層でも輪郭でも描けない run、または矩形でない罫のある行だけが exact になり、block の絵（RENDER・CAPTURE）を待つ。図（pdf literal、取り込み画像）のある block、float と脚注の中の同じもの、rescue の block（galley が font 表を持たない）も同じである。絵が届くまでは、前の galley の絵（`exactHistory`、#103）か、写像できる glyph のブリッジか、何も描かない（`noBridge`）。絵が届いた行は絵で見せる。
+glyph 層でも輪郭でも描けない run、または矩形でない罫のある行だけが exact になり、block の絵（RENDER・CAPTURE）を待つ。図（pdf literal、取り込み画像）のある block、float と脚注の中の同じもの、rescue の block（galley が font 表を持たない）も同じである。float は、中で一部を回したり伸縮したりするもの（`\rotatebox`・`\scalebox`・`\resizebox` の pdf_setmatrix。rotating の `sidewaysfigure`）も絵で描く（harvest は matrix をかける前の位置で glyph を読む）。絵が届くまでは、前の galley の絵（`exactHistory`、#103）か、写像できる glyph のブリッジか、何も描かない（`noBridge`）。絵が届いた行は絵で見せる。
 
 ## 9.6 レンダーポンプと3つの chunk ソース
 

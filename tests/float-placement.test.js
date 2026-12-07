@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, dumpLines } from './helpers/paper-compare.js';
+import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, waitDifferences, dumpLines } from './helpers/paper-compare.js';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
@@ -35,10 +35,13 @@ async function samePaper(root, name, source, markers) {
   const provisional = await provisionalPaper(root, name, source);
   assert.equal(provisional.mode, 'structured', `${name}: the resident path shows it`);
   const exact = exactLines(path.join(root, `${name}-exact`), source);
-  // (`#WORD`: a word of a float drawn as its picture)
-  const text = markers.filter((m) => !m.startsWith('#'));
+  // (`#WORD`: a word of a float drawn as its picture; `!WORD`: one the
+  // provisional page leaves to LuaLaTeX's paper)
+  const text = markers.filter((m) => !/^[#!]/.test(m));
   const pictures = markers.filter((m) => m.startsWith('#')).map((m) => m.slice(1));
-  assert.deepEqual([...paperDifferences(provisional.pages, exact, text), ...pictureDifferences(provisional.pages, exact, pictures)], [],
+  const waits = markers.filter((m) => m.startsWith('!')).map((m) => m.slice(1));
+  assert.deepEqual([...paperDifferences(provisional.pages, exact, text), ...pictureDifferences(provisional.pages, exact, pictures),
+    ...waitDifferences(provisional.pages, exact, waits)], [],
     `${name}, provisional paper:\n${dumpLines(provisional.pages)}\n${JSON.stringify(provisional.pages.map((p) => p.other))}`);
 }
 
@@ -217,6 +220,47 @@ PARA-C \filler{c}{4} ENDMARK`), ['FIGS2', 'XEND', 'PARA-C', 'ENDMARK']],
 \end{table}
 
 PARA-B \filler{b}{3} ENDMARK`), ['FIGA1', 'TABA1', 'CELLA', 'PARA-B', 'ENDMARK']],
+  // ---- #147: rotating's sidewaysfigure is a float \textheight tall, turned
+  // inside its box: it takes a float page of its own, and the figure after
+  // it waits behind it
+  ['a sidewaysfigure', doc('article', '\\usepackage{rotating}', String.raw`PARA-A \filler{a}{4} AEND
+
+\begin{sidewaysfigure}
+\centering\rule{8cm}{4cm}
+\caption{FIGSW caption}
+\end{sidewaysfigure}
+
+PARA-B \filler{b}{6} BEND
+
+\begin{figure}[htbp]
+\centering
+\rule{5cm}{2cm}
+\caption{FIGN2 caption}
+\end{figure}
+
+PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGSW', 'BEND', 'FIGN2', 'PARA-C', 'ENDMARK']],
+  // twoside, it turns by the parity of the page the aux gave it: that page
+  // waits for LuaLaTeX's paper
+  ['a sidewaysfigure in a twoside document', doc('article', '\\usepackage{rotating}', String.raw`PARA-A \filler{a}{40} AEND
+
+\begin{sidewaysfigure}
+\centering\rule{8cm}{4cm}
+\caption{FIGSW caption}
+\end{sidewaysfigure}
+
+PARA-B \filler{b}{30} BEND
+
+PARA-C \filler{c}{6} ENDMARK`).replace('{article}', '[twoside]{article}'), ['AEND', '!FIGSW', 'BEND', 'ENDMARK']],
+  // a float that scales its table (pdf_setmatrix) is drawn as its picture
+  ['a float with a resizebox table', doc('article', '\\usepackage{graphicx}', String.raw`PARA-A \filler{a}{4} AEND
+
+\begin{table}[t]
+\centering
+\caption{TABRZ caption}
+\resizebox{\linewidth}{!}{\begin{tabular}{lll}CELLRZ & b & c\\ d & e & f\end{tabular}}
+\end{table}
+
+PARA-B \filler{b}{6} ENDMARK`), ['AEND', '#TABRZ', '#CELLRZ', 'PARA-B', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

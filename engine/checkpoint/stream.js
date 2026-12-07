@@ -49,12 +49,20 @@ export function buildStream(block, chunks) {
     const chunkKey = block.id + '#' + f.n;
     const fc = chunks.get(chunkKey);
     const ffid = fid?.floats?.get(f.n);
-    const wantExact = !canonicalOnly && !!(f.gfx || ffid?.exact);
+    // (a float only the exact paper draws right: its lines are canonical-only
+    // bands, daemon.lua tdom_float `wait`)
+    const wait = !!f.wait;
+    const wantExact = !canonicalOnly && !wait && !!(f.gfx || ffid?.exact);
     const chunkRef =
       wantExact && fc
         ? { key: chunkKey, w: f.w, stale: fc.forGalley === block.galleyHash ? undefined : 1 }
         : null;
-    const suppress = canonicalOnly || (wantExact && !fc && !!ffid?.noBridge);
+    const suppress = canonicalOnly || wait || (wantExact && !fc && !!ffid?.noBridge);
+    const units = miniUnits(
+      f.items, block.id, chunkRef, suppress, galley?.backend,
+      suppress || (wantExact && !fc && !!f.gfx)
+    );
+    if (wait) for (const u of units) u.cn = 1;
     return {
       id: chunkKey,
       n: f.n,
@@ -65,10 +73,7 @@ export function buildStream(block, chunks) {
       d: f.d ?? 0,
       gfx: f.gfx,
       blockId: block.id,
-      units: miniUnits(
-        f.items, block.id, chunkRef, suppress, galley?.backend,
-        suppress || (wantExact && !fc && !!f.gfx)
-      ),
+      units,
     };
   };
 

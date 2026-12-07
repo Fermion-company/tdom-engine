@@ -16,11 +16,13 @@ import { inlineLiteral } from '../edit-regions.js';
 // environments the dormant galley cannot represent: output-routine swappers
 // (multicols, longtable …) and page-context readers that split against
 // \pagegoal-\pagetotal (mdframed, framed, breakable tcolorbox).
-// wrapfig and rotating are here because they are not floats the capture at
-// \@xfloat takes as they are (wrapfig is no float, rotating turns its box at
-// the end): the rescue tier at least shows their real pixels inline
-// (canonical owns placement). algorithm is a float.sty float the capture
-// takes like a figure (tex-templates.js): its rescue had no float to show.
+// wrapfig is here because it is no float the capture at \@xfloat takes: the
+// rescue tier at least shows its real pixels inline (canonical owns
+// placement). algorithm is a float.sty float the capture takes like a figure
+// (tex-templates.js): its rescue had no float to show. So are rotating's
+// sidewaysfigure and sidewaystable (\@float, a box \textheight tall, drawn as
+// its picture: daemon.lua tdom_float): their rescue showed no float, and the
+// floats after them took the pages it should have held (tex64-internal #147).
 // \printindex reads an environment the source does not show: theindex is
 // \twocolumn in the standard classes and multicols in most others, pages
 // of it. On the dormant page it came out as one unbroken column set.
@@ -34,7 +36,7 @@ import { inlineLiteral } from '../edit-regions.js';
 // box was one unbroken box past the foot of the page (tex64-internal #148,
 // Astra 14).
 const OUTPUT_HIJACK_RE =
-  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
+  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -54,8 +56,6 @@ const RESCUE_STRUCTURAL_SINKS = new Set([
   'shaded',
   'wrapfigure',
   'wraptable',
-  'sidewaysfigure',
-  'sidewaystable',
   'tcolorbox',
 ]);
 

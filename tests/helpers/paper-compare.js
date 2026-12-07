@@ -126,6 +126,24 @@ export function pictureDifferences(provisional, exact, markers) {
   return out;
 }
 
+/** The words `markers` of LuaLaTeX's paper that the provisional page leaves
+ * to it: a canonical-only band (`canon`, display-list.js) covers each, so
+ * that page waits for the exact paper. Returns the differences. */
+export function waitDifferences(provisional, exact, markers) {
+  const out = [];
+  for (const m of markers) {
+    const hits = markerHits(exact, m);
+    for (const hit of hits) {
+      const page = provisional.find((p) => p.page === hit.page);
+      const covered = page?.other.some((c) => c.op === 'canon' && hit.y >= c.y - 3 && hit.y <= c.y + c.h + 6);
+      if (!covered) out.push(`${m}: LuaLaTeX p${hit.page}@${hit.y}, the provisional page does not wait for it`);
+    }
+    if (!hits.length) out.push(`${m}: not on LuaLaTeX's paper`);
+    if (markerHits(provisional, m).length) out.push(`${m}: drawn on the provisional paper`);
+  }
+  return out;
+}
+
 /** The provisional lines' text in page order, for an assertion message. */
 export function dumpLines(pages, max = 60) {
   const s = [];

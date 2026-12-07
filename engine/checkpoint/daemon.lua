@@ -2124,7 +2124,7 @@ function tdom_absorb_output(boxnum)
 end
 
 -- Called from the float environment shims: capture the float box galley.
-function tdom_float(n, placement, ftype)
+function tdom_float(n, placement, ftype, wait)
   local box = tex.box[TDOM_FLOATBOX]
   if not box then return end
   colstack = {}
@@ -2137,6 +2137,21 @@ function tdom_float(n, placement, ftype)
   pending_fmarks = saved_marks
   local fgfx = blk_gfx
   blk_gfx = saved_gfx
+  -- A float that turns or scales part of itself (\rotatebox, \scalebox,
+  -- \resizebox: pdf_setmatrix) is drawn as its picture: the harvest reads
+  -- its glyphs where they stand before the matrix, unturned. rotating's
+  -- sidewaysfigure is one (tex64-internal #147).
+  if not fgfx then
+    local function turns(head)
+      for m in node.traverse(head) do
+        local id = m.id
+        if id == WHATSIT and FX_KIND[m.subtype] == 'pdf_setmatrix' then return true end
+        if (id == HLIST or id == VLIST) and m.list and turns(m.list) then return true end
+      end
+      return false
+    end
+    fgfx = turns(box.list)
+  end
   blk_floats[#blk_floats + 1] = {
     n = n,
     placement = placement or 'tbp',
@@ -2145,6 +2160,9 @@ function tdom_float(n, placement, ftype)
     h = bp(box.height or 0),
     d = bp(box.depth or 0),
     gfx = fgfx,
+    -- (drawn from the exact paper only: a twoside sidewaysfigure, whose turn
+    -- follows its page's parity, tex-templates.js \TDOM@rotwait)
+    wait = wait == '1' or nil,
     items = items,
   }
   if RENDER_MODE then
