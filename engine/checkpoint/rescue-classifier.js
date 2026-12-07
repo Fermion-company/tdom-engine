@@ -334,36 +334,466 @@ function executedText(text, literalEnvs = null) {
   return out + src.slice(kept);
 }
 
-// Declarations that last to the end of their group: in the body, what is set
-// after them looks the way they say, and an isolated compile (the preamble
-// and the counters) has none of them. tabularray's own settings, the font and
-// its size, spacing, colour, and lengths or macros set again.
-const BODY_STATE_RE = new RegExp('^(?:' + [
-  '(?:Set|Def|New|Renew)Tblr[A-Za-z]*', 'UseTblrLibrary',
-  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
-  'fontsize', 'selectfont', 'linespread', 'setstretch', 'singlespacing', 'onehalfspacing', 'doublespacing',
-  '(?:rm|sf|tt|gt|mc)family', '(?:bf|md)series', '(?:it|sl|sc|up)shape', 'normalfont', 'color',
-  'setlength', 'addtolength', 'renewcommand', '[egx]?def', 'let', 'global',
-].join('|') + ')$');
+// ---------------------------------------------------------------------------
+// What an isolated compile of a tabularray table lacks (tex64-internal #148,
+// Astra 22–23). It has the preamble and the counters, not what the body did
+// before the table: a \SetTblrInner, a \small, a \sisetup that rounds, a
+// \newcommand{\gaugeunit}{cm} the rows use. A table is split there only when
+// that provably does not matter: the body before it defines and sets nothing
+// that lasts (bodyRisk), and the table names only what the preamble defines
+// or what LaTeX and the common packages give (tableRisk). Anything else keeps
+// TeX's own box, as ca21f57 did. The lists say what is known to be harmless
+// or known to set something; a command that sets something under another
+// name is caught by the shape of its name (\…set…, \new…, \Declare…, expl3
+// assignments) or, used in the table, by the table's list.
 
-/** True when `text` sets such a declaration outside every group and
- * environment of its own, so that it holds for the blocks after it. */
-export function setsBodyState(text, literalEnvs = null) {
-  const src = executedText(text, literalEnvs);
-  let depth = 0;
-  const tokens = /\\(?:[A-Za-z@]+|[\s\S])|[{}]/g;
-  for (let token; (token = tokens.exec(src));) {
-    const t = token[0];
-    if (t === '{') depth++;
-    else if (t === '}') depth = Math.max(0, depth - 1);
-    else {
-      const name = t.slice(1);
-      if (name === 'begin' || name === 'bgroup' || name === 'begingroup') depth++;
-      else if (name === 'end' || name === 'egroup' || name === 'endgroup') depth = Math.max(0, depth - 1);
-      else if (depth === 0 && BODY_STATE_RE.test(name)) return true;
+const words = (s) => s.trim().split(/\s+/);
+
+// Commands whose braced arguments TeX sets inside a group of their own.
+const GROUPING = new Set(words(`textbf textit textsc texttt textsf textrm textup textsl textmd
+  textnormal emph underline mbox makebox fbox framebox parbox raisebox footnote footnotetext
+  marginpar caption captionof part chapter section subsection subsubsection paragraph
+  subparagraph title author date thanks textcolor colorbox fcolorbox text ensuremath hbox vbox
+  vtop scalebox rotatebox resizebox reflectbox textsuperscript textsubscript foreignlanguage
+  MakeUppercase MakeLowercase`));
+
+// Declarations that last to the end of the group they stand in: the font, its
+// size and colour, the paragraph's alignment and spacing.
+const SWITCHES = new Set(words(`tiny scriptsize footnotesize small normalsize large Large LARGE
+  huge Huge fontsize selectfont usefont fontfamily fontseries fontshape fontencoding linespread
+  rmfamily sffamily ttfamily gtfamily mcfamily bfseries mdseries itshape slshape scshape upshape
+  em normalfont bf it rm sf tt sl sc color normalcolor centering raggedright raggedleft
+  RaggedRight RaggedLeft Centering boldmath unboldmath frenchspacing nonfrenchspacing sloppy
+  fussy obeylines obeyspaces singlespacing onehalfspacing doublespacing kanjifamily
+  kanjiseries kanjishape mathversion`));
+
+// Local definitions and assignments: they last where they stand, so only
+// outside every group do they reach the table.
+const LOCAL_DEFINES = new Set(words(`def edef let futurelet newcommand renewcommand
+  providecommand newenvironment renewenvironment chardef mathchardef countdef dimendef skipdef
+  muskipdef toksdef pgfkeys pgfqkeys pgfkeysalso catcode uccode lccode sfcode mathcode delcode
+  makeatletter makeatother advance multiply divide setlength addtolength settowidth settoheight
+  settodepth settototalheight setbox sbox savebox setstretch`));
+
+// Definitions and settings that may reach past their group: global ones,
+// files read in, hooks, and whatever is named like a declaration.
+const GLOBAL_DEFINES = new Set(words(`gdef xdef global input include InputIfFileExists import
+  subimport inputfrom subinputfrom includefrom subincludefrom subfile subfileinclude usepackage
+  RequirePackage hyphenation selectlanguage rowcolors arrayrulecolor doublerulesepcolor geometry
+  pagecolor nopagecolor colorlet`));
+const DECLARES = /set|^(?:new|renew|provide|declare|Declare|New|Renew|Provide|Def|def|Let|use|Use|add|Add|patch|xpatch|apptocmd|pretocmd|robustify|At[A-Z]|RemoveFrom|cs[gex]?def|cslet|letcs|g?(?:app|pre)to|[ex](?:app|pre)to|every|after)/i;
+// (expl3: assignments by the shape of the name, global ones by their g)
+const EXPL_GLOBAL = /(?:^|_)(?:g(?:set|put|clear|concat|pop|push|incr|decr|zero|add|sub|remove|insert|map_variable)|new|const)(?:_|:|$)/;
+const EXPL_LOCAL = /(?:^|_)(?:set|put|get|clear|concat|pop|push|incr|decr|zero|add|sub|remove|insert|map_variable)(?:_|:|$)/;
+
+// Internal parameters set without "=" (\parindent0pt, \tabcolsep 2pt).
+const PARAMS = new Set(words(`parindent parskip baselineskip lineskip lineskiplimit tabcolsep
+  arrayrulewidth doublerulesep extrarowheight tolerance pretolerance emergencystretch hsize
+  vsize linewidth columnwidth textwidth textheight leftskip rightskip parfillskip spaceskip
+  xspaceskip fboxsep fboxrule hfuzz vfuzz hbadness vbadness looseness clubpenalty widowpenalty
+  interlinepenalty brokenpenalty kanjiskip xkanjiskip abovecaptionskip belowcaptionskip
+  intextsep textfloatsep floatsep jot arraycolsep`));
+
+// What a table may name: LaTeX's text and math, tabularray's own commands,
+// siunitx, graphicx, xcolor, references. An isolated compile has these as the
+// body has them (with the preamble's settings).
+const KNOWN = new Set(words(`begin end item textbf textit textsc texttt textsf textrm textup
+  textsl textmd textnormal emph underline mbox makebox fbox framebox parbox raisebox hspace
+  vspace hfill vfill hss quad qquad enspace enskip thinspace negthinspace newline linebreak
+  nolinebreak par noindent indent ldots dots cdots TeX LaTeX LaTeXe today ref pageref eqref
+  cite citep citet label footnote footnotemark footnotetext url href hyperref autoref nameref
+  cref Cref crefrange includegraphics scalebox rotatebox resizebox reflectbox textcolor color
+  colorbox fcolorbox ensuremath text textsuperscript textsubscript textdegree textpm texttimes
+  textmu textohm textendash textemdash textbullet textperiodcentered textasciitilde
+  textbackslash textbar textless textgreater textregistered texttrademark copyright S P dag
+  ddag pounds euro textyen textcelsius checkmark relax strut smallskip medskip bigskip break
+  nobreak allowbreak null hphantom vphantom phantom smash rule linewidth textwidth columnwidth
+  hsize leavevmode tabularnewline hline cline toprule midrule bottomrule cmidrule addlinespace
+  specialrule morecmidrules SetCell SetCells SetRow SetRows SetColumn SetColumns SetHline
+  SetHlines SetVline SetVlines SetChild TblrNote TblrOverlap TblrParbox num SI si qty unit ang
+  numlist numrange qtylist qtyrange SIlist SIrange tablenum complexnum complexqty kilo mega
+  giga tera milli micro nano pico centi deci deca hecto metre meter second gram kilogram
+  newton pascal joule watt volt ampere ohm hertz kelvin celsius degreeCelsius percent per
+  squared cubed square cubic litre liter minute hour day degree arcminute arcsecond mole
+  candela becquerel coulomb farad henry siemens tesla weber lux lumen gray sievert hectare
+  tonne bar decibel electronvolt km cm mm um nm kg mg ms us ns Hz kHz MHz GHz kN Pa kPa MPa
+  GPa kJ kW MW mV kV mA uA mL ml alpha beta gamma delta epsilon varepsilon zeta eta theta
+  vartheta iota kappa lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi
+  chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega pm mp times div
+  cdot circ bullet ast star leq geq neq le ge ne approx sim simeq equiv cong propto infty
+  partial nabla sum prod int oint frac dfrac tfrac sqrt left right middle big Big bigg Bigg
+  bigl bigr Bigl Bigr mathrm mathbf mathit mathsf mathtt mathcal mathbb mathfrak boldsymbol bm
+  operatorname log ln exp sin cos tan sec csc cot arcsin arccos arctan sinh cosh tanh min max
+  lim sup inf det gcd deg to rightarrow leftarrow Rightarrow Leftarrow leftrightarrow
+  Leftrightarrow longrightarrow mapsto uparrow downarrow in notin ni subset subseteq supset
+  supseteq cup cap setminus emptyset varnothing forall exists nexists neg lnot land lor wedge
+  vee vdots ddots prime ell hbar Re Im angle triangle overline underbrace overbrace hat bar
+  vec dot ddot tilde widehat widetilde check breve acute grave limits nolimits displaystyle
+  textstyle scriptstyle scriptscriptstyle mid vert lvert rvert Vert lVert rVert langle rangle
+  lfloor rfloor lceil rceil perp parallel colon sharp flat natural dagger ddagger oplus otimes
+  odot ominus c v u H r k d b t o O i j l L ae AE oe OE aa AA ss`));
+const TABLE_ENVS = new Set(words(`longtblr longtabs tblr talltblr tabular tabular* tabularx array
+  minipage itemize enumerate description center flushleft flushright math displaymath equation
+  equation* align align* gathered aligned cases matrix pmatrix bmatrix vmatrix Vmatrix
+  smallmatrix split tiny scriptsize footnotesize small normalsize large Large`));
+// (names that look like declarations and are not)
+const HARMLESS = new Set(words(`newpage newline subset subseteq supset supseteq emptyset
+  varnothing setminus smallsetminus subsetneq supsetneq nsubseteq nsupseteq sqsubset sqsupset
+  sqsubseteq sqsupseteq Subset Supset addvspace addcontentsline addplot addlegendentry usebox
+  useasboundingbox`));
+const MATH_ENVS = new Set(words(`math displaymath equation equation* align align* gather gather*
+  multline multline* flalign flalign* alignat alignat* eqnarray eqnarray*`));
+
+/** The tokens of executed TeX source: control sequences (with whether "="
+ * follows), environment opens and closes, braces, brackets, math shifts and
+ * runs of other text. In expl3 syntax `_` and `:` are letters. */
+function texTokens(src) {
+  const out = [];
+  const space = (k) => {
+    while (k < src.length && /\s/.test(src[k])) k++;
+    return k;
+  };
+  let expl = false;
+  for (let i = 0; i < src.length;) {
+    const ch = src[i];
+    if (ch === '\\') {
+      const letter = expl ? /[A-Za-z@_:]/ : /[A-Za-z@]/;
+      let j = i + 1;
+      if (j < src.length && letter.test(src[j])) while (j < src.length && letter.test(src[j])) j++;
+      else j = Math.min(src.length, j + 1);
+      const name = src.slice(i + 1, j);
+      if (name === 'ExplSyntaxOn') expl = true;
+      else if (name === 'ExplSyntaxOff') expl = false;
+      if (name === 'begin' || name === 'end') {
+        const env = /^\s*\{([^{}\\]*)\}/.exec(src.slice(j, j + 200));
+        if (env) {
+          out.push({ t: name, name: env[1].trim() });
+          i = j + env[0].length;
+          continue;
+        }
+      }
+      const k = space(j);
+      out.push({ t: 'cs', name, assign: src[k] === '=', next: src[k] ?? '' });
+      i = j;
+    } else if ('{}[]$'.includes(ch)) {
+      out.push({ t: ch });
+      i++;
+    } else {
+      let j = i + 1;
+      while (j < src.length && !'\\{}[]$'.includes(src[j])) j++;
+      out.push({ t: 'text', s: src.slice(i, j) });
+      i = j;
     }
   }
-  return false;
+  return out;
+}
+
+/** The commands and environments the preamble defines, with their code as
+ * tokens (null where the definition is a package's: \newtcolorbox …). */
+export function preambleDefinitions(preamble, literalEnvs = null) {
+  const toks = texTokens(executedText(preamble, literalEnvs));
+  const commands = new Map();
+  const environments = new Map();
+  const skip = (i) => {
+    while (i < toks.length && toks[i].t === 'text' && /^[\s*]*$/.test(toks[i].s)) i++;
+    return i;
+  };
+  // a balanced {…} at i: [inner tokens, index after]
+  const group = (i) => {
+    i = skip(i);
+    if (toks[i]?.t !== '{') return [null, i];
+    let depth = 0;
+    for (let j = i; j < toks.length; j++) {
+      if (toks[j].t === '{') depth++;
+      else if (toks[j].t === '}' && --depth === 0) return [toks.slice(i + 1, j), j + 1];
+    }
+    return [null, toks.length];
+  };
+  const optional = (i) => {
+    i = skip(i);
+    if (toks[i]?.t !== '[') return i;
+    let depth = 0;
+    for (let j = i; j < toks.length; j++) {
+      if (toks[j].t === '{') depth++;
+      else if (toks[j].t === '}') depth--;
+      else if (toks[j].t === ']' && depth === 0) return j + 1;
+    }
+    return toks.length;
+  };
+  // the command a definition names: \name, {\name} or (c-type) {name}
+  const target = (i, csv = false) => {
+    i = skip(i);
+    if (toks[i]?.t === 'cs') return [toks[i].name, i + 1];
+    const [inner, after] = group(i);
+    if (!inner) return [null, i];
+    const cs = inner.find((t) => t.t === 'cs');
+    if (cs && !csv) return [cs.name, after];
+    return [inner.filter((t) => t.t === 'text').map((t) => t.s).join('').trim() || null, after];
+  };
+  const envName = (i) => {
+    const [inner, after] = group(i);
+    return [inner ? inner.filter((t) => t.t === 'text').map((t) => t.s).join('').trim() : null, after];
+  };
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
+    if (tok.t !== 'cs') continue;
+    const n = tok.name;
+    let name;
+    let j;
+    if (/^(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)$/.test(n)) {
+      [name, j] = target(i + 1);
+      const [body, after] = group(optional(optional(j)));
+      if (name) commands.set(name, body);
+      i = after - 1;
+    } else if (/^(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand$/.test(n)) {
+      [name, j] = target(i + 1);
+      const [, specEnd] = group(j);
+      const [body, after] = group(specEnd);
+      if (name) commands.set(name, body);
+      i = after - 1;
+    } else if (/^[gex]?def$/.test(n)) {
+      if (toks[i + 1]?.t !== 'cs') continue;
+      name = toks[i + 1].name;
+      j = i + 2;
+      if (name === 'csname') {
+        const close = toks.findIndex((t, k) => k > j && t.t === 'cs' && t.name === 'endcsname');
+        if (close < 0) continue;
+        name = toks.slice(j, close).filter((t) => t.t === 'text').map((t) => t.s).join('').trim();
+        j = close + 1;
+      }
+      while (j < toks.length && toks[j].t !== '{') j++;
+      const [body, after] = group(j);
+      if (name) commands.set(name, body);
+      i = after - 1;
+    } else if (n === 'let' || n === 'NewCommandCopy' || n === 'RenewCommandCopy') {
+      [name, j] = target(i + 1);
+      while (toks[j]?.t === 'text' && /^[\s=]*$/.test(toks[j].s)) j++;
+      const [source, after] = target(j);
+      if (name) commands.set(name, source ? [{ t: 'cs', name: source }] : null);
+      i = after - 1;
+    } else if (/^cs_(?:new|g?set)(?:_protected)?(?:_nopar)?:[Nc]/.test(n)) {
+      [name, j] = target(i + 1, n.includes(':c'));
+      while (j < toks.length && toks[j].t !== '{') j++;
+      const [body, after] = group(j);
+      if (name) commands.set(name, body);
+      i = after - 1;
+    } else if (/^(?:newenvironment|renewenvironment|provideenvironment)$/.test(n)) {
+      [name, j] = envName(i + 1);
+      const [open, mid] = group(optional(optional(j)));
+      const [close, after] = group(mid);
+      if (name) environments.set(name, [...(open ?? []), ...(close ?? [])]);
+      i = after - 1;
+    } else if (/^(?:New|Renew|Provide|Declare)DocumentEnvironment$/.test(n)) {
+      [name, j] = envName(i + 1);
+      const [, specEnd] = group(j);
+      const [open, mid] = group(specEnd);
+      const [close, after] = group(mid);
+      if (name) environments.set(name, [...(open ?? []), ...(close ?? [])]);
+      i = after - 1;
+    } else if (/^(?:newtcolorbox|renewtcolorbox|(?:Declare|New|Renew|Provide)TColorBox|newtcbtheorem|NewTcbTheorem|newmdenv|renewmdenv|newtheorem|lstnewenvironment|newfloat|DeclareFloatingEnvironment|newlist|newminted)$/.test(n)) {
+      [name] = envName(optional(i + 1));
+      if (name) environments.set(name, null);
+    } else if (/^(?:DeclareMathOperator|DeclareSIUnit|newlength|newsavebox|DeclarePairedDelimiter|newrobustcmd|renewrobustcmd|providerobustcmd)$/.test(n)) {
+      [name] = target(i + 1);
+      if (name) commands.set(name, null);
+    } else if (n === 'newcounter') {
+      [name] = envName(i + 1);
+      if (name) commands.set(`the${name}`, null);
+    }
+  }
+  return { commands, environments, summaries: new Map(), tableChecks: new Map() };
+}
+
+/** What code does to the state after it: `sets` names a definition or
+ * setting that lasts past any group it stands in (or one in a group the code
+ * leaves open), `local` one that lasts to the end of the group the code is
+ * used in, `leaks` a switch (\small …) left the same way. */
+function scanBody(toks, defs, stack = []) {
+  let sets = null;
+  let local = null;
+  let leaks = null;
+  let groups = 0;
+  let math = 0;
+  let expl = 0;
+  const frames = [];
+  let owner = null;
+  let brackets = 0;
+  const depth = () => groups + frames.reduce((n, f) => n + (f.grouping ? 1 : 0), 0);
+  const note = (what, at) => {
+    if (at === 'sets') sets ??= what;
+    else if (depth() === 0) (at === 'leaks' ? (leaks ??= what) : (local ??= what));
+  };
+  for (const tok of toks) {
+    if (sets) break;
+    // (the braces after a command are its arguments: a group only where
+    // the command sets them in one, \textbf{…}; brackets are its options)
+    if (tok.t === '{') {
+      frames.push({ grouping: !owner || GROUPING.has(owner), owner, brackets });
+      owner = null;
+      brackets = 0;
+      continue;
+    }
+    if (tok.t === '}') {
+      const frame = frames.pop();
+      owner = frame?.owner ?? null;
+      brackets = frame?.brackets ?? 0;
+      continue;
+    }
+    if (tok.t === '[') {
+      if (owner) brackets++;
+      continue;
+    }
+    if (tok.t === ']') {
+      if (brackets) brackets--;
+      continue;
+    }
+    if (tok.t === '$') {
+      math = math ? 0 : 1;
+      owner = null;
+      continue;
+    }
+    if (tok.t === 'text') {
+      if (/\S/.test(tok.s) && !brackets) owner = null;
+      continue;
+    }
+    if (tok.t === 'begin' || tok.t === 'end') {
+      owner = null;
+      if (tok.t === 'end') {
+        groups = Math.max(0, groups - 1);
+        if (MATH_ENVS.has(tok.name)) math = Math.max(0, math - 1);
+        continue;
+      }
+      groups++;
+      if (MATH_ENVS.has(tok.name)) math++;
+      const env = defs.environments.get(tok.name);
+      if (env) {
+        const s = summarize(`env:${tok.name}`, env, defs, stack);
+        if (s.sets) note(`${tok.name}: ${s.sets}`, 'sets');
+      }
+      continue;
+    }
+    const name = tok.name;
+    owner = /^[A-Za-z@]/.test(name) ? name : null;
+    if (name === '(' || name === '[') {
+      math++;
+      continue;
+    }
+    if (name === ')' || name === ']') {
+      math = Math.max(0, math - 1);
+      continue;
+    }
+    if (!owner) continue;
+    if (name === 'begingroup' || name === 'bgroup') {
+      groups++;
+      continue;
+    }
+    if (name === 'endgroup' || name === 'egroup') {
+      groups = Math.max(0, groups - 1);
+      continue;
+    }
+    if (name === 'ExplSyntaxOn' || name === 'makeatletter') {
+      if (depth() === 0) expl++;
+      continue;
+    }
+    if (name === 'ExplSyntaxOff' || name === 'makeatother') {
+      if (depth() === 0) expl = Math.max(0, expl - 1);
+      continue;
+    }
+    if (defs.commands.has(name)) {
+      const code = defs.commands.get(name);
+      if (!code) {
+        if (DECLARES.test(name)) note(`\\${name}`, 'sets');
+        continue;
+      }
+      const s = summarize(name, code, defs, stack);
+      if (s.sets) note(`\\${name}: ${s.sets}`, 'sets');
+      else if (s.local) note(`\\${name}: ${s.local}`, 'local');
+      else if (s.leaks) note(`\\${name}: ${s.leaks}`, 'leaks');
+      continue;
+    }
+    if (SWITCHES.has(name)) {
+      if (!math) note(`\\${name}`, 'leaks');
+      continue;
+    }
+    if (HARMLESS.has(name)) continue;
+    if (/[_:]/.test(name)) {
+      if (EXPL_GLOBAL.test(name)) note(`\\${name}`, 'sets');
+      else if (EXPL_LOCAL.test(name)) note(`\\${name}`, 'local');
+      continue;
+    }
+    if (GLOBAL_DEFINES.has(name)) note(`\\${name}`, 'sets');
+    else if (LOCAL_DEFINES.has(name)) note(`\\${name}`, 'local');
+    else if (DECLARES.test(name)) note(`\\${name}`, 'sets');
+    else if (!math && tok.assign) note(`\\${name}=`, 'local');
+    else if (!math && PARAMS.has(name) && /[-+0-9.\\]/.test(tok.next)) note(`\\${name} (set)`, 'local');
+  }
+  if (!sets && expl) local ??= 'expl3 or @ letters left on';
+  return { sets, local, leaks };
+}
+
+function summarize(key, code, defs, stack) {
+  const memo = defs.summaries.get(key);
+  if (memo) return memo;
+  if (stack.includes(key)) return { sets: `\\${key} uses itself`, local: null, leaks: null };
+  const s = scanBody(code, defs, [...stack, key]);
+  defs.summaries.set(key, s);
+  return s;
+}
+
+/** Null when `text`, in the body before a tabularray table, provably leaves
+ * nothing the table could depend on; else what it sets (for diagnostics). */
+export function bodyRisk(text, defs, literalEnvs = null) {
+  const s = scanBody(texTokens(executedText(text, literalEnvs)), defs);
+  return s.sets ?? s.local ?? s.leaks ?? null;
+}
+
+/** Null when every command and environment `text` (a table's source) names
+ * is LaTeX's or a common package's, or the preamble's with code that is so in
+ * turn; else the first one that is not. */
+export function tableRisk(text, defs, literalEnvs = null) {
+  return checkTable(texTokens(executedText(text, literalEnvs)), defs, []);
+}
+
+function checkTable(toks, defs, stack) {
+  for (const tok of toks) {
+    if (tok.t === 'begin' || tok.t === 'end') {
+      if (TABLE_ENVS.has(tok.name)) continue;
+      if (!defs.environments.has(tok.name)) return `environment ${tok.name}`;
+      const why = checkDefined(`env:${tok.name}`, defs.environments.get(tok.name), defs, stack);
+      if (why) return why;
+      continue;
+    }
+    if (tok.t !== 'cs' || !/^[A-Za-z@]/.test(tok.name)) continue;
+    const name = tok.name;
+    if (defs.commands.has(name)) {
+      const why = checkDefined(name, defs.commands.get(name), defs, stack);
+      if (why) return why;
+    } else if (!KNOWN.has(name) && !SWITCHES.has(name)) return `\\${name}`;
+  }
+  return null;
+}
+
+function checkDefined(key, code, defs, stack) {
+  if (!code) return null;
+  if (defs.tableChecks.has(key)) return defs.tableChecks.get(key);
+  if (stack.includes(key)) return `\\${key} uses itself`;
+  const why = checkTable(code, defs, [...stack, key]);
+  const out = why ? `${key.startsWith('env:') ? key.slice(4) : `\\${key}`}: ${why}` : null;
+  defs.tableChecks.set(key, out);
+  return out;
+}
+
+/** The part of a block before its first tabularray table and the part from
+ * there through the end of its last one (the whole block behind a wrapper,
+ * whose opener the source does not show). */
+export function tableSource(text, literalEnvs = null) {
+  const src = executedText(text, literalEnvs);
+  const opens = [...src.matchAll(TABULARRAY_LONG_RE)];
+  if (!opens.length) return { lead: '', table: src };
+  const close = /\\end\s*\{(?:longtblr|longtabs)\}/g;
+  let end = src.length;
+  for (let m; (m = close.exec(src));) end = m.index + m[0].length;
+  return { lead: src.slice(0, opens[0].index), table: src.slice(opens[0].index, Math.max(end, opens.at(-1).index)) };
 }
 
 /** True when the block opens one of tabularray's long tables, itself or

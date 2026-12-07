@@ -3,6 +3,7 @@
 // cases below pins are written above it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -781,5 +782,59 @@ test('a table\'s source shown in a verbatim block is set where LuaLaTeX sets it 
     assert.ok(markerHits(exact, '156cm').length === 1, 'the example is printed');
     assert.deepEqual(paperDifferences(pages, exact, ['147cm', '156cm', 'Friday', 'visit']), [], dumpLines(pages));
     assert.deepEqual(tablePictures(engine), []);
+  });
+});
+
+// tex64-internal #148 (Astra 23): an isolated compile has the preamble and
+// the counters, not what the body defined or set before the table. A gauge
+// register whose rows use a unit the body defines (\newcommand{\gaugeunit}{cm}
+// after the first paragraph) was split in isolation and lost all twelve
+// units; a register after a \sisetup that rounds to whole centimetres, which
+// fits on page 1 with only the photograph after it in the same block moving
+// to page 2, was split too (the photograph's box taken for the table) and
+// printed 123.5 where LuaLaTeX prints 124. Both keep TeX's box, as in ca21f57.
+const inspection = 'The inspection covered twelve monitoring sites along the eastern ridge. The field team followed the same route as in the spring survey. Water levels were read from fixed gauges before any samples were taken. The overnight rainfall was light, and runoff was confined to the access road. At the two lower crossings, the team checked both banks for erosion. Staff also photographed the upstream face of each culvert and recorded the angle of the camera for the autumn visit. The register below follows the order of the walk. Each entry identifies the gauge and the location used in the field notebook. Where a site had two markers, the measurement came from the one nearest the bridge. The final three sites were reached on foot because the maintenance track was closed. At the end of the survey, the team compared the paper readings with the log kept at the district office. All twelve sites could be matched to that register.';
+const gaugeDoc = (pre, setting, rows, after) => String.raw`\documentclass{jlreq}
+\usepackage[paperwidth=148mm,paperheight=210mm,left=18mm,right=18mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{tabularray}
+` + pre + String.raw`\SetTblrInner[longtblr]{rowsep=4pt}
+\begin{document}
+\section{Inspection report}
+` + `${inspection}\n${setting}\n\n\\begin{longtblr}[caption={Survey results}]{colspec={lX},rowhead=1,hlines}\nStation & Gauge reading\\\\\n${rows}\\end{longtblr}\n${after}\n\nThe inspectors returned to the district office on Friday.\n\nAll photographs and gauge readings were entered in the final register. The district surveyor will check the signed register before the next monitoring visit.\n\n\\end{document}\n`;
+const tableBlock = (engine) => engine.blocks.find((b) => /longtblr/.test(b.text));
+const pictureText = (engine, block) => engine.getDisplayLists().flatMap((dl) => dl.commands
+  .filter((c) => c.op === 'chunk' && c.src === block.id))
+  .map((c) => engine.chunks.get(c.chunk))
+  .filter((m) => m?.editPdf)
+  .map((m) => execFileSync('pdftotext', ['-f', String(m.editPage ?? 1), '-l', String(m.editPage ?? 1), '-', '-'], { input: m.editPdf }).toString())
+  .join('\n');
+
+test('a tabularray table whose rows use a command the body defines keeps TeX\'s box (#148, Astra 23)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => `Site${String.fromCharCode(65 + i)}X & ${123 + 3 * i}~\\gaugeunit\\\\\n`).join('');
+  await registerStages([['open', gaugeDoc('', '\\newcommand{\\gaugeunit}{cm}', rows, '')]], (stage, engine, pages, exact) => {
+    assert.equal(markerHits(exact, 'cm').length, 12);
+    assert.equal(markerHits(pages, 'cm').length, 12, `the twelve units\n${dumpLines(pages)}`);
+    assert.equal(pages.length, exact.length, dumpLines(pages));
+    const block = tableBlock(engine);
+    assert.ok(!block.rescued && block.contextRescue == null, 'TeX\'s own box, which has the body\'s \\gaugeunit');
+  });
+});
+
+test('a tabularray table that fits keeps TeX\'s box when a photograph after it in its block crosses the page (#148, Astra 23)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const rows = ['123.5', '126.5', '129.5'].map((v, i) => `Site${String.fromCharCode(65 + i)}X & \\num{${v}}\\\\\n`).join('');
+  const source = gaugeDoc('\\usepackage{siunitx,graphicx}\n', '\\sisetup{round-mode=places,round-precision=0}', rows,
+    'Location plate: \\includegraphics[height=70mm,width=95mm]{example-image-a}\\par');
+  await registerStages([['open', source]], (stage, engine, pages, exact) => {
+    for (const v of ['124', '127', '130']) assert.equal(markerHits(exact, v).length, 1, `LuaLaTeX rounds to ${v}`);
+    assert.equal(markerHits(exact, '123.5').length, 0);
+    assert.equal(pages.length, exact.length, dumpLines(pages));
+    const block = tableBlock(engine);
+    assert.ok(!block.rescued && block.contextRescue == null, 'TeX\'s own box, after the body\'s \\sisetup');
+    // (the block, with its photograph, is shown as its exact picture)
+    const text = pictureText(engine, block).replace(/\s+/g, '');
+    for (const v of ['124', '127', '130']) assert.ok(text.includes(v), `${v} in ${text.slice(0, 200)}`);
+    assert.ok(!text.includes('123.5'), text.slice(0, 200));
+    assert.deepEqual(pictureMisses(engine, exact, ['124', '127', '130']), [], 'where LuaLaTeX prints them');
+    assert.deepEqual(samePages(pages, exact, ['Friday']), [], dumpLines(pages));
   });
 });

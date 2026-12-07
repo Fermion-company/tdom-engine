@@ -7,9 +7,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fnv1a } from '../engine/hash.js';
-import { needsRescue, projectPackageText, opensTabularrayLongTable, setsBodyState } from '../engine/checkpoint/rescue-classifier.js';
+import {
+  bodyRisk, needsRescue, opensTabularrayLongTable, preambleDefinitions, projectPackageText, tableRisk,
+} from '../engine/checkpoint/rescue-classifier.js';
 import { PreambleInputs } from '../engine/checkpoint/preamble-inputs.js';
-import { queueMovedOffsets } from '../engine/checkpoint/rescue-offsets.js';
+import { queueMovedOffsets, tableBoxes } from '../engine/checkpoint/rescue-offsets.js';
 import { classifyStructuralAliases } from '../engine/checkpoint/structural-aliases.js';
 
 const geometry = {
@@ -368,6 +370,9 @@ const isoJob = (block, source, extra = {}) => prepareIsoCompileJob({
 // stands (one box past the foot of the page) is split in isolation, and
 // never as the top of a page, where its kern back up took the caption out
 // of the picture.
+// (on the \vsize=\maxdimen page tabularray opens a long table with an empty
+// \hbox{} and a kern of -\topskip: rescue-offsets.js tableBoxes)
+const tableMark = (topskip) => [{ k: 'box', h: 0, d: 0, w: 0 }, { k: 'kern', a: -topskip }, { k: 'pen', v: 10000 }];
 test('tabularray long tables are split in isolation only where their own box does not fit, behind a wrapper too (#148, Astra 14)', () => {
   const options = { preHash: 'preamble-1', breakableFor: 'preamble-1', breakableRe: null, source: () => '' };
   const table = (env) => `\\begin{${env}}[caption={Matrix}]{colspec={ll}}a & b\\\\\n\\end{${env}}`;
@@ -387,18 +392,20 @@ test('tabularray long tables are split in isolation only where their own box doe
   const wrapped = { id: 'b1', text: use, pageOffset: 120, structuralSinks: ['longtblr'] };
   assert.equal(isoJob(wrapped, `\\documentclass{article}\\begin{document}${use}\\end{document}`).splitMode, true);
 
-  const own = (h) => ({ h, d: 0, items: h ? [{ k: 'box', h }] : [] });
+  // (a table's box after the mark tabularray leaves before it: tableMark)
+  const own = (h, table = true) => ({ h, d: 0, items: h ? [...(table ? tableMark(10) : []), { k: 'box', h }] : [] });
   const blocks = [
     { id: 'tall', text: table('longtblr'), galley: own(913) },
     { id: 'tallTop', text: table('longtabs'), galley: own(913) },
     { id: 'wrapped', text: use, structuralSinks: ['longtblr'], galley: own(700) },
     { id: 'fits', text: table('longtblr'), galley: own(100) },
     { id: 'waits', text: table('longtblr'), galley: { ...own(0), tdomPendingPaint: true } },
-    { id: 'para', text: 'A paragraph set as one tall box.', galley: own(913) },
+    { id: 'para', text: 'A paragraph set as one tall box.', galley: own(913, false) },
     { id: 'split', text: table('longtblr'), rescued: true, pageOffset: 0,
       galley: { ...own(300), tdomPageOff: 0, tdomSplit: true, tdomPageTop: false } },
   ];
-  const engine = { mode: 'structured', blocks, geometry: { textheight: 600 }, rescueQueue: new Map() };
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600, topskip: { w: 10 } }, rescueQueue: new Map(),
+    lastPreamble: preamble };
   queueMovedOffsets(engine, {
     paginateNow: () => ({ blockEntry: new Map([['tall', 120], ['tallTop', 0], ['wrapped', 0], ['fits', 120],
       ['waits', 120], ['para', 0], ['split', 0]]) }),
@@ -431,8 +438,8 @@ const itemsHeight = (items) => items.reduce((sum, it) => sum + (it.k === 'box' ?
 test('a tabularray table that fits where it stands keeps TeX\'s box when only the text after it crosses the page (#148, Astra 22)', () => {
   const table = '\\begin{longtblr}[caption={Survey results}]{colspec={lX}}a & b\\\\\n\\end{longtblr}\nThe inspectors returned.';
   const items = tableNoteItems();
-  const two = (tall) => [{ k: 'box', h: 120, d: 0 }, { k: 'glue', a: 12 }, { k: 'box', h: tall, d: 0 },
-    { k: 'glue', a: 12 }, { k: 'box', h: 7, d: 2 }];
+  const two = (tall, first = 120) => [...tableMark(9.96), { k: 'box', h: first, d: 0 }, { k: 'glue', a: 12 },
+    ...tableMark(9.96), { k: 'box', h: tall, d: 0 }, { k: 'glue', a: 12 }, { k: 'box', h: 7, d: 2 }];
   const blocks = [
     // the table ends at 413.8 of 481.9; the fourth line of its note does not fit
     { id: 'note', text: table, galley: { h: itemsHeight(items), d: 0, items } },
@@ -441,12 +448,13 @@ test('a tabularray table that fits where it stands keeps TeX\'s box when only th
     // a paragraph in the same block crosses first: the table opens the next
     // page, where it is taller than the page
     { id: 'after', text: `${'Lead text. '.repeat(3)}${table}`, galley: { h: 900, d: 0, items: [
-      ...Array.from({ length: 6 }, () => [{ k: 'box', h: 7, d: 2 }, { k: 'glue', a: 3 }]).flat(), { k: 'box', h: 500, d: 0 }] } },
+      ...Array.from({ length: 6 }, () => [{ k: 'box', h: 7, d: 2 }, { k: 'glue', a: 3 }]).flat(), ...tableMark(9.96),
+      { k: 'box', h: 500, d: 0 }] } },
     // two tables: the shorter, first one crosses the page (a line would
     // move to the next page, where the second one fits)
     { id: 'two', text: `${table}\n${table}`, galley: { h: 400, d: 0, items: two(260) } },
     // the same text with the first table short enough
-    { id: 'twoFits', text: `${table}\n${table} `, galley: { h: 400, d: 0, items: [{ k: 'box', h: 40, d: 0 }, ...two(260).slice(1)] } },
+    { id: 'twoFits', text: `${table}\n${table} `, galley: { h: 400, d: 0, items: two(260, 40) } },
   ];
   const engine = { mode: 'structured', blocks, geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map() };
   queueMovedOffsets(engine, {
@@ -521,23 +529,74 @@ test('a tabularray table split in isolation goes back to TeX\'s box once it fits
   assert.equal(block.contextRescue, null);
 });
 
-// (Astra 22) A table after a body declaration (a font size, tabularray's
-// settings …): its isolated compile has the preamble, not the declaration.
-// Such a table keeps TeX's box as in ca21f57, even where it runs past the
-// foot of the page.
-test('a tabularray table after a declaration in the body keeps TeX\'s box (#148, Astra 22)', () => {
-  assert.equal(setsBodyState('Text.\n\\SetTblrInner[longtblr]{rowsep=4pt}'), true);
-  assert.equal(setsBodyState('Text.\n\\small'), true);
-  assert.equal(setsBodyState('Text with {\\small a group} and \\begin{center}\\footnotesize x\\end{center}.'), false);
-  assert.equal(setsBodyState('\\begin{verbatim}\n\\small\n\\end{verbatim}\n% \\small'), false);
-  assert.equal(setsBodyState('{\\sffamily\\bfseries\\fontsize{24}{28}\\selectfont Wrapped Systems Handbook}\\par'), false);
-  assert.equal(setsBodyState('\\newcommand\\Note{\\small}'), false, 'a definition sets nothing until it is used');
+// (Astra 22–23) An isolated compile has the preamble and the counters, not
+// what the body did before the table: a \small set its rows at the normal
+// size, a \sisetup that rounds printed 123.5 where the body prints 124, and a
+// \newcommand{\gaugeunit}{cm} the rows used was lost with all twelve units.
+// A table is split in isolation only when that provably does not matter:
+// the body before it sets nothing that lasts, and the table names only what
+// the preamble or LaTeX and the common packages define. Otherwise TeX's box,
+// as in ca21f57, even where it runs past the foot of the page.
+test('a tabularray table is split in isolation only after a body that provably sets nothing it could use (#148, Astra 22–23)', () => {
+  const preamble = String.raw`\usepackage{tabularray,siunitx}
+\newcommand{\unitname}{cm}
+\newcommand{\useunits}{\gdef\gaugeunit{cm}}
+\newcommand{\smallnote}[1]{\small #1}
+\newcommand{\quiet}[1]{{\small #1}}
+\NewDocumentCommand{\MetaLine}{m}{\pgfkeys{/sink,desk=core}\noindent #1\par}
+\newcommand{\orphan}{\undefinedthing}
+\NewDocumentEnvironment{gridrun}{+b}{\begin{longtblr}{colspec={lX}}#1\end{longtblr}}{}
+\newenvironment{oddtable}{\begin{longtblr}{colspec={lX}}\oddsetting}{\end{longtblr}}`;
+  const defs = preambleDefinitions(preamble);
+  const risky = [
+    'Text.\n\\SetTblrInner[longtblr]{rowsep=4pt}',
+    'Text.\n\\small',
+    '\\newcommand{\\gaugeunit}{cm}',
+    '\\newcommand\\Note{\\small}',
+    '\\renewcommand{\\arraystretch}{1.5}',
+    '\\sisetup{round-mode=places,round-precision=0}',
+    '\\begingroup\\gdef\\gaugeunit{cm}\\endgroup',
+    '{\\global\\let\\x\\relax}',
+    '\\NewColumnType{C}{Q[c]}',
+    '\\newcolumntype{C}{c}',
+    '\\input{defs}',
+    '\\setlength{\\tabcolsep}{2pt}',
+    '\\parindent0pt',
+    '\\tabcolsep=2pt',
+    '\\ExplSyntaxOn \\tl_set:Nn \\l_tmpa_tl {x} \\ExplSyntaxOff',
+    '\\useunits',
+    '\\smallnote{a note}',
+    '\\MetaLine{The desk line.}',
+    '\\textbf{x} \\foo{\\small leaks through an argument}',
+  ];
+  for (const text of risky) assert.ok(bodyRisk(text, defs), text);
+  const plain = [
+    'Text with {\\small a group} and \\begin{center}\\footnotesize x\\end{center}.',
+    '\\begin{verbatim}\n\\small\n\\newcommand{\\x}{y}\n\\end{verbatim}\n% \\small',
+    '\\begin{center}\n{\\sffamily\\bfseries\\fontsize{24}{28}\\selectfont Wrapped Systems Handbook}\\par\n\\end{center}',
+    '{\\def\\gaugeunit{cm}}',
+    '\\section{Intro}\\label{s:intro} See \\cref{s:intro}, \\num{1.5} and $\\alpha = 1$, \\(x\\leq y\\).',
+    '\\begin{figure}\\centering\\includegraphics[width=\\linewidth]{a}\\caption{A}\\end{figure}',
+    '\\quiet{a note} and \\textbf{\\small bold small}',
+    '\\newpage\\begin{itemize}\\item one\\end{itemize}',
+  ];
+  for (const text of plain) assert.equal(bodyRisk(text, defs), null, text);
+  const row = (cell) => `\\begin{longtblr}{colspec={lX}}\nSite & ${cell}\\\\\n\\end{longtblr}`;
+  assert.equal(tableRisk(row('\\gaugeunit'), defs), '\\gaugeunit', 'a command the body defined');
+  assert.equal(tableRisk(row('\\num{123.5} \\SI{3}{\\metre} $\\pm 1$ \\textbf{x}'), defs), null);
+  assert.equal(tableRisk(row('123~\\unitname'), defs), null, 'the preamble defines it');
+  assert.match(tableRisk(row('\\orphan'), defs), /undefinedthing/, 'what the preamble\'s command uses, too');
+  assert.equal(tableRisk('\\begin{gridrun}a & b\\\\\n\\end{gridrun}', defs), null, 'a wrapper the preamble defines');
+  assert.match(tableRisk('\\begin{oddtable}a & b\\\\\n\\end{oddtable}', defs), /oddsetting/);
+  assert.equal(tableRisk('\\begin{mystery}a & b\\end{mystery}', defs), 'environment mystery');
+
   const table = '\\begin{longtblr}{colspec={ll}}a & b\\\\\n\\end{longtblr}';
   const blocks = [
     { id: 'lead', text: 'Lead paragraph.\n\\small', galley: { h: 20, d: 0, items: [{ k: 'box', h: 20 }] } },
-    { id: 'table', text: table, galley: { h: 900, d: 0, items: [{ k: 'box', h: 900 }] } },
+    { id: 'table', text: table, galley: { h: 900, d: 0, items: [...tableMark(10), { k: 'box', h: 900 }] } },
   ];
-  const engine = { mode: 'structured', blocks, geometry: { textheight: 600 }, rescueQueue: new Map() };
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600, topskip: { w: 10 } }, rescueQueue: new Map(),
+    lastPreamble: preamble };
   const run = () => queueMovedOffsets(engine, {
     paginateNow: () => ({ blockEntry: new Map([['lead', 0], ['table', 40]]) }),
     rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
@@ -548,12 +607,62 @@ test('a tabularray table after a declaration in the body keeps TeX\'s box (#148,
   blocks[0].text = '{Lead paragraph.\\small}';
   run();
   assert.deepEqual([...engine.rescueQueue.keys()], ['table'], 'a group\'s declaration ends with it');
-  // split already, the declaration typed above it: back to TeX's box
+  // split already, a definition typed above it: back to TeX's box
   engine.rescueQueue.clear();
   Object.assign(blocks[1], { rescued: true, galley: { h: 560, d: 0, items: [{ k: 'box', h: 560 }], tdomPageOff: 40, tdomSplit: true } });
-  blocks[0].text = 'Lead paragraph.\n\\footnotesize';
+  blocks[0].text = 'Lead paragraph.\n\\newcommand{\\gaugeunit}{cm}';
   run();
   assert.equal(blocks[1].contextNativeOwed, fnv1a(table));
+  // the rows use a command the preamble does not define
+  const unit = '\\begin{longtblr}{colspec={ll}}a & 123~\\gaugeunit\\\\\n\\end{longtblr}';
+  Object.assign(blocks[1], { text: unit, rescued: false, contextRescue: null, contextNative: null, contextNativeOwed: null,
+    galley: { h: 900, d: 0, items: [...tableMark(10), { k: 'box', h: 900 }] } });
+  blocks[0].text = 'Lead paragraph.';
+  engine.rescueQueue.clear();
+  run();
+  assert.equal(engine.rescueQueue.size, 0, 'the table names what only the body defines');
+  blocks[1].text = unit.replace('\\gaugeunit', '\\unitname');
+  run();
+  assert.deepEqual([...engine.rescueQueue.keys()], ['table'], 'what the preamble defines, the isolated compile has');
+});
+
+// (Astra 23) The overflow test took the tallest box of the block for the
+// table: a three-row register that fits on page 1, a photograph after it in
+// the same block moving to page 2, was split in isolation without the body's
+// \sisetup (123.5 where print shows 124). The table's own box is the one
+// after the mark tabularray leaves (\hbox{}\kern-\topskip); a block whose
+// boxes cannot be told apart keeps TeX's box.
+test('a tabularray table is told from the other boxes of its block by tabularray\'s own mark (#148, Astra 23)', () => {
+  const table = '\\begin{longtblr}[caption={Survey results}]{colspec={lX}}a & b\\\\\n\\end{longtblr}';
+  const tail = [{ k: 'glue', a: 17.93 }, { k: 'box', h: 198.43, d: 1.93, w: 317 }, { k: 'glue', a: 7.85 },
+    { k: 'box', h: 7.13, d: 2.05, w: 317 }];
+  // (the items TeX gave the register: tabularray's mark, its caption's
+  // empty boxes, the table, then the line with the photograph)
+  const register = [{ k: 'glue', a: 14.88 }, ...tableMark(9.96), { k: 'glue', a: 0 }, { k: 'box', h: 0, d: 0, w: 317 },
+    { k: 'box', h: 0, d: 0, w: 317, runs: [{}] }, { k: 'pen', v: 10000 }, { k: 'glue', a: 0 },
+    { k: 'box', h: 118.41, d: 0, w: 317 }, ...tail];
+  assert.deepEqual(tableBoxes(register, 9.96, 1), [9]);
+  assert.equal(tableBoxes(register, 9.96, 2), null, 'two tables, one mark');
+  assert.equal(tableBoxes([{ k: 'box', h: 118 }, ...tail], 9.96, 1), null, 'no mark');
+  assert.equal(tableBoxes(register, 0, 1), null);
+  const photoFirst = [{ k: 'box', h: 198.43, d: 1.93, w: 317 }, { k: 'glue', a: 17.93 }, ...tableMark(9.96),
+    { k: 'box', h: 300, d: 0, w: 317 }];
+  const blocks = [
+    { id: 'photo', text: `${table}\nLocation plate: \\includegraphics[height=70mm]{plate}\\par`,
+      galley: { h: itemsHeight(register), d: 0, items: register } },
+    { id: 'unmarked', text: table, galley: { h: 600, d: 0, items: [{ k: 'box', h: 600, d: 0 }] } },
+    { id: 'first', text: `Plate: \\includegraphics{plate}\\par\n${table}`, galley: { h: itemsHeight(photoFirst), d: 0, items: photoFirst } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['photo', 283], ['unmarked', 100], ['first', 20]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  assert.deepEqual([...engine.rescueQueue.keys()], ['first'],
+    'the register fits and only its photograph moves on; a table that cannot be told apart is not split; ' +
+    'a table after a photograph that runs past the foot is');
+  assert.deepEqual(blocks[2].contextNative.boxes, [5]);
 });
 
 // (Astra 22) A manual showing a table's source in a verbatim block opened no

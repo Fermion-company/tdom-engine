@@ -1,5 +1,8 @@
 import { fnv1a } from '../hash.js';
-import { opensPackageBreakable, opensTabularrayLongTable, setsBodyState, tabularrayLongTables } from './rescue-classifier.js';
+import {
+  bodyRisk, opensPackageBreakable, opensTabularrayLongTable, preambleDefinitions, tableRisk, tableSource,
+  tabularrayLongTables,
+} from './rescue-classifier.js';
 import { opensOnFreshPage, compileShort, sameShort } from './util/galley.js';
 import { continuationRooms } from './pagebuilder.js';
 
@@ -20,20 +23,45 @@ const ROOM_RESCUES = 3;
 const CONTEXT_FLIPS = 3;
 
 /**
+ * The indices of the block's tabularray table boxes in TeX's galley, or null
+ * when they cannot be told apart. On the \vsize=\maxdimen page tabularray
+ * opens each long table as on an empty page: an empty \hbox{} and a kern of
+ * -\topskip, then penalties, glue and empty boxes, then the table as one box.
+ * One such box for each table the block opens, or none is taken: the tallest
+ * box of the block was a photograph after the table, and the table that
+ * fitted was split in isolation without the body's \sisetup (tex64-internal
+ * #148, Astra 23).
+ */
+export function tableBoxes(items, topskip, tables) {
+  if (!(topskip > 0) || !(tables > 0)) return null;
+  const found = [];
+  for (let i = 0; i + 1 < items.length; i++) {
+    const it = items[i];
+    if (it.k !== 'box' || it.h || it.d || it.w || it.runs?.length) continue;
+    const kern = items[i + 1];
+    if (kern.k !== 'kern' || Math.abs((kern.a ?? 0) + topskip) > 0.01) continue;
+    let j = i + 2;
+    while (j < items.length && (items[j].k === 'pen' || items[j].k === 'glue' || items[j].k === 'kern' ||
+      (items[j].k === 'box' && !items[j].h && !items[j].d))) j++;
+    if (items[j]?.k !== 'box') return null;
+    found.push(j);
+    i = j;
+  }
+  return found.length === tables ? found : null;
+}
+
+/**
  * Whether one of the block's tabularray tables runs past the foot of the page
  * it lands on, the block set from `want` down as the page builder sets it.
- * On the \vsize=\maxdimen page each table is one box (the `tables` tallest
- * boxes of the block). A line of the text after the table that does not fit
- * moves to the next page in print as here: TeX's box, with what the body set
- * before the table, is right there. Measured as the whole block, a table
- * that fitted with its note crossing the page was split in isolation without
- * the units the body's \SetTblrInner appended (tex64-internal #148, Astra 22).
+ * `boxes` are the tables' boxes (tableBoxes). A line of the text after the
+ * table that does not fit moves to the next page in print as here: TeX's
+ * box, with what the body set before the table, is right there. Measured as
+ * the whole block, a table that fitted with its note crossing the page was
+ * split in isolation without the units the body's \SetTblrInner appended
+ * (tex64-internal #148, Astra 22).
  */
-export function tableCrossesPage(items, want, th, topskip = 0, tables = 1) {
-  const size = (it) => (it.h ?? 0) + (it.d ?? 0);
-  const boxes = [];
-  items.forEach((it, i) => { if (it.k === 'box' || it.k === 'rule') boxes.push(i); });
-  const tall = new Set(boxes.sort((a, b) => size(items[b]) - size(items[a])).slice(0, Math.max(1, tables)));
+export function tableCrossesPage(items, want, th, topskip, boxes) {
+  const tall = new Set(boxes);
   let pos = want;
   let top = want <= 0;
   for (let i = 0; i < items.length; i++) {
@@ -60,29 +88,34 @@ export function tableCrossesPage(items, want, th, topskip = 0, tables = 1) {
 }
 
 /**
- * Whether a block before block `c` sets something that lasts into the body
- * (rescue-classifier.js setsBodyState): a tabularray setting, a font size …
- * An isolated compile of a table after it would not have it, so such a table
+ * Why an isolated compile of block `c`'s table might set it otherwise than
+ * the body does, or null when it provably does not (rescue-classifier.js
+ * bodyRisk, tableRisk): the isolated compile has the preamble and the
+ * counters, not what the body before the table defined or set. Such a table
  * keeps TeX's own box, as in ca21f57, even where that box runs past the foot
- * of the page. A \small before a table split in isolation set its rows at
- * the normal size (tex64-internal #148, Astra 22). Once per block text.
+ * of the page: a \small, a \sisetup or a \newcommand the rows use was lost
+ * (tex64-internal #148, Astra 22–23). Once per block text.
  */
-function bodyStateBefore(engine, c) {
-  let memo = engine.bodyStateMemo;
-  if (!memo || memo.literalEnvs !== engine.literalEnvs || memo.size > 4096) {
-    memo = engine.bodyStateMemo = new Map();
-    memo.literalEnvs = engine.literalEnvs;
+export function isolationRisk(engine, c) {
+  const preamble = engine.lastPreamble ?? engine.preambleText ?? '';
+  let memo = engine.isolationMemo;
+  if (!memo || memo.preamble !== preamble || memo.literalEnvs !== engine.literalEnvs || memo.body.size > 4096) {
+    memo = engine.isolationMemo = {
+      preamble, literalEnvs: engine.literalEnvs, defs: preambleDefinitions(preamble, engine.literalEnvs),
+      body: new Map(), table: new Map(),
+    };
   }
+  const once = (map, text, check) => {
+    let why = map.get(text);
+    if (why === undefined) map.set(text, (why = check(text, memo.defs, engine.literalEnvs)));
+    return why;
+  };
   for (let i = 0; i < c; i++) {
-    const text = engine.blocks[i].text;
-    let set = memo.get(text);
-    if (set === undefined) {
-      set = setsBodyState(text, engine.literalEnvs);
-      memo.set(text, set);
-    }
-    if (set) return true;
+    const why = once(memo.body, engine.blocks[i].text, bodyRisk);
+    if (why) return `${engine.blocks[i].id}: ${why}`;
   }
-  return false;
+  const { lead, table } = tableSource(engine.blocks[c].text, engine.literalEnvs);
+  return once(memo.body, lead, bodyRisk) ?? once(memo.table, table, tableRisk);
 }
 
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
@@ -116,7 +149,9 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
       const boxH = (block.galley.h ?? 0) + (block.galley.d ?? 0);
       const over = boxH > th - want + 0.5 && !items.some((it) => it.k === 'eject');
       const tables = over ? tabularrayLongTables(block.text, block.structuralSinks, engine.literalEnvs) : 0;
-      if (!over || (tables > 0 && (!tableCrossesPage(items, want, th, topskip, tables) || bodyStateBefore(engine, c)))) {
+      const boxes = tables > 0 ? tableBoxes(items, topskip, tables) : null;
+      if (!over || (tables > 0 &&
+          (!boxes || !tableCrossesPage(items, want, th, topskip, boxes) || isolationRisk(engine, c)))) {
         // (a table's isolated compile, queued and not yet in, is not wanted
         // now; and TeX's box stands here, so the changes start counting again)
         if (block.contextFlips) block.contextFlips = null;
@@ -137,7 +172,7 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
       block.contextNativeOwed = null;
       // (what TeX's own box needs, to see where the table fits again)
       block.contextNative = table
-        ? { sig, tables, items: items.map(({ k, h, d, a, v }) => ({ k, h, d, a, v })) }
+        ? { sig, boxes, items: items.map(({ k, h, d, a, v }) => ({ k, h, d, a, v })) }
         : null;
       block.pageOffset = want;
       block.pageTop = want === 0 && !table;
@@ -157,7 +192,7 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
       const at = Math.round(entry.get(block.id) * 4) / 4;
       const flips = block.contextFlips?.sig === native.sig ? block.contextFlips.n : 0;
       if (flips < CONTEXT_FLIPS &&
-          (!tableCrossesPage(native.items, at, th, topskip, native.tables) || bodyStateBefore(engine, c))) {
+          (!tableCrossesPage(native.items, at, th, topskip, native.boxes) || isolationRisk(engine, c))) {
         block.contextFlips = { sig: native.sig, n: flips + 1 };
         block.contextRescue = null;
         block.contextNative = null;
