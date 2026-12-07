@@ -704,7 +704,11 @@ export function buildIsoCompileSource({
       'function tdom_iso_lt_end(v, c, ht, room) local s = tdom_iso.lt0 tdom_iso.lt0 = nil ' +
       'if not s then tdom_iso.ltend = nil return end ' +
       'local ref = ht - room local refv = (tdom_iso.ships > s.ships) and ref or s.v ' +
-      'tdom_iso.ltend = { dc = ref - c, dv = refv - v, ships = tdom_iso.ships } end ' +
+      'tdom_iso.ltend = { dc = ref - c, dv = refv - v, ships = tdom_iso.ships, v = v, c = c } end ' +
+      // LaTeX's \\@specialoutput for a \\marginpar after the table's end, on
+      // the same page: its routine gives \\vsize \\@colroom again
+      'function tdom_iso_sout(pen) local e = tdom_iso.ltend ' +
+      'if e and e.ships == tdom_iso.ships and pen <= -10002 and pen >= -10003 then e.sout = true end end ' +
       // amsmath hands \ltx@label the key WITH braces — strip one pair
       'function tdom_iso_unbrace(s) ' +
       'if s and s:sub(1, 1) == "{" and s:sub(-1) == "}" then return s:sub(2, -2) end ' +
@@ -791,6 +795,12 @@ export function buildIsoCompileSource({
       'if pen > -10002 then ' +
       'local mk = node.new("whatsit", node.subtype("special")) ' +
       'mk.data = "tdom:eject:" .. pen ' +
+      't0.next = mk mk.prev = t0 t0 = mk ' +
+      // a \\marginpar's \\@specialoutput: \\vsize is \\@colroom from here
+      // (as daemon.lua tdom_absorb_output)
+      'elseif pen >= -10003 then ' +
+      'local mk = node.new("whatsit", node.subtype("special")) ' +
+      'mk.data = "tdom:sout:" .. pen ' +
       't0.next = mk mk.prev = t0 t0 = mk end ' +
       'local oldc = tex.lists.contrib_head ' +
       'if oldc then t0.next = oldc oldc.prev = t0 end ' +
@@ -856,7 +866,9 @@ export function buildIsoCompileSource({
       '\\let\\TDOM@ltbegin\\longtable\\def\\longtable{\\directlua{tdom_iso_lt_begin(\\number\\vsize)}\\TDOM@ltbegin}' +
       '\\let\\TDOM@ltend\\endlongtable\\def\\endlongtable{\\TDOM@ltend' +
       '\\directlua{tdom_iso_lt_end(\\number\\vsize, \\number\\@colroom, \\number\\@colht, ' +
-      '\\ifdefined\\TDOM@room\\number\\TDOM@room\\else 0\\fi)}}\\fi\\makeatother');
+      '\\ifdefined\\TDOM@room\\number\\TDOM@room\\else 0\\fi)}}' +
+      '\\let\\TDOM@specialoutput\\@specialoutput' +
+      '\\def\\@specialoutput{\\TDOM@specialoutput\\directlua{tdom_iso_sout(\\number\\outputpenalty)}}\\fi\\makeatother');
   }
   if (!realOutput) {
     // TeX must consume its output box before Lua takes ownership of the
@@ -998,7 +1010,9 @@ export function buildIsoCompileSource({
       'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 9) == "tdom:iev:" then ' +
       'table.insert(items, \'{"k":"ev","n":\' .. (tonumber(m.data:sub(10)) or 0) .. \'}\') ' +
       'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 11) == "tdom:eject:" then ' +
-      'table.insert(items, \'{"k":"eject","v":\' .. (tonumber(m.data:sub(12)) or -10000) .. \'}\') end ' +
+      'table.insert(items, \'{"k":"eject","v":\' .. (tonumber(m.data:sub(12)) or -10000) .. \'}\') ' +
+      'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 10) == "tdom:sout:" then ' +
+      'table.insert(items, \'{"k":"sout"}\') end ' +
       'm = m.next end ' +
       // empty remainder (env ended exactly at a page break): ship a
       // zero box so the last PDF page always exists for the node side
@@ -1032,7 +1046,14 @@ export function buildIsoCompileSource({
       // the next page its full room)
       'local lte = "" ' +
       'if tdom_iso.ltend and tdom_iso.ltend.ships == tdom_iso.ships then ' +
-      'lte = \',"ltend":[\' .. bp(tdom_iso.ltend.dc) .. "," .. bp(tdom_iso.ltend.dv) .. "]" end ' +
+      // the text after the table in this block can have run LaTeX's
+      // \\@specialoutput (a \\marginpar): it leaves \\vsize at \\@colroom,
+      // which is what the rest of the page is broken for (third value 1,
+      // iso-result.js). A \\vsize changed in any other way is not known
+      // here (third value -1: no layout from this run; Astra 17).
+      'local e = tdom_iso.ltend local v1 = tex.vsize local c1 = tex.dimen["@colroom"] ' +
+      'local how = e.sout and ((v1 == c1 and c1 == e.c) and ",1" or ",-1") or ((v1 == e.v) and "" or ",-1") ' +
+      'lte = \',"ltend":[\' .. bp(e.dc) .. "," .. bp(e.dv) .. how .. "]" end ' +
       'f:write(\'{"w":\' .. bp(b.width) .. \',"h":\' .. bp(b.height) .. \',"d":\' .. bp(b.depth) .. ' +
       '\',"ships":\' .. tdom_iso.ships .. ' +
       '\',"errors":\' .. tdom_iso.errors .. \',"roomerrors":\' .. tdom_iso.roomerrors .. ' +

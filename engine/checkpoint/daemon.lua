@@ -1717,6 +1717,8 @@ local function extract_items(head, parentBox)
         local pen, witness = n.data:match('^tdom:eject:(%-?%d+):?(%d*)$')
         if witness and witness ~= '' then items[#items + 1] = { k = 'ev', n = tonumber(witness) } end
         items[#items + 1] = { k = 'eject', v = tonumber(pen) or -10000 }
+      elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:sout:') then
+        items[#items + 1] = { k = 'sout', v = tonumber(n.data:match('^tdom:sout:(%-?%d+)')) or -10002 }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:fb:') then
         local below, above = n.data:match('^tdom:fb:(%d):(%d)')
         items[#items + 1] = { k = 'fb', below = tonumber(below) or 0, above = tonumber(above) or 0 }
@@ -2083,6 +2085,17 @@ function tdom_absorb_output(boxnum)
     -- signal: plant the marker at the break position
     marker = node.new('whatsit', SPECIAL_SUB)
     marker.data = 'tdom:eject:' .. pen .. (witness and (':' .. witness) or '')
+  elseif pen >= -10003 then
+    -- LaTeX's \end@float signal (-10002 from a paragraph, -10003 between
+    -- them) of a \marginpar, or of a float the capture did not take: in
+    -- print \@specialoutput handles it here and \output ends with
+    -- \global\vsize\@colroom. The page builder takes that \vsize at this
+    -- position (pagebuilder.js 'sout'): after a longtable with a foot the
+    -- rest of the page is broken for the whole \@colroom again
+    -- (tex64-internal #147, Astra 17). (-10004, \end@float's first
+    -- penalty, only holds the page: \vsize\maxdimen until this one.)
+    marker = node.new('whatsit', SPECIAL_SUB)
+    marker.data = 'tdom:sout:' .. pen
   end
   local newhead = list
   if not newhead or not is_dummy(newhead) then

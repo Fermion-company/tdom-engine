@@ -179,8 +179,21 @@ export async function readIsoCompileResult(
   // foot gives back the room an earlier table's foot took on the page
   // (tex64-internal #147, Astra 14). No ltend (no longtable, or a page
   // shipped after it) is no item.
-  if (Array.isArray(st.ltend) && st.ltend.length === 2 && st.ltend.every(Number.isFinite)) {
+  // A third value tells what the text after the table in the same block did
+  // to \vsize: 1, a \marginpar's \@specialoutput gave it \@colroom again
+  // (the builder takes both, in order); -1, it changed in a way the run
+  // cannot tell, so this layout is not used and the block waits for the
+  // exact paper (Astra 17).
+  if (Array.isArray(st.ltend) && st.ltend.length >= 2 && st.ltend.every(Number.isFinite)) {
+    if (st.ltend[2] === -1) {
+      if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
+      const msg = `isolated rescue of ${block.id}: \\vsize after its longtable is not known`;
+      if (engine.isoFailCache.size > 200) engine.isoFailCache.clear();
+      engine.isoFailCache.set(negKey, msg);
+      throw new Error(msg);
+    }
     items.push({ k: 'vsize', dc: st.ltend[0], dv: st.ltend[1] });
+    if (st.ltend[2] === 1) items.push({ k: 'sout' });
   }
   // Read once after every page has been rendered, before the job directory
   // is retired. All chunk records share the immutable PDF buffer.

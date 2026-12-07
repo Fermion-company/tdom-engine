@@ -506,6 +506,13 @@ class PageBuilder {
           this.vsizeOff = vsize - this.colroom;
           break;
         }
+        case 'sout':
+          // a \marginpar's \@specialoutput ran here (stream.js 'sout'): like a
+          // float's (#handleFloat), its \output ends with
+          // \global\vsize\@colroom, so a longtable foot's shortfall ends at
+          // this point (tex64-internal #147, Astra 17)
+          this.vsizeOff = 0;
+          break;
         case 'ev':
           // page-style event marker: rides the stream so its PAGE is exact,
           // but is transparent to spacing and break legality (the marker

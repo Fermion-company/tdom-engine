@@ -121,6 +121,10 @@ export function buildStream(block, chunks) {
       // the \vsize and \@colroom a longtable leaves its last page with
       // (iso-result.js): the page builder breaks the rest of it for them
       stream.push({ t: 'vsize', dc: it.dc ?? 0, dv: it.dv ?? 0 });
+    } else if (it.k === 'sout') {
+      // LaTeX's \@specialoutput ran here for a \marginpar (daemon.lua
+      // tdom_absorb_output): \vsize is \@colroom again from this point
+      stream.push({ t: 'sout' });
     } else if (it.k === 'ev') {
       // page-style event marker: invisible, but its page decides when the
       // event (pagenumbering/style/marks) takes effect. The payload kind

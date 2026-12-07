@@ -253,7 +253,22 @@ const twoTables = [
     surveyDoc(siteTable(4, { foot: true }) + siteFigure('VALLEYCAP') + units + siteTable(3) + siteFigure('RIDGECAP'))],
 ];
 
-for (const [name, source, markers] of [...footStatics, ...twoTables.map(([n, s]) => [n, s, twoTableMarkers])]) {
+// (Astra 17) A \marginpar runs LaTeX's \@specialoutput, and its \output
+// gives \vsize \@colroom again, as a float's does: after a table with a foot
+// the rest of the page is broken for the whole room from the note on, also
+// when the note is in the same block as the table.
+const note = 'All elevations use the spring datum.\\marginpar{Survey note.}\n\n';
+const sameBlock = (table) => table.replace(/\n\n$/, '\n');
+const marginNotes = [
+  ['a longtable with a foot, then one without, then a margin note on their page',
+    surveyDoc(siteTable(4, { foot: true }) + units + siteTable(3) + note)],
+  ['a longtable with a foot, then a margin note on its page',
+    surveyDoc(siteTable(4, { foot: true }) + note)],
+  ['a longtable with a foot, then one without and a margin note in its block',
+    surveyDoc(siteTable(4, { foot: true }) + units + sameBlock(siteTable(3)) + note)],
+];
+
+for (const [name, source, markers] of [...footStatics, ...[...twoTables, ...marginNotes].map(([n, s]) => [n, s, twoTableMarkers])]) {
   test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-'));
     try {
@@ -266,13 +281,13 @@ for (const [name, source, markers] of [...footStatics, ...twoTables.map(([n, s])
   });
 }
 
-// (Astra 14) the same after the heading and the first table's cell grow
-test('a longtable with a foot, then one without, then a float: after editing above them', { skip: !texReady && 'lualatex not installed' }, async () => {
+// (Astra 14, 17) the same after the heading and the first table's cell grow
+for (const [name, opened] of [['a float', twoTables[0][1]], ['a margin note', marginNotes[0][1]]]) test(`a longtable with a foot, then one without, then ${name}: after editing above them`, { skip: !texReady && 'lualatex not installed' }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-edit-'));
   const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
   engine.canonical.schedule = () => {};
   try {
-    let source = twoTables[0][1];
+    let source = opened;
     await engine.open(source);
     await drain(engine, 120_000);
     for (const [from, to] of [['Inspection report}', 'Inspection report for the eastern district, including the spring survey}'],
