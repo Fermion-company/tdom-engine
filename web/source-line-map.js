@@ -44,30 +44,96 @@ const LITERAL_ENVS = new Set([
 // nor is a name not yet defined. Of the names LaTeX and its packages make,
 // these are counted: the \if…@… switches of \newif (with @ not a letter,
 // \if@twocolumn is the primitive \if itself) and iftex's and ifpdf's engine
-// tests. Those of the document are counted from where it makes them.
+// tests. Those of the document are counted from where it makes them to the
+// end of the group it makes them in.
 const IF_PRIMITIVE = /^\\if(?:abs(?:num|dim)|case|cat|condition|csname|defined|dim|eof|false|fontchar|hbox|hmode|incsname|inner|mmode|num|odd|primitive|true|vbox|vmode|void|x)?$/;
 const IF_SWITCH = /^\\if[A-Za-z@]*@[A-Za-z@]*$/;
 const IF_ENGINE = new Set(['luatex', 'LuaTeX', 'luahbtex', 'LuaHBTeX', 'luametatex', 'LuaMetaTeX', 'xetex', 'XeTeX',
   'pdftex', 'PDFTeX', 'pdf', 'etex', 'eTeX', 'tutex', 'TUTeX', 'ptex', 'pTeX', 'ptexng', 'pTeXng', 'uptex', 'upTeX',
   'vtex', 'VTeX', 'alephtex', 'AlephTeX', 'texpadtex', 'TexpadTeX', 'hint', 'HINT', 'prote', 'Prote'].map(name => '\\if' + name));
+// The engine TeX64 typesets with (LuaLaTeX, PDF output) decides those tests:
+// their branches are taken as TeX takes them. (LuaHBTeX's own test is left
+// open: a plain LuaTeX binary answers it the other way.)
+const ENGINE_TRUE = new Set(['luatex', 'LuaTeX', 'pdf', 'etex', 'eTeX', 'tutex', 'TUTeX'].map(name => '\\if' + name));
+const ENGINE_FALSE = new Set([...IF_ENGINE].filter(name => !ENGINE_TRUE.has(name) && !/^\\ifluahbtex$/i.test(name)));
 const NON_PRINTING_ARGUMENT = /^\\(?:label|(?:auto|page|eq|name)?ref|(?:footnote|page)mark)\*?$/;
 // \newif\ifX, \let\ifX\iftrue (or `=`), ifthen's \newboolean{X} and
 // etoolbox's \newbool{X}, and their \provide… forms: the name they make and
 // the length of the declaration.
 const IF_DECLARATION = /^\\newif\s*(\\if[A-Za-z@]+)|^\\let\s*(\\if[A-Za-z@]+)\s*=?\s*(\\[A-Za-z@]+)|^\\(?:new|provide)bool(?:ean)?\s*\{\s*([A-Za-z@]+)\s*\}/;
-// a definition that makes a name a macro, and its name
-const MACRO_DEFINITION = /^\\(?:[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*\{?\s*(\\if[A-Za-z@]+)/;
+// a definition that makes a name a macro, and its name (braced or not)
+const MACRO_DEFINITION = /^\\(?:[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*(?:\{\s*(\\if[A-Za-z@]+)\s*\}|(\\if[A-Za-z@]+))/;
 const DECLARING = /^\\(?:newif|let|(?:new|provide)bool(?:ean)?|[gex]?def|(?:re|provide|new)command|DeclareRobustCommand)$/;
+// Every one of those declarations is local to the TeX group it is made in
+// (\newif and the boolean packages \let the name), unless \global or \gdef /
+// \xdef makes it: the group ends with `}`, \endgroup, \egroup or an
+// environment's \end.
+const ASSIGNMENT_PREFIX = /^\\(?:global|long|protected|outer)$/;
+// a source that declares an \if… name (only then do its groups matter)
+const DECLARES_IF = /\\(?:newif|(?:new|provide)bool(?:ean)?)(?![A-Za-z@])|\\(?:let|[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*\{?\s*\\if/;
+// An active \ifdefined, \ifprimitive or \ifx reads its operands as they are,
+// unexpanded: a conditional among them (\ifdefined\ifLuaTeX) is not opened.
+// Skipped in a false branch, they are tokens like any other, and TeX counts
+// such a conditional as one more level.
+const OPERANDS = new Map([['\\ifdefined', 1], ['\\ifprimitive', 1], ['\\ifx', 2]]);
+
+/** where the `count` tokens after a control word at `at` end */
+function operandsEnd(source, at, count) {
+  let afterWord = true; // (spaces and one line end after a control word are no token)
+  for (let n = 0; n < count && at < source.length; n++) {
+    for (;;) {
+      if (afterWord) at += /^[ \t]*(?:(?:\r\n?|\n)[ \t]*)?/.exec(source.slice(at))[0].length;
+      if (source[at] !== '%') break;
+      const length = source.slice(at).search(LINE_BREAK);
+      if (length < 0) return source.length;
+      at += length;
+      at += /^(?:\r\n?|\n)[ \t]*/.exec(source.slice(at))[0].length;
+      afterWord = false;
+    }
+    if (at >= source.length) break;
+    const control = /^\\(?:[A-Za-z@]+|[^\r\n]?)/.exec(source.slice(at));
+    if (control) {
+      at += control[0].length;
+      afterWord = /^\\[A-Za-z@]/.test(control[0]);
+    } else {
+      at += String.fromCodePoint(source.codePointAt(at)).length;
+      afterWord = false;
+    }
+  }
+  return Math.min(at, source.length);
+}
 
 // Preserve offsets so the masked text can still give editor columns. Track
 // only TeX's known delimiters; arbitrary macros can have arbitrary catcodes.
 function printingLines(source) {
-  const tokens = /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
+  // (a group matters only to a declaration of an \if… name: a source with
+  // none is read without its braces)
+  const tokens = DECLARES_IF.test(source) ? /%|\\(?:[A-Za-z@]+|[^\r\n])|[{}]/g : /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
   const argument = /^\s*\{\s*([^{}]*?)\s*\}/;
   // names the document has made a conditional (true) or a macro (false) so far
   const declared = new Map();
-  const isConditional = name => declared.get(name) ??
-    (IF_PRIMITIVE.test(name) || IF_SWITCH.test(name) || IF_ENGINE.has(name));
+  const isConditional = name => name.startsWith('\\if') && (declared.get(name) ??
+    (IF_PRIMITIVE.test(name) || IF_SWITCH.test(name) || IF_ENGINE.has(name)));
+  // the open groups, each with what its local declarations replaced (null
+  // until it makes one)
+  const groups = [];
+  const ABSENT = Symbol('absent');
+  const declare = (name, conditional, global) => {
+    if (global) for (const saved of groups) saved?.delete(name);
+    else if (groups.length) {
+      const saved = groups[groups.length - 1] ??= new Map();
+      if (!saved.has(name)) saved.set(name, declared.has(name) ? declared.get(name) : ABSENT);
+    }
+    declared.set(name, conditional);
+  };
+  const endGroup = () => {
+    for (const [name, was] of groups.pop() ?? []) {
+      if (was === ABSENT) declared.delete(name);
+      else declared.set(name, was);
+    }
+  };
+  let prefix = false; // a \global prefix waits for its assignment
+  let unless = false; // an \unless waits for its conditional
   const parts = [];
   let copied = 0;
   const hide = (start, end) => {
@@ -84,11 +150,23 @@ function printingLines(source) {
       const length = source.slice(end).search(LINE_BREAK);
       return length < 0 ? source.length : end + length;
     };
+    const global = prefix, negated = unless;
+    prefix = unless = false;
     if (token === '%') {
+      prefix = global;
+      unless = negated;
       hide(start, lineEnd());
     } else if (isConditional(token)) {
-      branches.push({ hidden, knownTrue: token === '\\iftrue' });
-      hidden ||= token === '\\iffalse';
+      // (true or false when TeX's choice is known here, else both branches)
+      let truth = token === '\\iftrue' ? true : token === '\\iffalse' ? false
+        : declared.has(token) ? undefined : ENGINE_TRUE.has(token) ? true : ENGINE_FALSE.has(token) ? false : undefined;
+      if (negated && truth !== undefined) truth = !truth;
+      branches.push({ hidden, knownTrue: truth === true });
+      const operands = hidden ? 0 : OPERANDS.get(token) ?? 0;
+      hidden ||= truth === false;
+      hide(start, operands ? operandsEnd(source, end, operands) : end);
+    } else if (token === '\\unless') {
+      unless = true;
       hide(start, end);
     } else if (token === '\\fi' || token === '\\else' || token === '\\or') {
       const branch = branches.at(-1);
@@ -101,6 +179,12 @@ function printingLines(source) {
       hide(start, end);
     } else if (hidden) {
       hide(start, end);
+    } else if (token === '{' || token === '\\begingroup' || token === '\\bgroup') {
+      groups.push(null);
+      if (token !== '{') hide(start, end);
+    } else if (token === '}' || token === '\\endgroup' || token === '\\egroup') {
+      endGroup();
+      if (token !== '}') hide(start, end);
     } else if (token === '\\begin' || token === '\\end') {
       const arg = argument.exec(source.slice(end));
       if (!arg) { hide(start, end); continue; }
@@ -119,7 +203,12 @@ function printingLines(source) {
           hide(start, after);
           hide(close < 0 ? closeEnd : close, closeEnd);
         }
-      } else hide(start, after);
+      } else {
+        // (an environment is a group)
+        if (token === '\\begin') groups.push(null);
+        else endGroup();
+        hide(start, after);
+      }
     } else if (token === '\\verb') {
       const offset = end + Number(source[end] === '*');
       const delimiter = source[offset];
@@ -129,6 +218,9 @@ function printingLines(source) {
     } else if (NON_PRINTING_ARGUMENT.test(token)) {
       const arg = argument.exec(source.slice(end));
       hide(start, end + (arg?.[0].length ?? 0));
+    } else if (ASSIGNMENT_PREFIX.test(token)) {
+      prefix = global || token === '\\global';
+      hide(start, end);
     } else if (DECLARING.test(token)) {
       // (the names a declaration reads are not conditionals it opens)
       const rest = source.slice(start);
@@ -136,10 +228,10 @@ function printingLines(source) {
       const macro = !conditional && MACRO_DEFINITION.exec(rest);
       if (conditional) {
         const [text, newif, letName, letValue, bool] = conditional;
-        declared.set(newif ?? letName ?? '\\if' + bool, letName ? isConditional(letValue) : true);
+        declare(newif ?? letName ?? '\\if' + bool, letName ? isConditional(letValue) : true, global);
         hide(start, start + text.length);
       } else if (macro) {
-        declared.set(macro[1], false);
+        declare(macro[1] ?? macro[2], false, global || /^\\[gx]def$/.test(token));
         hide(start, start + macro[0].length);
       } else hide(start, end);
     } else if (/^\\[A-Za-z@]+$/.test(token)) {
