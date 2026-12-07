@@ -198,6 +198,7 @@ export function initializeEngineState(
   engine.structuredBootError = null;
   engine.previewPolicy = 'structured'; // 'structured' | 'canonical-anchor' | 'shipping-exact'
   engine.previewReasons = [];
+  engine.bootTwoColumn = false; // \if@twocolumn at \begin{document}, from the last boot
   engine.opaqueStickyPre = null; // preamble hash a dynamic demotion sticks to
   engine.verifyState = null; // last exactness-verification outcome
   // safety-gate memos: the preamble verdict is keyed by preamble hash, the

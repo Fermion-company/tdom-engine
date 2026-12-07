@@ -31,7 +31,7 @@ export function recordFurniturePreamble(engine, preamble) {
 }
 
 export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, callbacks }) {
-  const { opaqueUpdate, deferClosureUpdate, bootRoot, scheduleStructuredReprobe, expandIncludes, unindexBlock } = callbacks;
+  const { opaqueUpdate, deferClosureUpdate, bootRoot, announceReset, scheduleStructuredReprobe, expandIncludes, unindexBlock } = callbacks;
   const text = engine.store.get(engine.file);
   const diagnostics = [];
   engine.closureDeferred = null;
@@ -169,6 +169,12 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     } else if (engine.blocks.some(block => blockLayout(block).columnSwitch)) {
       engine.previewPolicy = 'canonical-anchor';
       reasons.push('body column switch');
+    } else if (engine.previewPolicy === 'structured' && engine.bootTwoColumn) {
+      // A class that is two-column without the option (IEEEtran) gets the
+      // policy the `twocolumn` option gets in safety.js: the JS page
+      // builder assembles single columns only (tex64-internal #147).
+      engine.previewPolicy = 'canonical-anchor';
+      reasons.push('twocolumn at begin document');
     }
     engine.previewReasons = [...new Set(reasons)];
   };
@@ -342,7 +348,16 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
       return { response: opaqueUpdate(editLabel, timer, [`structured boot failed: ${err.message}`]) };
     }
     engine.preHash = preHash;
+    // the boot's `\if@twocolumn` at \begin{document} (tex-templates.js); it
+    // stands until the next boot, so a preamble edit that reboots keeps the
+    // canonical surface up rather than resetting a page it does not own
+    const surface = engine.previewPolicy;
+    engine.bootTwoColumn = Number(engine.geometry?.twocolumn) === 1;
     setPreviewPolicy(sourceTate || engine.geometry?.writingDirection === 'tate');
+    // ... and when the new preamble is one-column after all, the host
+    // rebuilds the assembled pages as after removing the `twocolumn` option
+    // (whose reset bootRoot raises before the boot)
+    if (surface !== 'structured' && engine.previewPolicy === 'structured') announceReset?.('engine-preamble-reboot');
     rebooted = true;
     for (const b of engine.blocks) {
       // A preamble edit needs an honest replay from block zero, but it must

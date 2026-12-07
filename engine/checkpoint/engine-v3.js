@@ -18,8 +18,9 @@
 // LuaLaTeX pages themselves, still editable, still incremental at the
 // source level. Unknown constructs are not failures — they are opaque
 // nodes rendered from LuaLaTeX's own output.
-// Standard class-option and body-switched twocolumn are the deliberate
-// middle policy: the resident tree executes the real LaTeX column macros
+// Standard class-option and body-switched twocolumn, and classes that are
+// two-column at \begin{document} without the option (IEEEtran), are the
+// deliberate middle policy: the resident tree executes the real LaTeX column macros
 // and measures with their active width, while physical pages remain
 // canonical and only SyncTeX-proven plain-text tail lines overlay them.
 //
@@ -2712,6 +2713,8 @@ export class CheckpointEngine {
           }
           return this.#bootRoot();
         },
+        // (a boot that turned the canonical surface into the resident one)
+        announceReset: (reason) => announceDocumentReset?.({ reason, editLabel }),
         scheduleStructuredReprobe: (preHash) => this.#scheduleStructuredReprobe(preHash),
         expandIncludes: (segs, depth, options) => this.#expandIncludes(segs, depth, options),
         unindexBlock: (id) => this.#unindexBlock(id),

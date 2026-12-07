@@ -50,6 +50,7 @@ export function resetOpenState(engine, text, file) {
   engine.structuredBootError = null;
   engine.previewPolicy = 'structured';
   engine.previewReasons = [];
+  engine.bootTwoColumn = false; // (the previous document's boot)
   engine.tateExact = false;
   // An opaque predecessor left the canonical at display pressure; the new
   // document's gate sets it again if it is opaque too.

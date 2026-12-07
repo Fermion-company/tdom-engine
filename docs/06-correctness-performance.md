@@ -35,7 +35,7 @@ PDF export は canonical layer から出る。checkpoint 表示 state は編集�
 
 ## 6.3 safety gate の現在地
 
-`engine/checkpoint/safety.js` は、document-level に structured path を壊す package/body token を検出する。現在の unsafe には、custom output routine、shipout hook、`newgeometry`、`balance` などが含まれる。標準 class option の `twocolumn` と本文中の `\onecolumn` / `\twocolumn` は canonical-addressed policy、`marginpar` / `marginnote` は canonical-only block で扱う。
+`engine/checkpoint/safety.js` は、document-level に structured path を壊す package/body token を検出する。現在の unsafe には、custom output routine、shipout hook、`newgeometry`、`balance` などが含まれる。標準 class option の `twocolumn`、option なしで `\begin{document}` の時点で二段組の class（IEEEtran。boot が報告する `\if@twocolumn` で決める）と本文中の `\onecolumn` / `\twocolumn` は canonical-addressed policy、`marginpar` / `marginnote` は canonical-only block で扱う。
 
 `pdfpages` の読み込み自体は unsafe package ではない。`\includepdf` は block-level rescue の対象である。
 
