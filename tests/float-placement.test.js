@@ -8,13 +8,21 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, waitDifferences, dumpLines } from './helpers/paper-compare.js';
+import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, waitDifferences, rescueDifferences, dumpLines } from './helpers/paper-compare.js';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
 
 const doc = (cls, preamble, body) =>
   `\\documentclass{${cls}}\n${preamble}\n${FILLER}\n\\begin{document}\n${body}\n\\end{document}\n`;
+
+// the sources of the audit's reproductions (#147, round 18): one sentence
+// repeated; `cls` and `pkg` may carry their [options]
+const said = (n) => 'The instruments record wind and rain at the station every hour. '.repeat(n);
+const said19 = (cls, pkg, body) => {
+  const opt = (s) => s.startsWith('[') ? s.replace(/^(\[[^\]]*\])(.*)$/, '$1{$2}') : `{${s}}`;
+  return `\\documentclass${opt(cls)}\n\\usepackage${opt(pkg)}\n\\begin{document}\n${body}\n\\end{document}\n`;
+};
 
 const twoFloats = String.raw`PARA-A \filler{a}{26}
 
@@ -36,12 +44,14 @@ async function samePaper(root, name, source, markers) {
   assert.equal(provisional.mode, 'structured', `${name}: the resident path shows it`);
   const exact = exactLines(path.join(root, `${name}-exact`), source);
   // (`#WORD`: a word of a float drawn as its picture; `!WORD`: one the
-  // provisional page leaves to LuaLaTeX's paper)
-  const text = markers.filter((m) => !/^[#!]/.test(m));
+  // provisional page leaves to LuaLaTeX's paper; `@WORD`: one a rescued
+  // block shows in its picture)
+  const text = markers.filter((m) => !/^[#!@]/.test(m));
   const pictures = markers.filter((m) => m.startsWith('#')).map((m) => m.slice(1));
   const waits = markers.filter((m) => m.startsWith('!')).map((m) => m.slice(1));
+  const rescued = markers.filter((m) => m.startsWith('@')).map((m) => m.slice(1));
   assert.deepEqual([...paperDifferences(provisional.pages, exact, text), ...pictureDifferences(provisional.pages, exact, pictures),
-    ...waitDifferences(provisional.pages, exact, waits)], [],
+    ...waitDifferences(provisional.pages, exact, waits), ...rescueDifferences(provisional.pages, exact, rescued)], [],
     `${name}, provisional paper:\n${dumpLines(provisional.pages)}\n${JSON.stringify(provisional.pages.map((p) => p.other))}`);
 }
 
@@ -306,6 +316,18 @@ PARA-D \filler{d}{4} DEND
 \end{multicols}
 
 PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
+  // ---- #147 (audit 18): the audit's reproductions, one sentence repeated
+  // rotfloat's [H] sidewaysfigure is set where it stands, past the float
+  // capture, and turned there: the rescue shows its turned picture
+  ['an [H] sidewaysfigure of rotfloat', said19('article', 'rotfloat', String.raw`Beforemark ${said(2)}Firstend.
+
+\begin{sidewaysfigure}[H]
+\centering
+\begin{tabular}{lr}Windmark & 32\\Rainmark & 54\end{tabular}
+\caption{Copper measurements}
+\end{sidewaysfigure}
+
+Aftermark ${said(2)}Lastend.`), ['Firstend', '@Copper', '@Windmark', 'Lastend']],
 ];
 
 for (const [name, source, markers] of cases) {

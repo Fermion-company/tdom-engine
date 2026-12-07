@@ -37,6 +37,11 @@ import { inlineLiteral } from '../edit-regions.js';
 // Astra 14).
 const OUTPUT_HIJACK_RE =
   /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
+// ... except at [H]: float.sty's and rotfloat's \@HHfloat set the box where
+// it stands, past the capture, and turn it there; the resident harvest drew
+// its glyphs unturned (rotfloat's [H] sidewaysfigure: its caption lay along
+// the page, tex64-internal #147). The rescue shows its real pixels.
+const INLINE_SIDEWAYS_RE = /\\begin\{sideways(?:figure|table)\*?\}\s*\[[^\]]*H/;
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -267,7 +272,7 @@ export function needsRescue(text, {
   }
   const state = { breakableFor, breakableRe, packageBreakableRe, tocRealPage };
   if (tocRealPage && TOC_RE.test(live)) return { needs: true, ...state };
-  if (aliasNeedsRescue || OUTPUT_HIJACK_RE.test(live) || TITLE_RE.test(live)) {
+  if (aliasNeedsRescue || OUTPUT_HIJACK_RE.test(live) || INLINE_SIDEWAYS_RE.test(live) || TITLE_RE.test(live)) {
     return { needs: true, ...state };
   }
   return { needs: breakableRe ? breakableRe.test(live) : false, ...state };

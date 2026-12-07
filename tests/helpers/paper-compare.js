@@ -144,6 +144,25 @@ export function waitDifferences(provisional, exact, markers) {
   return out;
 }
 
+/** For words a block shows in its exact picture (a rescued block: a chunk
+ * command of any key): each marker's line on LuaLaTeX's paper lies inside a
+ * picture on the same page, and the provisional paper draws no glyphs of it.
+ * Returns the differences. */
+export function rescueDifferences(provisional, exact, markers) {
+  const out = [];
+  for (const m of markers) {
+    const hits = markerHits(exact, m);
+    for (const hit of hits) {
+      const page = provisional.find((p) => p.page === hit.page);
+      const covered = page?.other.some((c) => c.op === 'chunk' && hit.y >= c.y - 3 && hit.y <= c.y + c.h + 6);
+      if (!covered) out.push(`${m}: LuaLaTeX p${hit.page}@${hit.y}, no picture there`);
+    }
+    if (!hits.length) out.push(`${m}: not on LuaLaTeX's paper`);
+    if (markerHits(provisional, m).length) out.push(`${m}: drawn as glyphs on the provisional paper`);
+  }
+  return out;
+}
+
 /** The provisional lines' text in page order, for an assertion message. */
 export function dumpLines(pages, max = 60) {
   const s = [];
