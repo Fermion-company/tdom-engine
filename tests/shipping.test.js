@@ -560,6 +560,71 @@ test('an idle chain retires and the next caret move boots it again (tex64-intern
   }
 });
 
+test('engine.close() during a shipping reboot leaves no ship server or lualatex behind', opts, async () => {
+  process.env.TDOM_SHIP = '1';
+  const { eng } = await openPaced(path.join(WORK, 'close-during-reboot'));
+  // every root and fork either chain reports, by PID
+  const pids = new Set();
+  const note = (chain) => {
+    if (chain?.root?.pid) pids.add(chain.root.pid);
+    for (const peer of chain?.peers ?? []) if (peer.pid) pids.add(peer.pid);
+  };
+  const alive = () => [...pids].filter((pid) => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  });
+  let chain = null;
+  let sampler = null;
+  let closed = false;
+  try {
+    const previous = eng.shipping;
+    note(previous);
+    // Hold the old chain's close so that engine.close() lands where a reboot
+    // has replaced the chain and not yet opened the new one. The end of
+    // tate-preview's shipping test hit this by chance: the new chain opened
+    // after the close, and its checkpoint lualatex and server kept the test
+    // process alive for hours.
+    const close = previous.close.bind(previous);
+    previous.close = async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      return close();
+    };
+    const at = eng.getSource().indexOf('\\begin{document}');
+    const edited = eng.edit(at, at, '\\newcommand\\tdomCloseDuringReboot{}\n').catch(() => {});
+    const t0 = Date.now();
+    while (!(eng.shipBooting && eng.shipping !== previous) && Date.now() - t0 < 60_000) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(eng.shipBooting && eng.shipping !== previous, 'the preamble edit reboots the chain');
+    chain = eng.shipping;
+    sampler = setInterval(() => note(chain), 20);
+    closed = true;
+    await eng.close();
+    await edited;
+    // a chain opened after the close has its server, root and checkpoint
+    // fork (which outlives the root) well within this
+    await new Promise((r) => setTimeout(r, 6000));
+    note(chain);
+    note(previous);
+    assert.ok(pids.size > 0, 'the old chain had processes to account for');
+    // the closed chain opens no server and starts no lualatex, and no
+    // process of either chain is left
+    assert.deepEqual(
+      { server: chain.server !== null, root: chain.root?.pid ?? null, alive: alive() },
+      { server: false, root: null, alive: [] },
+      `processes of both chains: ${[...pids].join(', ')}`);
+    assert.equal(chain.close(), chain.close(), 'a second close waits for the first');
+  } finally {
+    clearInterval(sampler);
+    delete process.env.TDOM_SHIP;
+    // (on failure: what the test recorded is its own to stop)
+    for (const pid of alive()) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+    chain?.server?.close();
+    if (!closed) await eng.close();
+  }
+});
+
 test('pdflscape pages stay structured and ship in their own geometry (tex64-internal #64)', opts, async () => {
   process.env.TDOM_SHIP = '1';
   const work = path.join(WORK, 'landscape');

@@ -283,6 +283,7 @@ export class ShippingChain {
     this.baselineOutcomeEmitted = false;
     this.retryState = null; // manager-owned diagnostic state
     this.disposed = false;
+    this.closing = null; // close()'s one promise
     this.err = null;
     this.baselinePages = null;
     this.baselineManifest = null;
@@ -336,13 +337,17 @@ export class ShippingChain {
 
   async #ensureServer() {
     if (this.server) return;
-    await new Promise((resolve) => {
-      this.server = net.createServer((sock) => this.#accept(sock));
-      this.server.listen(...daemonListenArgs(), () => {
-        this.port = daemonEndpointLua(this.server);
-        resolve();
-      });
-    });
+    const server = net.createServer((sock) => this.#accept(sock));
+    this.server = server;
+    await new Promise((resolve) => server.listen(...daemonListenArgs(), resolve));
+    // close() during the listen could not stop a server that was not yet
+    // listening (it listens once its address resolves): stop it here
+    if (this.disposed) {
+      if (this.server === server) this.server = null;
+      await new Promise((resolve) => server.close(resolve));
+      return;
+    }
+    this.port = daemonEndpointLua(server);
   }
 
   #accept(sock) {
@@ -955,6 +960,11 @@ export class ShippingChain {
 
   /** Boot the chain on a full source. Body must be \par-line addressable. */
   async open(source, { labelSeed, contents, seedFiles, baselineIdentity = null, inputState = null } = {}) {
+    // A chain closed before or while it opens starts nothing: close() came
+    // first and will not run again, so a server or root started after it
+    // would outlive the engine (a reboot's open raced engine.close() and
+    // left a checkpoint lualatex and the server holding the host process).
+    this.#refuseIfClosed();
     // Generation directory names restart at zero with each server process.
     // Remove an older chain's private branches before Lua creates this
     // chain's branches, otherwise viewer SVGs or partially written outputs
@@ -967,7 +977,9 @@ export class ShippingChain {
       }
     }
     await ensureShim(this.workDir);
+    this.#refuseIfClosed();
     await this.#ensureServer();
+    this.#refuseIfClosed();
     if (inputState) this.#commitInputStage(this.#stageInputState(inputState));
     const bounds = documentBounds(source);
     if (!bounds.hasBegin) throw new Error('shipping chain needs \\begin{document}');
@@ -1441,7 +1453,22 @@ export class ShippingChain {
     };
   }
 
-  async close() {
+  #refuseIfClosed() {
+    if (!this.disposed) return;
+    const err = new Error('shipping chain closed');
+    err.shippingClosed = true;
+    throw err;
+  }
+
+  /** Once: a second call (the engine's close after a reboot or a retire
+   * closed the same chain) waits for the first instead of signalling the
+   * root's process group again, whose id may belong to another group by then. */
+  close() {
+    this.closing ??= this.#close();
+    return this.closing;
+  }
+
+  async #close() {
     this.disposed = true;
     clearTimeout(this.waveDeadlineTimer);
     this.waveDeadlineTimer = null;

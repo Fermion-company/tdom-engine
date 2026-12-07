@@ -498,12 +498,13 @@ export function makeShippingChain(engine, queueShipBoot) {
 }
 
 export async function bootShipping(engine, { makeShipping, paginateNow, computeToc, shipUpdate }) {
-  if (!engine.shipping || engine.mode !== 'structured' || engine.shipBooting) return;
+  if (!engine.shipping || engine.mode !== 'structured' || engine.shipBooting || engine.closed) return;
   engine.shipBooting = true;
   // shipUpdate only populates this while shipBooting is true. Reset it
   // before the first await so a mutation arriving during close/open cannot
   // be erased by the boot that it supersedes.
   engine.shipPendingInputChanges = null;
+  let begun = null;
   try {
     const text = engine.store.get(engine.file);
     const sourceGeneration = engine.canonical.sourceMatches(text)
@@ -553,6 +554,9 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
       const previous = engine.shipping;
       engine.shipping = makeShipping();
       await previous.close().catch(() => {});
+      // engine.close() during that wait closed the chain made above, which
+      // has started nothing yet: the boot ends with the engine
+      if (engine.closed) return;
     }
     engine.shipStale = false;
     engine.shipGenRev.clear();
@@ -561,6 +565,7 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
     engine.shipGenSnapshot?.set(0, snapshot.snapshotId);
     const chain = engine.shipping;
     const attempt = beginShippingAttempt(engine, chain, snapshot);
+    begun = { chain, attempt };
     await engine.shipping.open(inputState.source, {
       labelSeed,
       contents: toc.contents,
@@ -570,6 +575,17 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
     });
     engine.shipBootedFor = snapshot.preHash;
   } catch (err) {
+    if (err?.shippingClosed) {
+      // Closed while it opened (the engine's close, a retire, a teardown or
+      // a document reset), so it started nothing: not a failed baseline. Let
+      // the attempt go so the boot timer does not wait on it.
+      if (begun && !begun.chain.bootAttempt?.settled) {
+        begun.chain.bootAttempt.settled = true;
+        neutralAttempt(engine, begun.attempt, 'baseline-attempt-chain-closed');
+      }
+      engine.shipBootedFor = null;
+      return;
+    }
     engine.diagnostics.push('shipping boot failed: ' + err.message);
     const chain = engine.shipping;
     const attempt = chain?.bootAttempt;
@@ -588,7 +604,7 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
     engine.shipBooting = false;
     const pending = engine.shipPendingInputChanges;
     engine.shipPendingInputChanges = null;
-    if (pending) shipUpdate(pending.text, pending.projectInputChanges);
+    if (pending && !engine.closed) shipUpdate(pending.text, pending.projectInputChanges);
     // The grid pass (docs/03) waits out the bootstrap; wake it now.
     void engine.maintainGrid?.();
   }
