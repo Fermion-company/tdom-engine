@@ -1,9 +1,10 @@
-// tex64-internal #131 (not handled, as in ca21f57): a block whose argument
-// took the token that closed its box or environment (`\include` typed on the
-// line before `\end{figure}` reads `\end` as its file) is shown as TeX
-// typesets it, with every later block inside the box. The hold that kept the
-// last version of such a block was taken out (Astra audits 2–7). These are
-// the documents of those audits that must show as LuaLaTeX prints them: a box
+// tex64-internal #131 (as in ca21f57): a block whose argument took the token
+// that closed its box or environment (`\include` typed on the line before
+// `\end{figure}` reads `\end` as its file) is shown as TeX typesets it, with
+// every later block inside the box. (The letters typed after it, which fail:
+// tests/name-run.test.js.) The hold that kept the last version of such a
+// block was taken out (Astra audits 2–7). These are the documents of those
+// audits that must show as LuaLaTeX prints them: a box
 // or an environment that blocks open and close on purpose, and blocks that
 // end inside a list at a different depth than before.
 import { test } from 'node:test';

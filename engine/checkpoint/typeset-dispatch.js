@@ -2,6 +2,7 @@ import { carriedConditionals } from './closure.js';
 import { performance } from 'node:perf_hooks';
 import { fnv1a } from '../hash.js';
 import { stripComments } from './safety.js';
+import { noteAcceptedVersion } from './name-run.js';
 
 // Float environments by name, for a block whose galley has not shown its
 // floats yet (holdsFloats below).
@@ -155,6 +156,9 @@ export async function typesetBlock(engine, idx, callbacks) {
   try {
     const galley = await jobBlock(idx);
     block.closure = { closed: true, reason: null, at: block.text.length, native: true };
+    // (a version that left a group open while a command name was typed:
+    // name-run.js)
+    noteAcceptedVersion(engine, block, galley);
     engine.chainTimeouts = 0;
     TRACE?.('in-chain', T0);
     return galley;

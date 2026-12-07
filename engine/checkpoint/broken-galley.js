@@ -1,12 +1,14 @@
-export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBlock, stateJobBody }) {
+// `base`: the version to hold instead of block.galley (name-run.js)
+export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBlock, stateJobBody, base = null }) {
   const block = engine.blocks[idx];
-  if (block.galley?.state) {
+  const held = base ?? block.galley;
+  if (held?.state) {
     await jobBlock(idx, {
       id: block.id + '@state',
-      body: stateJobBody({ state: block.galley.state, labels: block.galley.labels ?? [] }),
+      body: stateJobBody({ state: held.state, labels: held.labels ?? [] }),
     });
-    const kept = { ...block.galley, tdomStale: true };
-    kept.tdomKeptOf = block.galley.tdomKeptOf ?? block.galley; // the galley this copy stands for
+    const kept = { ...held, tdomStale: true };
+    kept.tdomKeptOf = held.tdomKeptOf ?? held; // the galley this copy stands for
     delete kept.tdomColdPreview; // the held copy is no longer a preview (docs/10 §10.4b)
     delete kept.tdomEarlyRender; // nor rendered for its text
     delete kept.tdomRenderPrelude;

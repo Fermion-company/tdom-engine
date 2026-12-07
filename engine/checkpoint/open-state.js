@@ -61,6 +61,7 @@ export function resetOpenState(engine, text, file) {
   // every /open stacked the previous document's SVG chunks, poison marks
   // and file watchers into the process for its whole lifetime
   engine.chunks = makeChunkMap();
+  engine.groupBase = null; // (name-run.js)
   engine.hfBandTop = 0; // (no band in the new map: canonical-arrival.js pruneFurniture)
   engine.unsafeBodyBlocks = new Map();
   engine.preGate = null;

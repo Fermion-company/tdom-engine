@@ -505,7 +505,11 @@ isolated compile の dormant absorb には暴走上限（fires > 50）があり�
 
 ## 10.10 render、shipping、canonical
 
-**引数に `\end` を取られて開いたままの環境は未対応（#131、ca21f57 と同じ）。** `\include` を `\end{figure}` の前の行に打ちかけると `\end` が引数になり、TeX はエラーを出さずに図の箱を開いたまま、後ろの block を全部その箱へ組む。仮の紙面は ca21f57 と同じく TeX の組んだとおりに出す。そうした block を保留して前の版を出し続ける仕組み（`open-ends.js`、daemon の `\end` の計数と終わりの group の深さ、`block.lastNative`）は、保留を解いた後の block に定義の変更が届かない、開いている最中の undo で保留が残るといった問題が監査で残ったので外した（Astra 監査 2〜7）。
+**引数に `\end` を取られて開いたままの環境（#131）。** `\include` を `\end{figure}` の前の行に打ちかけると `\end` が引数になり、TeX はエラーを出さずに図の箱を開いたまま、後ろの block を全部その箱へ組む。LuaLaTeX が受け付けた版は ca21f57 と同じく TeX の組んだとおりに出す（マクロがわざと開く箱と区別できない）。そうした block を保留して前の版を出し続ける仕組み（`open-ends.js`、daemon の `\end` の計数と終わりの group の深さ、`block.lastNative`）は、保留を解いた後の block に定義の変更が届かない、開いている最中の undo で保留が残るといった問題が監査で残ったので外した（Astra 監査 2〜7）。
+
+その先の文字（`\includeg` …）はエラーになり、失敗した block は最後に受け付けた版、つまり `\include` の版を持ち続ける。その exit state は打鍵ごとに変わらないので、後ろの block はコマンドと引数を打ち終えるまで（数秒）組み直されなかった。これを `name-run.js` が扱う。daemon は JOB の始まりと終わりの group の深さの差を `tdomGroupDelta` で返し、`typeset-dispatch.js` は受け付けた版に `tdomSourceText` を付けて `noteAcceptedVersion()` に渡す。差が 0 でない版が差 0 の版の後に来て、2 つのテキストが 1 か所の control word（`\` と英字の並び、または無し）だけ違うとき、その差 0 の版とその時点の chunk を `engine.groupBase` に覚える（1 block だけ。その block で差 0 の版が受け付けられるか、別の block の編集が受け付けられたら忘れる）。block が失敗したとき（`#brokenBlockGalley()`、deferred・frozen とも）、持っている版がその差 0 でない版（かその写し）で、いまのテキストも覚えた版と 1 か所の control word だけ違い、受け付けたテキストそのものではないなら、`heldBeforeName()` が差 0 の版を返し、`brokenBlockGalley()` はその版の state で `@state` を流してその版を保持する。galley の identity が変わるので後ろの block は walk で組み直され、`restoreBaseChunks()` がその版の chunk を戻すので紙面の公開も止まらない。受け付けた版はどれも置き換えない。
+
+対象外：`\include` を打った 1 打鍵（受け付けた版なので TeX のとおり出る。次の文字で戻る）。`\include ` のように名前の後の文字まで受け付けられた版（覚えた版を忘れる）。名前の途中の失敗が一度も walk に来ないうちに、名前の後の空白・`{`・`[` まで打ち進んで失敗した場合（打鍵がまとまって届いたとき）。isolated rescue（`rescue-block.js`）に回った失敗。差 0 の版の chunk がまだ描かれていなかった場合（その間は直前の完成した紙面を保持する）。
 
 `sourceClosure()` は `\loop\if...\repeat` の条件終端を認識する。字句的に閉じていないソースは `closure-deferred` として resident のブロック・紙面を保持するが、最新 `srcRev` の canonical を display cadence で必ず予約する。これには `external-include` も含む。字句解析ではマクロ定義と実行を完全に区別できないため、正否とエラーは LuaLaTeX が決める。保留中の旧ブロック範囲は直接編集へ渡さず、旧紙面を現在のソースとして検証・cropしない。canonical の `runningRev`・`scheduledRev`・`fallbackReason` で予約と実行の対象を確認できる。エラー終了時の部分PDFは採用せず、最後に成功したPDFと世代を保持する。
 

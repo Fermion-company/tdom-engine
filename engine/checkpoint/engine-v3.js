@@ -81,6 +81,7 @@ import { indexBlock, unindexBlock } from './block-index.js';
 import { rescueCacheKey, rescueBaseKey, isoCacheGet, isoCacheSet } from './rescue-cache.js';
 import { IsoDiskCache } from './iso-disk-cache.js';
 import { brokenBlockGalley as brokenBlockGalleyHelper } from './broken-galley.js';
+import { heldBeforeName, restoreBaseChunks } from './name-run.js';
 import { sourceClosure } from './closure.js';
 import { mayCaptureNativeBlock, mayNeedRender, releaseRenderHold } from './render-hold.js';
 import { collectFrozenBlockIds, collectFrozenBlocks } from './frozen-blocks.js';
@@ -1405,10 +1406,16 @@ export class CheckpointEngine {
    * tdomFrozen marks both shapes so referees (fuzz) can scope the equation. */
   async #brokenBlockGalley(idx, frozen = true, deferred = false) {
     await this.#restoreInput(idx);
-    return brokenBlockGalleyHelper(this, idx, frozen, deferred, {
+    // a command name typed into the block: the version from before it, when
+    // the one it would keep left a group open (name-run.js, #131)
+    const base = heldBeforeName(this, idx);
+    const kept = await brokenBlockGalleyHelper(this, idx, frozen, deferred, {
       jobBlock: (i, override) => this.#jobBlock(i, override),
       stateJobBody: (iso) => this.#stateJobBody(iso),
+      base: base?.galley ?? null,
     });
+    if (base) restoreBaseChunks(this, base);
+    return kept;
   }
 
   #needsRescue(text, structuralSinks = []) {
