@@ -4,6 +4,7 @@ import { documentBounds } from '../segmenter.js';
 import { isPathInside, resolveProjectInput } from '../project-inputs.js';
 import { stripComments } from './safety.js';
 import { inlineLiteral } from '../edit-regions.js';
+import { collectDefinitions } from './structural-aliases.js';
 
 // Environments that drive TeX's page builder themselves (own \output,
 // column balancing against \vsize) or that MUST break across real pages
@@ -37,11 +38,139 @@ import { inlineLiteral } from '../edit-regions.js';
 // Astra 14).
 const OUTPUT_HIJACK_RE =
   /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
-// ... except at [H]: float.sty's and rotfloat's \@HHfloat set the box where
-// it stands, past the capture, and turn it there; the resident harvest drew
-// its glyphs unturned (rotfloat's [H] sidewaysfigure: its caption lay along
-// the page, tex64-internal #147). The rescue shows its real pixels.
-const INLINE_SIDEWAYS_RE = /\\begin\{sideways(?:figure|table)\*?\}\s*\[[^\]]*H/;
+
+// ---------------------------------------------------------------------------
+// ... but only a sideways float that is provably an ordinary float. At [H]
+// float.sty's and rotfloat's \@HHfloat set the box where it stands, past the
+// capture, and turn it there; the resident harvest drew its glyphs unturned
+// (its caption lay along the foot of the page, tex64-internal #147). The H
+// need not be on the line: \floatplacement{figure}{H} makes it the default,
+// and a wrapper environment or macro passes it (Astra 24). The capture takes
+// a sidewaysfigure or sidewaystable (or starred) only when
+// - the block writes it as \begin{sideways…} outside every group and
+//   environment of the block, with no placement or a literal one of t, b, p,
+//   h and !, and
+// - nothing in the document can make its placement or the environment other
+//   than rotating's: no \floatplacement, \restylefloat, \newfloat,
+//   \SetupFloatingEnvironment, \floatsetup, \setfloatlocations …, no fps@ or
+//   float internals, no floatrow or endfloat, no options to rotating or
+//   rotfloat but those that fix the turn, and the environments named nowhere
+//   else (a wrapper, a redefinition: anywhere in the preamble or the
+//   project's packages, outside \begin and \end in the body).
+// Every other sideways float, and every block that uses a wrapper of one (the
+// sink structural-aliases.js finds, or a preamble definition that names one),
+// is rescued, as ca21f57 rescued them all; the rescue shows its real pixels.
+const SIDEWAYS_OPEN_RE = /\\begin\s*\{sideways(?:figure|table)\*?\}/g;
+const SIDEWAYS_BEGIN_END_RE = /\\(?:begin|end)\s*\{sideways(?:figure|table)\*?\}/g;
+const SIDEWAYS_NAME_RE = /sideways(?:figure|table)|\\@x?rot(?:dbl)?float(?![A-Za-z@])|rotfloat@/;
+const SIDEWAYS_SINKS = new Set(['sidewaysfigure', 'sidewaystable', 'sidewaysfigure*', 'sidewaystable*']);
+const FLOAT_SETUP_RE =
+  /\\(?:floatplacement|restylefloat|floatstyle|newfloat|DeclareFloatingEnvironment|SetupFloatingEnvironment|floatsetup|setfloatlocations|DeclareNewFloatType|DeclareDelayedFloatFlavor|@float|@xfloat|@dblfloat|@xdblfloat|end@float|end@dblfloat|@HHfloat|@float@HH|float@[A-Za-z@]*)(?![A-Za-z@])|fps@/;
+const PACKAGE_LOAD_RE = /\\(?:usepackage|RequirePackage(?:WithOptions)?)\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}/g;
+// (rotating's own options: the turn and the messages; anything else goes on
+// to graphicx)
+const ROTATING_OPTIONS = new Set('clockwise counterclockwise anticlockwise figuresleft figuresright quiet log chatter'.split(' '));
+
+/** What the preamble and the project's packages say of sideways floats:
+ * whether they leave rotating's environments as they are (`ordinary`), and
+ * the environments and commands they define that name one (`wrapRe`, which
+ * finds a use of them in a block). */
+export function sidewaysPreamble(preamble, packages = '') {
+  const text = stripComments(`${preamble}\n${packages}`);
+  let ordinary = !FLOAT_SETUP_RE.test(text) &&
+    !/\\PassOptionsToPackage\s*\{[^}]*\}\s*\{[^}]*\b(?:rotating|rotfloat)\b/.test(text);
+  for (const match of text.matchAll(PACKAGE_LOAD_RE)) {
+    const names = match[2].split(',').map((name) => name.trim());
+    if (names.some((name) => name === 'floatrow' || name === 'endfloat')) ordinary = false;
+    if (match[1] && names.some((name) => name === 'rotating' || name === 'rotfloat') &&
+        match[1].split(',').some((option) => option.trim() && !ROTATING_OPTIONS.has(option.trim()))) ordinary = false;
+  }
+  if (!SIDEWAYS_NAME_RE.test(text)) return { ordinary, wrapRe: null };
+  if (SIDEWAYS_NAME_RE.test(text.replace(PACKAGE_LOAD_RE, ' '))) ordinary = false;
+  const { defs } = collectDefinitions(text);
+  const found = new Set();
+  for (let round = 0; round < 4; round++) {
+    const uses = usesOf(found);
+    const before = found.size;
+    for (const [key, record] of defs) {
+      if (!found.has(key) && record.bodies.some((body) => SIDEWAYS_NAME_RE.test(body) || uses?.test(body))) found.add(key);
+    }
+    if (found.size === before) break;
+  }
+  return { ordinary, wrapRe: usesOf(found) };
+}
+
+// a use of the environments (env:name) and commands (\name) found
+function usesOf(keys) {
+  const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = [...keys].map((key) => key.startsWith('env:')
+    ? `\\\\begin\\s*\\{${escape(key.slice(4))}\\}`
+    : `${escape(key)}(?![A-Za-z@])`);
+  return parts.length ? new RegExp(parts.join('|')) : null;
+}
+
+// The body: nothing that sets placements or float styles, and the
+// environments named only by their \begin and \end (no \sidewaysfigure, no
+// redefinition). One answer per source text.
+let sidewaysBodyMemo = { source: null, ordinary: true };
+function sidewaysBodyOrdinary(src) {
+  if (sidewaysBodyMemo.source === src) return sidewaysBodyMemo.ordinary;
+  const bounds = documentBounds(src);
+  const body = stripComments(src.slice(bounds.body.start, bounds.body.end));
+  const ordinary = !FLOAT_SETUP_RE.test(body) && !SIDEWAYS_NAME_RE.test(body.replace(SIDEWAYS_BEGIN_END_RE, ' '));
+  sidewaysBodyMemo = { source: src, ordinary };
+  return ordinary;
+}
+
+// Whether `text` (the block up to a \begin) closes every group and
+// environment it opens: the float then stands in the block itself, not in a
+// wrapper's code or argument.
+function closesAll(text) {
+  let braces = 0;
+  let groups = 0;
+  const envs = [];
+  const control = /\\(?:(begin|end)\s*\{([^{}]*)\}|([A-Za-z@]+)|[\s\S])/y;
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '\\') {
+      control.lastIndex = i;
+      const m = control.exec(text);
+      if (!m) break;
+      if (m[1] === 'begin') envs.push(m[2].trim());
+      else if (m[1] === 'end' && envs.pop() !== m[2].trim()) return false;
+      else if (m[3] === 'begingroup' || m[3] === 'bgroup') groups++;
+      else if (m[3] === 'endgroup' || m[3] === 'egroup') groups--;
+      i = control.lastIndex;
+      continue;
+    }
+    if (text[i] === '{') braces++;
+    else if (text[i] === '}') braces--;
+    i++;
+  }
+  return braces === 0 && groups === 0 && envs.length === 0;
+}
+
+// The placement after a \begin{sideways…} that ends at `at`: none, or a
+// literal one without H. (\@ifnextchar skips spaces and one line end; an
+// empty line is a \par, and what follows it is no option.)
+function ordinaryPlacement(text, at) {
+  const space = /[ \t]*(?:\r?\n[ \t]*)?/y;
+  space.lastIndex = at;
+  space.exec(text);
+  const i = space.lastIndex;
+  if (text[i] !== '[') return true;
+  const close = text.indexOf(']', i);
+  return close > i && /^[tbph!\s]*$/.test(text.slice(i + 1, close));
+}
+
+function sidewaysNeedsRescue(live, structuralSinks, sideways, source) {
+  if (structuralSinks.some((sink) => SIDEWAYS_SINKS.has(sink)) || sideways.wrapRe?.test(live)) return true;
+  if (!SIDEWAYS_NAME_RE.test(live)) return false;
+  if (SIDEWAYS_NAME_RE.test(live.replace(SIDEWAYS_BEGIN_END_RE, ' '))) return true;
+  const opens = [...live.matchAll(SIDEWAYS_OPEN_RE)];
+  if (!opens.length) return false;
+  if (!sideways.ordinary || !sidewaysBodyOrdinary(source() ?? '')) return true;
+  return opens.some((m) => !closesAll(live.slice(0, m.index)) || !ordinaryPlacement(live, m.index + m[0].length));
+}
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -250,6 +379,7 @@ export function needsRescue(text, {
   packageText = () => '',
   structuralSinks = [],
   tocRealPage = false,
+  sideways = null,
 }) {
   const live = stripComments(text); // `% \begin{longtable}` must not cost a rescue
   const aliasNeedsRescue = structuralSinks.some((sink) => RESCUE_STRUCTURAL_SINKS.has(sink));
@@ -264,15 +394,25 @@ export function needsRescue(text, {
     // would cost one isolated compile each (570 on the 316-page sandbox);
     // queueMovedOffsets rescues only the instances that do not fit from
     // their entry offset, where the real run splits them.
-    const packageNames = collectBreakableTcolorboxNames(packageText(pre))
+    const packages = packageText(pre);
+    const packageNames = collectBreakableTcolorboxNames(packages)
       .filter((name) => !names.includes(name));
     packageBreakableRe = namesRe(packageNames);
-    tocRealPage = tocTakesRealPage(pre) || tocTakesRealPage(packageText(pre));
+    tocRealPage = tocTakesRealPage(pre) || tocTakesRealPage(packages);
+    sideways = sidewaysPreamble(pre, packages);
     breakableFor = preHash;
   }
-  const state = { breakableFor, breakableRe, packageBreakableRe, tocRealPage };
+  if (!sideways) {
+    // (a caller that keeps no state for it)
+    const src = source() ?? '';
+    const b = documentBounds(src);
+    const pre = src.slice(b.preamble.start, b.preamble.end);
+    sideways = sidewaysPreamble(pre, packageText(pre));
+  }
+  const state = { breakableFor, breakableRe, packageBreakableRe, tocRealPage, sideways };
   if (tocRealPage && TOC_RE.test(live)) return { needs: true, ...state };
-  if (aliasNeedsRescue || OUTPUT_HIJACK_RE.test(live) || INLINE_SIDEWAYS_RE.test(live) || TITLE_RE.test(live)) {
+  if (aliasNeedsRescue || OUTPUT_HIJACK_RE.test(live) || sidewaysNeedsRescue(live, structuralSinks, sideways, source) ||
+      TITLE_RE.test(live)) {
     return { needs: true, ...state };
   }
   return { needs: breakableRe ? breakableRe.test(live) : false, ...state };

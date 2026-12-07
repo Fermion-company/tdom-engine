@@ -331,6 +331,23 @@ PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
 \end{sidewaysfigure}
 
 Aftermark ${said(2)}Lastend.`), ['Firstend', '@Copper', '@Windmark', 'Lastend']],
+  // ... and so is one made [H] another way than on its line: by
+  // \floatplacement, or by a wrapper environment or macro (Astra 24)
+  ...[
+    ['made [H] by \\floatplacement', '\\floatplacement{figure}{H}', (fig) => fig],
+    ['in an [H] wrapper environment', '\\newenvironment{rotfig}{\\begin{sidewaysfigure}[H]}{\\end{sidewaysfigure}}',
+      (fig) => fig.replace(/sidewaysfigure/g, 'rotfig')],
+    ['in an [H] wrapper macro', '\\newcommand{\\rotfig}[1]{\\begin{sidewaysfigure}[H]#1\\end{sidewaysfigure}}',
+      (fig) => fig.replace('\\begin{sidewaysfigure}', '\\rotfig{').replace('\n\\end{sidewaysfigure}', '}')],
+  ].map(([name, preamble, use]) => [`a sidewaysfigure of rotfloat ${name}`, said19('article', 'rotfloat', String.raw`Beforemark ${said(2)}Firstend.
+
+${use(String.raw`\begin{sidewaysfigure}
+\centering
+\begin{tabular}{lr}Windmark & 32\\Rainmark & 54\end{tabular}
+\caption{Copper measurements}
+\end{sidewaysfigure}`)}
+
+Aftermark ${said(2)}Lastend.`).replace('\\begin{document}', `${preamble}\n\\begin{document}`), ['Firstend', '@Copper', '@Windmark', 'Lastend']]),
   // a [p] figure still waits when the figure* the columns left arrives: the
   // figure* waits behind it, and the end of the document gives both a float
   // page, in their order

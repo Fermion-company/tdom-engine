@@ -1481,8 +1481,10 @@ export class CheckpointEngine {
       packageText: (preamble) => projectPackageText(preamble, this),
       structuralSinks,
       tocRealPage: this._tocRealPage === true,
+      sideways: this._sideways ?? null,
     });
     this._tocRealPage = result.tocRealPage === true;
+    this._sideways = result.sideways;
     if (result.breakableFor !== this._breakableFor) this._breakableFor = result.breakableFor;
     if (result.breakableRe !== this._breakableRe) this._breakableRe = result.breakableRe;
     if (result.packageBreakableRe !== this._packageBreakableRe) this._packageBreakableRe = result.packageBreakableRe;

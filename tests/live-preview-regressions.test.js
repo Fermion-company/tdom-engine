@@ -297,6 +297,58 @@ test('structural alias rescue is limited to sinks that need an isolated real pag
   );
 });
 
+// tex64-internal #147 (Astra 24): the float capture takes a sidewaysfigure or
+// sidewaystable only when it is provably an ordinary float; one made [H]
+// another way than on its own line (\floatplacement, a wrapper) is set and
+// turned where it stands, past the capture, and is rescued as ca21f57 did
+test('a sideways float goes to the float capture only when it is provably an ordinary float', () => {
+  const fig = (open = '\\begin{sidewaysfigure}', close = '\\end{sidewaysfigure}') =>
+    `${open}\n\\centering\n\\caption{Copper}\n${close}`;
+  const cases = [
+    // [name, preamble, block, rescued, body before the block]
+    ['no placement', '\\usepackage{rotating}', fig(), false],
+    ['rotfloat, no placement', '\\usepackage{rotfloat}', fig(), false],
+    ['[!tbp] sidewaystable', '\\usepackage{rotfloat}', fig('\\begin{sidewaystable}[!tbp]', '\\end{sidewaystable}'), false],
+    ['starred', '\\usepackage{rotating}', fig('\\begin{sidewaysfigure*}', '\\end{sidewaysfigure*}'), false],
+    ['figuresleft', '\\usepackage[figuresleft]{rotating}', fig(), false],
+    ['an [H] in a comment', '\\usepackage{rotfloat}', '\\begin{sidewaysfigure}% [H]\n\\caption{Copper}\n\\end{sidewaysfigure}', false],
+    ['[H]', '\\usepackage{rotfloat}', fig('\\begin{sidewaysfigure}[H]'), true],
+    ['[!H]', '\\usepackage{rotfloat}', fig('\\begin{sidewaysfigure}[!H]'), true],
+    ['[Hp]', '\\usepackage{rotfloat}', fig('\\begin{sidewaysfigure}[Hp]'), true],
+    ['[H] on the next line', '\\usepackage{rotfloat}', fig('\\begin{sidewaysfigure}\n  [H]'), true],
+    ['\\floatplacement{figure}{H}', '\\usepackage{rotfloat}\n\\floatplacement{figure}{H}', fig(), true],
+    ['\\floatplacement{table}{H}', '\\usepackage{rotfloat}\n\\floatplacement{table}{H}', fig(), true],
+    ['\\floatplacement in the body', '\\usepackage{rotfloat}', fig(), true, '\\floatplacement{figure}{H}\n\nText.\n\n'],
+    ['in a group setting \\floatplacement', '\\usepackage{rotfloat}',
+      `{\\floatplacement{table}{H}\n${fig('\\begin{sidewaystable}', '\\end{sidewaystable}')}}`, true],
+    ['in another environment', '\\usepackage{rotating}', `\\begin{center}${fig()}\\end{center}`, true],
+    ['\\restylefloat', '\\usepackage{rotfloat}\n\\floatstyle{boxed}\\restylefloat{figure}', fig(), true],
+    ['\\fps@figure', '\\usepackage{rotating}\n\\makeatletter\\def\\fps@figure{H}\\makeatother', fig(), true],
+    ['an option for graphicx', '\\usepackage[draft]{rotating}', fig(), true],
+    ['\\newenvironment wrapper', '\\usepackage{rotfloat}\n\\newenvironment{rotfig}{\\begin{sidewaysfigure}[H]}{\\end{sidewaysfigure}}',
+      '\\begin{rotfig}\\caption{Copper}\\end{rotfig}', true],
+    ['\\NewDocumentEnvironment wrapper', '\\usepackage{rotfloat}\n\\NewDocumentEnvironment{rotfig}{O{H}}{\\begin{sidewaysfigure}[#1]}{\\end{sidewaysfigure}}',
+      '\\begin{rotfig}\\caption{Copper}\\end{rotfig}', true],
+    ['wrapper of a starred one', '\\usepackage{rotfloat}\n\\newenvironment{rotfig}{\\begin{sidewaysfigure*}}{\\end{sidewaysfigure*}}',
+      '\\begin{rotfig}\\caption{Copper}\\end{rotfig}', true],
+    ['wrapper macro', '\\usepackage{rotfloat}\n\\newcommand{\\rotfig}[1]{\\begin{sidewaysfigure}[H]#1\\end{sidewaysfigure}}',
+      '\\rotfig{\\caption{Copper}}', true],
+    ['wrapper macro of the command form', '\\usepackage{rotfloat}\n\\newcommand{\\rotfig}[1]{\\sidewaysfigure#1\\endsidewaysfigure}',
+      '\\rotfig{\\caption{Copper}}', true],
+    ['direct use where a wrapper is defined', '\\usepackage{rotfloat}\n\\newenvironment{rotfig}{\\begin{sidewaysfigure}[H]}{\\end{sidewaysfigure}}',
+      fig(), true],
+    ['a figure where a wrapper is defined', '\\usepackage{rotfloat}\n\\newenvironment{rotfig}{\\begin{sidewaysfigure}[H]}{\\end{sidewaysfigure}}',
+      '\\begin{figure}[t]\\caption{Copper}\\end{figure}', false],
+  ];
+  for (const [name, preamble, block, rescued, before = ''] of cases) {
+    const body = `\n${before}${block}\n`;
+    const source = `\\documentclass{article}\n${preamble}\n\\begin{document}${body}\\end{document}\n`;
+    const structuralSinks = [...new Set(classifyStructuralAliases(preamble, body).uses.flatMap((use) => use.sinks ?? []))];
+    const result = needsRescue(block, { preHash: `sideways ${name}`, breakableFor: null, breakableRe: null, source: () => source, structuralSinks });
+    assert.equal(result.needs, rescued, name);
+  }
+});
+
 test('ordinary isolated rescue still reuses the loaded preamble checkpoint', () => {
   const checkpoint0 = { name: 'loaded-preamble-checkpoint' };
   const block = { id: 'b1', text: 'ordinary paragraph', pageOffset: 20 };
