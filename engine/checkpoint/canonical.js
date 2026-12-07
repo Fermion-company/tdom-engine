@@ -2454,10 +2454,8 @@ export class CanonicalRenderer {
       const again = await ask(pages);
       // (marked: the copy has no record of a word a form draws and answers
       // with whatever holds the point, so the click handler takes the answer
-      // only where the word printed there is on the line it lands on and the
-      // copy records that line at the word, server.js /synctex and
-      // copyLinesAtWords; a running letterhead's word got \newpage: Astra r11,
-      // and a body line naming it too: Astra r12)
+      // only where the copy shows the line printed the word there, server.js
+      // /synctex and copyLineEvidence; Astra r11–r13)
       return again && this.#projectSourceFile(again.file) ? { ...again, viaCopy: true } : hit;
     } catch {
       return null;
@@ -2496,23 +2494,30 @@ export class CanonicalRenderer {
   }
 
   /**
-   * For each printed word (a pdftotext box in displayed coordinates, and
-   * `next`, the box printed after it on its line), the source lines the
-   * SyncTeX copy without form sheets (reverseSync's `viaCopy` answers)
-   * records at it: the glue before the word and the glue up to `next` (each
-   * made where TeX read that space) and math on its baseline. A glyph run's
-   * record (`x`) only repeats the line of the record before it (the glue, a
-   * font kern made at the paragraph's end), so it names no line; it shows the
-   * word is typeset on the page. Empty for a word inside which no glyph run
-   * ends: what a form draws has no record in the copy, and the records around
-   * it are those of whatever placed the form (a running head's are the output
-   * routine's, on the line the page broke at). Null when the copy or the page
-   * cannot be read, or the page is turned.
+   * What the SyncTeX copy without form sheets (reverseSync's `viaCopy`
+   * answers) records at a printed word (a pdftotext box in displayed
+   * coordinates; `next`, the box printed after it on its line), for the click
+   * handler to check the copy's answer against (server.js /synctex):
+   * - `typeset`: a glyph run ends inside the word. What a form draws has no
+   *   record in the copy (the records around it are whatever placed the form).
+   * - `before`, `after`: the lines of the glue (or math) ending where the word
+   *   starts, and of the first after it, up to `next`. TeX gives a space the
+   *   line it read it on: the one after a word is read on the word's line, the
+   *   one before on the line of the word before it (the end of the line
+   *   before, for a word that starts its line). Only records in an hbox that
+   *   holds the word count. A glyph run's record (`x`) repeats the line of the
+   *   record before it (a glue, a font kern made at the paragraph's end), and
+   *   a kern's is not where it is read, so neither names a line.
+   * - `pageBreak`: the line of the sheet's outermost box. The output routine
+   *   makes the page box, and everything it sets (a running head or foot, as
+   *   text or around a form), on the line TeX was reading when it broke the
+   *   page, so on this page that line is no evidence for any word.
+   * Null when the copy or the page cannot be read, or the page is turned.
    */
-  async copyLinesAtWords({ id, page, words } = {}) {
-    if (!Number.isInteger(page) || page < 1 || !Array.isArray(words) || !words.length ||
-        !words.every(({ word } = {}) => word && [word.left, word.top, word.right, word.bottom].every(Number.isFinite) &&
-          word.right > word.left && word.bottom > word.top)) return null;
+  async copyLineEvidence({ id, page, word, next = null } = {}) {
+    if (!Number.isInteger(page) || page < 1 || !word ||
+        ![word.left, word.top, word.right, word.bottom].every(Number.isFinite) ||
+        !(word.right > word.left && word.bottom > word.top)) return null;
     const cur = this.#acquireGeneration(id);
     if (!cur) return null;
     try {
@@ -2529,30 +2534,63 @@ export class CanonicalRenderer {
       const sheet = await cur.copySheets.get(page);
       if (!sheet || cur.filesDeleted) return null;
       // (records are TeX's position after the node: a glyph run's ends at its
-      // last glyph's right edge, a glue's at the start of what follows it)
+      // last glyph's right edge, a glue's at the start of what follows it; an
+      // hbox's is its left end on the baseline)
       const tolerance = 0.5, scale = 72 / 72.27 / 65536;
-      const spans = words.map(({ word, next }) => ({
-        // (a baseline lies in the lower half of the word's box)
-        ...word, lower: word.top + (word.bottom - word.top) / 2,
-        end: Number.isFinite(next?.left) && next.left > word.right ? next.left : word.right,
-        printed: false, found: new Map(),
-      }));
+      const shown = (h, v) => syncTeXResultToDisplayed({ x: (h + sheet.originX) * scale, y: (v + sheet.originY) * scale },
+        paper, transform);
+      const location = (tag, line) => {
+        const file = sheet.inputs.get(Number(tag));
+        return file ? { file: this.#logicalInputPath(cur, file), line: Number(line) } : null;
+      };
+      // (a baseline lies in the lower half of the word's box)
+      const lower = word.top + (word.bottom - word.top) / 2;
+      const end = Number.isFinite(next?.left) && next.left > word.right ? next.left : word.right;
+      const middle = { x: (word.left + word.right) / 2, y: lower };
+      const stack = [], before = [], after = [];
+      let pageBreak, typeset = false;
       for (const row of sheet.lines) {
-        const record = /^([xg$])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+)$/.exec(row);
-        if (!record) continue;
-        const [, kind, tag, line, h, v] = record;
-        const at = syncTeXResultToDisplayed({ x: (Number(h) + sheet.originX) * scale, y: (Number(v) + sheet.originY) * scale },
-          paper, transform);
-        for (const span of spans) {
-          if (!(at.y >= span.lower && at.y <= span.bottom + tolerance)) continue;
-          const inside = at.x > span.left + tolerance && at.x <= span.right + tolerance;
-          if (kind === 'x' && inside) span.printed = true;
-          if (kind === 'x' || at.x < span.left - tolerance || at.x > (kind === 'g' ? span.end : span.right) + tolerance) continue;
-          const file = sheet.inputs.get(Number(tag));
-          if (file) span.found.set(`${tag}:${line}`, { file: this.#logicalInputPath(cur, file), line: Number(line) });
+        if (row === ')' || row === ']') {
+          stack.pop();
+          continue;
         }
+        const box = /^([[(hv])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+):(-?\d+),(-?\d+),(-?\d+)$/.exec(row);
+        if (box) {
+          const [, kind, tag, line] = box, [h, v, width, height, depth] = box.slice(4).map(Number);
+          if (pageBreak === undefined) pageBreak = location(tag, line);
+          if (kind === '(') {
+            const corners = [shown(h, v - height), shown(h + width, v + depth)];
+            stack.push({
+              left: Math.min(corners[0].x, corners[1].x), right: Math.max(corners[0].x, corners[1].x),
+              top: Math.min(corners[0].y, corners[1].y), bottom: Math.max(corners[0].y, corners[1].y),
+            });
+          } else if (kind === '[') stack.push(null); // (what a vbox holds directly is vertical)
+          continue;
+        }
+        const record = /^([xg$])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+)$/.exec(row);
+        const holder = stack.at(-1);
+        if (!record || !holder) continue;
+        const at = shown(Number(record[4]), Number(record[5]));
+        if (!(at.y >= lower && at.y <= word.bottom + tolerance)) continue;
+        if (!(middle.x >= holder.left - tolerance && middle.x <= holder.right + tolerance &&
+              middle.y >= holder.top - tolerance && middle.y <= holder.bottom + tolerance)) continue;
+        if (record[1] === 'x') {
+          if (at.x > word.left + tolerance && at.x <= word.right + tolerance) typeset = true;
+          continue;
+        }
+        const here = { x: at.x, at: location(record[2], record[3]) };
+        if (Math.abs(at.x - word.left) <= tolerance) before.push(here);
+        else if (at.x > word.right - tolerance && at.x <= end + tolerance) after.push(here);
       }
-      return spans.map(span => span.printed ? [...span.found.values()] : []);
+      // (the first space after the word: what follows it, as a \newblock or
+      // \quad read on the next line, ends further on)
+      const first = after.reduce((least, item) => Math.min(least, item.x), Infinity);
+      return {
+        typeset,
+        before: before.map(item => item.at),
+        after: after.filter(item => item.x <= first + tolerance).map(item => item.at),
+        pageBreak: pageBreak ?? null,
+      };
     } catch {
       return null;
     } finally {

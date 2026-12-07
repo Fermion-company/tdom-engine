@@ -2680,32 +2680,17 @@ async function wordsAtPaperPoint({ renderer, page, x, y, id }) {
     prevPoint: center(line[at - 1]), nextPoint: center(line[at + 1]),
   };
 }
-// The printed word at a point on the canonical paper, first, then every
-// other word printed on the page with the same text, each with the word
-// printed after it on its line (as wordsAtPaperPoint finds them), as boxes.
-async function printedWordsAlike({ renderer, page, x, y, id }) {
+// The printed word at a point on the canonical paper and the word printed
+// after it on its line (as wordsAtPaperPoint finds them), as boxes.
+async function printedWordAt({ renderer, page, x, y, id }) {
   const boxes = (await renderer.pageTextBoxes(id).catch(() => null))?.[page - 1];
   if (!Array.isArray(boxes)) return null;
   const word = boxes.find((box) => x >= box.left - 1 && x <= box.right + 1 && y >= box.top - 1 && y <= box.bottom + 1);
   if (!word) return null;
   const mid = (box) => (box.top + box.bottom) / 2;
-  const withNext = (item) => {
-    const height = Math.max(1, item.bottom - item.top);
-    const line = boxes.filter((box) => Math.abs(mid(box) - mid(item)) < height / 2).sort((a, b) => a.left - b.left);
-    return { word: item, next: line[line.indexOf(item) + 1] ?? null };
-  };
-  const text = syncWord(word.text);
-  return [word, ...boxes.filter((box) => box !== word && syncWord(box.text) === text)].map(withNext);
-}
-// How many times a source line, as syncSourceWords reads it, holds a word
-// (a Japanese run: as a part of the line's text).
-function syncWordCount(line, word) {
-  const words = syncSourceWords(line);
-  if (!/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(word)) return words.filter((item) => item === word).length;
-  const text = words.join('');
-  let count = 0;
-  for (let at = text.indexOf(word); word && at >= 0; at = text.indexOf(word, at + word.length)) count++;
-  return count;
+  const height = Math.max(1, word.bottom - word.top);
+  const line = boxes.filter((box) => Math.abs(mid(box) - mid(word)) < height / 2).sort((a, b) => a.left - b.left);
+  return { word, next: line[line.indexOf(word) + 1] ?? null };
 }
 async function refineSyncHitByWords({ renderer, page, id, hit, context, resolveFile, sourceLine = activeSourceLine }) {
   const word = syncWord(context?.word);
@@ -3680,14 +3665,67 @@ const server = http.createServer(async (req, res) => {
       const anchor = anchors.filter(item => item.page === page).sort((a, b) => distance(a) - distance(b))[0] ??
         anchors[0] ?? null;
       const file = resolveFile(hit.file);
+      const outside = () => json(res, { error: 'source location is outside the project' }, 404);
+      // An answer of the SyncTeX copy without form sheets (canonical.js
+      // reverseSync, `viaCopy`), wherever it leads (a project line, the
+      // bibliography), is taken only where the copy shows that line printed
+      // the clicked word there; anything else is answered as before the copy
+      // was asked (404, #149). The copy shows it (canonical.js
+      // copyLineEvidence) where it typesets the word, and the space read right
+      // after the word and the one before it (unless the word starts its line:
+      // that one is the end of the line before), in an hbox that holds the
+      // click, name one line that is the answer (for the bibliography, a line
+      // of the answer's entry), that is not the line the page broke at (all
+      // the output routine sets gets that line), and that holds the word, next
+      // to one of its printed neighbours, or alone where it has none (four
+      // letters or more; a Japanese run by itself). Astra r11–r13: a letterhead
+      // drawn by a form got \newpage, a body line naming it too, or a
+      // bibliography entry; a running head typed in \fancyhead got the line
+      // holding \newpage or \clearpage when that line names it too (in \index,
+      // in a caption printed on the next page); a word starting its line got
+      // the line before, where the same word was hyphenated.
+      // `answers(line)`: the copy's line is the answer (for the bibliography,
+      // a line of the answer's entry); `lineText(line)`: its compiled source.
+      const copyConfirms = async (answers, lineText) => {
+        const words = await wordsAtPaperPoint(point);
+        const word = syncWord(words?.word);
+        const printed = word && await printedWordAt(point);
+        const evidence = printed && await renderer.copyLineEvidence({ id, page, ...printed });
+        if (!evidence?.typeset) return false;
+        const named = evidence.after[0] ?? evidence.before[0];
+        if (!named || !answers(named)) return false;
+        const same = item => item?.line === named.line && path.resolve(item.file) === path.resolve(named.file);
+        const prev = syncWord(words.prev), next = syncWord(words.next);
+        const source = syncSourceWords(lineText(named));
+        const japanese = text => /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(text);
+        const value = scoreReverseText(source, { word, prev, next });
+        if (!(value >= 2 || value === 1 && (japanese(word) || !prev && !next && word.length >= 4))) return false;
+        // (the space before the word ends a source line when the word starts
+        // the next one: then it says nothing of the word, and the space after
+        // the word must)
+        const opens = japanese(word) ? source.join('').startsWith(word) : source[0] === word;
+        const ends = !!prev && (japanese(prev) ? source.join('').endsWith(prev) : source.at(-1) === prev);
+        if (!evidence.after.length && ends) return false;
+        const sides = [...evidence.after, ...(opens ? [] : evidence.before)];
+        return sides.length > 0 && sides.every(same) && !same(evidence.pageBreak);
+      };
       if (path.resolve(hit.file) === bibliography) {
         const sources = await renderer.syncSourcesFor(id);
         if (invalidPaper()) return unavailable();
         const text = sources?.get(bibliography);
+        if (hit.viaCopy) {
+          const lines = text?.split(/\r\n?|\n/) ?? [];
+          const entry = line => JSON.stringify(text && bibliographySourceLocation(text, line));
+          const confirmed = !!text && await copyConfirms(
+            item => path.resolve(item.file) === bibliography && entry(item.line) === entry(hit.line),
+            item => lines[item.line - 1]);
+          if (invalidPaper()) return unavailable();
+          if (!confirmed) return outside();
+        }
         const location = text && bibliographySourceLocation(text, hit.line);
         if (location) return json(res, { ...location, anchor, anchors, ...(behind() && { mappedSourceRev: engine.srcRev }) });
       }
-      if (!file) return json(res, { error: 'source location is outside the project' }, 404);
+      if (!file) return outside();
 
       const context = await wordsAtPaperPoint(point);
       if (invalidPaper()) return unavailable();
@@ -3704,46 +3742,16 @@ const server = http.createServer(async (req, res) => {
         ...(mapsDisplayedPaper && { sourceLine }) };
       const refined = await refineSyncHitByWords(args).catch(() => null);
       if (invalidPaper()) return unavailable();
-      // An answer of the SyncTeX copy without form sheets (canonical.js
-      // reverseSync, `viaCopy`) is taken only where what is printed at the
-      // click is on the line the click lands on (after the refinement above),
-      // as that line was compiled: the clicked word next to one of its
-      // printed neighbours, or alone where it has none (four letters or
-      // more); a Japanese run is matched by itself (scoreReverseText). With no
-      // word at the click, or another line, the click is answered as before
-      // the copy was asked (#149, Astra r11: a running letterhead's word got
-      // \newpage; refined by the word alone, a word the letterhead shares with
-      // the body would get a body line).
+      // (a `viaCopy` answer: checked as for the bibliography above, on the line
+      // after the refinement, as that line was compiled)
       if (hit.viaCopy) {
-        const word = syncWord(context?.word);
-        const prev = syncWord(context?.prev), next = syncWord(context?.next);
-        let printed = false;
-        if (word) {
-          await renderer.syncSourcesFor(id);
-          if (invalidPaper()) return unavailable();
-          const value = scoreReverseText(syncSourceWords(sourceLine(refined?.file ?? file, refined?.line ?? hit.line)),
-            { word, prev, next });
-          printed = value >= 2 || value === 1 && (/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(word) ||
-            !prev && !next && word.length >= 4);
-        }
-        // The words alone do not say the line printed them: a running head
-        // drawn by a form, naming what a body line also names, got that body
-        // line (Astra r12). The copy must record the line at the clicked word
-        // (canonical.js copyLinesAtWords), and at no more of the page's words
-        // of that text than the line holds: SyncTeX gives what the output
-        // routine sets (a head typed in \fancyhead) the line the page broke
-        // at, and when that line names the head's words too, the two are not
-        // told apart.
-        if (printed) {
-          const alike = await printedWordsAlike(point);
-          const found = alike && await renderer.copyLinesAtWords({ id, page, words: alike });
-          if (invalidPaper()) return unavailable();
-          const target = refined?.file ?? file, line = refined?.line ?? hit.line;
-          const names = lines => lines.some(item => resolveFile(item.file) === target && item.line === line);
-          printed = !!found && names(found[0]) &&
-            found.filter(names).length <= syncWordCount(sourceLine(target, line), word);
-        }
-        if (!printed) return json(res, { error: 'source location is outside the project' }, 404);
+        await renderer.syncSourcesFor(id);
+        if (invalidPaper()) return unavailable();
+        const target = { file: refined?.file ?? file, line: refined?.line ?? hit.line };
+        const confirmed = await copyConfirms(item => item.line === target.line && resolveFile(item.file) === target.file,
+          () => sourceLine(target.file, target.line));
+        if (invalidPaper()) return unavailable();
+        if (!confirmed) return outside();
       }
       if (!behind()) {
         const line = refined?.line ?? hit.line, target = refined?.file ?? file;
