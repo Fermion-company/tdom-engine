@@ -66,15 +66,33 @@ const MACRO_DEFINITION = /^\\(?:[gex]?def|(?:re|provide|new)command\*?|DeclareRo
 const DECLARING = /^\\(?:newif|let|(?:new|provide)bool(?:ean)?|[gex]?def|(?:re|provide|new)command|DeclareRobustCommand)$/;
 // Every one of those declarations is local to the TeX group it is made in
 // (\newif and the boolean packages \let the name), unless \global or \gdef /
-// \xdef makes it. Only what the text shows to be a group is taken as one:
-// \begingroup…\endgroup, \bgroup…\egroup, an environment, and braces that
-// are no macro's argument. Braces after a control sequence, a closing brace,
-// a `]`, a `#1` or an `=` hold an argument (\AtBeginDocument{…},
-// \@ifundefined{…}{…}{…}): whether it is read in a group, later, or not at
-// all is up to the macro, so a declaration in it is taken to last (Astra 17).
+// \xdef makes it. The groups are \begingroup…\endgroup, \bgroup…\egroup,
+// an environment, a cell of an alignment, math, and braces, but for the
+// arguments of the commands below that run them where they stand. (Braces
+// after a control sequence, a closing brace, a `]`, a `#1` or an `=` hold an
+// argument.)
 const ASSIGNMENT_PREFIX = /^\\(?:global|long|protected|outer)$/;
-const ARGUMENT = Symbol('argument');
 const AFTER_ARGUMENT_TEXT = /(?:\]|#\d|=)\s*$/;
+// The text-font commands, the boxes, notes, captions and headings set their
+// arguments in a group (\textit{…\let\ifreview\iffalse…}: Astra 24). What any
+// other macro does with one (runs it in a group, later, in place, or not at
+// all) the text does not show; it is taken as a group too, the reading under
+// which no click lands elsewhere than the release's did (Astra 24).
+// These run theirs where they stand, with no group around them: the hooks,
+// the file, package and format tests, LaTeX's and etoolbox's selectors, and
+// the ifthen and xparse tests. A declaration in one belongs to the group
+// around the command, and with none, lasts (Astra 17, 21).
+const CALLER_ARGUMENT = new RegExp('^\\\\(?:AtBeginDocument|AtEndDocument|AtEndPreamble|AfterEndPreamble|AtEndOfPackage|AtEndOfClass' +
+  '|AddToHook(?:Next)?|IfFileExists|InputIfFileExists|@ifundefined|@ifpackageloaded|@ifclassloaded|@ifpackagelater' +
+  '|@ifclasslater|@ifl@t@r|(?:IfPackageLoaded|IfClassLoaded|IfFormatAtLeast|IfPackageAtLeast|IfClassAtLeast)(?:TF|T|F)' +
+  '|@firstoftwo|@secondoftwo|@firstofone|@iden|@ifnextchar|@ifstar|ifthenelse|ifbool|notbool|ifboolexpr|ifboolexpe' +
+  '|ifdef(?:macro|param|protected|ltxprotect|empty|void|strequal|string)?|ifundef' +
+  '|ifcs(?:def|undef|macro|param|protected|ltxprotect|empty|void|string|strequal)' +
+  '|ifstr(?:equal|empty)|ifblank|ifnum(?:comp|equal|greater|less|odd)|ifdim(?:comp|equal|greater|less)' +
+  '|(?:IfBoolean|IfValue|IfNoValue|IfBlank)(?:TF|T|F))$');
+// (the cells of these environments are groups too: TeX's alignment)
+const ALIGNMENT = /^(?:tabular[*xy]?|array|longtable\*?|supertabular\*?|xtabular\*?|tblr|longtblr|talltblr|tabu|longtabu|align(?:at)?\*?|flalign\*?|eqnarray\*?|gather\*?|aligned|alignedat|gathered|split|[pbBvV]?matrix|smallmatrix|cases)$/;
+const CELL_END = /^\\(?:\\|tabularnewline|cr|crcr)$/;
 // a source that declares an \if… name (only then do its groups matter)
 const DECLARES_IF = /\\(?:newif|(?:new|provide)bool(?:ean)?)(?![A-Za-z@])|\\(?:let|[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*\{?\s*\\if/;
 // An active \ifdefined, \ifprimitive or \ifx reads its operands as they are,
@@ -142,44 +160,90 @@ function operandsEnd(source, at, count) {
   return Math.min(at, source.length);
 }
 
+const DEFINITION = /\\(?:(?:re|provide|new)command\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)DocumentCommand|([gex]?def)|(let))(?![A-Za-z@])\s*\{?\s*(\\[A-Za-z@]+)/g;
+
+/**
+ * The commands the document itself defines to run an argument where they
+ * stand: a parameter outside any brace or group of the body
+ * (\newcommand\keep[1]{#1}), or a \let to such a command or to one of
+ * CALLER_ARGUMENT. (Its other commands are read as groups, like a package's.)
+ */
+function inPlaceCommands(source) {
+  const names = new Set();
+  for (const match of source.matchAll(DEFINITION)) {
+    const [text, def, alias, name] = match;
+    let at = match.index + text.length;
+    if (alias) {
+      const target = /^\s*=?\s*(\\[A-Za-z@]+)/.exec(source.slice(at))?.[1];
+      if (target && (names.has(target) || CALLER_ARGUMENT.test(target))) names.add(name);
+      continue;
+    }
+    // (past the name's brace, the argument count, default or xparse
+    // signature, or \def's parameter text, to the body)
+    at += /^\s*\}?/.exec(source.slice(at))[0].length;
+    if (def) at += /^[^{%]*/.exec(source.slice(at))[0].length;
+    else {
+      at += /^(?:\s*\[[^\]]*\])*/.exec(source.slice(at))[0].length;
+      if (/DocumentCommand/.test(text)) at = bracedEnd(source, at);
+    }
+    const end = bracedEnd(source, at);
+    if (end === at) continue;
+    const body = source.slice(at, end).replace(/(?<!\\)%[^\r\n]*/g, '');
+    let depth = -1; // (the body's own brace)
+    for (const piece of body.matchAll(/\\(?:begingroup|bgroup|endgroup|egroup)(?![A-Za-z@])|\\.|##|#\d|[{}]/g)) {
+      const [t] = piece;
+      if (t === '{' || t === '\\begingroup' || t === '\\bgroup') depth++;
+      else if (t === '}' || t === '\\endgroup' || t === '\\egroup') depth--;
+      else if (/^#\d$/.test(t) && depth === 0) {
+        names.add(name);
+        break;
+      }
+    }
+  }
+  return names;
+}
+
 // Preserve offsets so the masked text can still give editor columns. Track
 // only TeX's known delimiters; arbitrary macros can have arbitrary catcodes.
 function printingLines(source) {
   // (a group matters only to a declaration of an \if… name: a source with
   // none is read without its braces)
   const braces = DECLARES_IF.test(source);
-  const tokens = braces ? /%|\\(?:[A-Za-z@]+|[^\r\n])|[{}]/g : /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
+  const inPlace = braces ? inPlaceCommands(source) : new Set();
+  const tokens = braces ? /%|\\(?:[A-Za-z@]+|[^\r\n])|[{}&$]/g : /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
   const argument = /^\s*\{\s*([^{}]*?)\s*\}/;
   // names the document has made a conditional (true) or a macro (false) so far
   const declared = new Map();
   const isConditional = name => name.startsWith('\\if') && (declared.get(name) ??
     (IF_PRIMITIVE.test(name) || IF_SWITCH.test(name) || IF_ENGINE.has(name)));
-  // the open groups, each with what its local declarations replaced (null
-  // until it makes one), and the open arguments (ARGUMENT)
+  // the open groups and arguments: whether a declaration in one belongs to
+  // it ('group') or to the group around it ('caller'), what its local
+  // declarations replaced, the command whose argument it is, and whether it
+  // is math or an alignment's cell
   const groups = [];
+  const open = (scope, more) => groups.push({ scope, saved: null, ...more });
   const ABSENT = Symbol('absent');
   const declare = (name, conditional, global) => {
-    // (an argument's braces are no group: a declaration in one belongs to
-    // the group around it, \begingroup, an environment or bare braces,
-    // and with none open, or with \global, it lasts)
-    let owner = -1;
-    if (!global) for (let i = groups.length - 1; i >= 0 && owner < 0; i--) if (groups[i] !== ARGUMENT) owner = i;
-    if (owner < 0) {
-      for (const saved of groups) if (saved !== ARGUMENT) saved?.delete(name);
+    // (with no group open, or with \global, it lasts)
+    const owner = global ? undefined : groups.findLast(g => g.scope === 'group');
+    if (!owner) {
+      for (const g of groups) g.saved?.delete(name);
     } else {
-      const saved = groups[owner] ??= new Map();
+      const saved = owner.saved ??= new Map();
       if (!saved.has(name)) saved.set(name, declared.has(name) ? declared.get(name) : ABSENT);
     }
     declared.set(name, conditional);
   };
   const endGroup = () => {
-    const saved = groups.pop();
-    if (saved === ARGUMENT) return;
-    for (const [name, was] of saved ?? []) {
+    const g = groups.pop();
+    for (const [name, was] of g?.saved ?? []) {
       if (was === ABSENT) declared.delete(name);
       else declared.set(name, was);
     }
+    return g;
   };
+  // the control word whose arguments the scan may be reading
+  let command = null;
   // what the scan read last (to tell an argument's brace from a group's):
   // where it ended, and whether it was a control sequence that may take
   // arguments ('cs'), a closed argument ('close'), an environment's \begin
@@ -247,12 +311,35 @@ function printingLines(source) {
       // braces on the next line after \begin{document} are a group)
       const isArgument = !blankLine && (/\S/.test(before) ? AFTER_ARGUMENT_TEXT.test(before)
         : last === 'env' ? !/[\r\n]/.test(before) : last !== 'other');
-      groups.push(isArgument ? ARGUMENT : null);
+      if (!isArgument) open('group');
+      else open(CALLER_ARGUMENT.test(command) || inPlace.has(command) ? 'caller' : 'group', { command });
     } else if (token === '}') {
-      endGroup();
+      // (a brace closes math left open in it, as TeX does after its error;
+      // what follows an argument may be the same command's next one)
+      if (groups.at(-1)?.math) endGroup();
+      command = endGroup()?.command ?? null;
       kind = 'close';
+    } else if (token === '$' || token === '\\(' || token === '\\)' || token === '\\[' || token === '\\]') {
+      // (math is a group: $…$, $$…$$, \(…\), \[…\])
+      const display = token === '$' && source[end] === '$';
+      if (groups.at(-1)?.math && (token === '$' || token === '\\)' || token === '\\]')) {
+        if (groups.at(-1).math === 'display' && display) tokens.lastIndex = end + 1;
+        endGroup();
+      } else if (token !== '\\)' && token !== '\\]') {
+        if (display) tokens.lastIndex = end + 1;
+        open('group', { math: display || token === '\\[' ? 'display' : 'inline' });
+      }
+      if (token !== '$') kind = 'cs';
+    } else if (token === '&' || (CELL_END.test(token) && groups.at(-1)?.cell)) {
+      // (each cell of an alignment is a group)
+      if (groups.at(-1)?.cell) {
+        endGroup();
+        open('group', { cell: true });
+      }
+      if (/^\\[A-Za-z@]/.test(token)) hide(start, end);
+      if (token !== '&') kind = 'cs';
     } else if (token === '\\begingroup' || token === '\\bgroup') {
-      groups.push(null);
+      open('group');
       hide(start, end);
     } else if (token === '\\endgroup' || token === '\\egroup') {
       endGroup();
@@ -288,9 +375,14 @@ function printingLines(source) {
           hide(close < 0 ? closeEnd : close, closeEnd);
         }
       } else {
-        // (an environment is a group)
-        if (token === '\\begin') groups.push(null);
-        else endGroup();
+        // (an environment is a group, and so is each cell of an alignment)
+        if (token === '\\begin') {
+          open('group');
+          if (ALIGNMENT.test(env)) open('group', { cell: true });
+        } else {
+          if (groups.at(-1)?.cell && ALIGNMENT.test(env)) endGroup();
+          endGroup();
+        }
         hide(start, after);
       }
     } else if (token === '\\verb') {
@@ -329,6 +421,8 @@ function printingLines(source) {
       hide(start, end);
       kind = 'cs';
     } else kind = 'cs'; // (a control symbol)
+    if (kind === 'cs') command = token;
+    else if (kind === 'env') command = null;
     lastEnd = Math.max(end, tokens.lastIndex);
     last = kind;
     if (hidden) {
