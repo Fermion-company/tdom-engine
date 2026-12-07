@@ -182,6 +182,47 @@ for (const [name, source, markers] of auditStatics) {
   });
 }
 
+// tex64-internal #147: a longtable with a foot (\endfoot) leaves the page it
+// ends on short: \LT@start sets \@colroom to \@colht less the foot, \vsize
+// with it, and with \endfoot alone the end of the table does not give them
+// back. The text after the table has that much less room on the page
+// (pagebuilder.js 'vsize'), and a float placed on that page starts from that
+// \@colroom, which no longer counts a float placed above the table (LaTeX
+// then overfills the page, and the provisional paper does the same).
+// \endlastfoot gives the room back.
+const ltFoot = (foot, n) => String.raw`\begin{longtable}{ll}
+HEADCOL & value\\\hline\endhead
+\hline FOOTCOL & more\endfoot
+${foot}${ltRows(n)}
+\end{longtable}`;
+const footStatics = [
+  ['text after a longtable with a foot, over three pages, a float on its last page',
+    doc('\\usepackage{longtable}', `PARA-A \\filler{a}{6} AEND\n\n${figure('FIGL1')}\n\n${ltFoot('', 90)}\n\n${figure('FIGL2')}\n\nPARA-C \\filler{c}{10} ENDMARK`),
+    ['FIGL1', 'FIGL2', 'PARA-C', 'ENDMARK']],
+  ['text after a longtable with a foot that fits on its page',
+    doc('\\usepackage{longtable}', `PARA-A \\filler{a}{6} AEND\n\n${ltFoot('', 8)}\n\nPARA-C \\filler{c}{30} ENDMARK`),
+    ['PARA-C', 'ENDMARK']],
+  ['a longtable with a foot between two floats on its page',
+    doc('\\usepackage{longtable}', `${figure('FIGL1')}\n\nPARA-A \\filler{a}{4} AEND\n\n${ltFoot('', 6)}\n\n${figure('FIGL2')}\n\nPARA-C \\filler{c}{14} ENDMARK`),
+    ['FIGL1', 'FIGL2', 'PARA-A', 'AEND', 'PARA-C', 'ENDMARK']],
+  ['text after a longtable with a foot and a last foot (unchanged)',
+    doc('\\usepackage{longtable}', `PARA-A \\filler{a}{6} AEND\n\n${ltFoot('\\hline LASTCOL & end\\endlastfoot\n', 90)}\n\n${figure('FIGL2')}\n\nPARA-C \\filler{c}{14} ENDMARK`),
+    ['FIGL2', 'PARA-C', 'ENDMARK']],
+];
+
+for (const [name, source, markers] of footStatics) {
+  test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-'));
+    try {
+      const paper = await provisionalPaper(root, 'open', source);
+      const exact = exactLines(path.join(root, 'exact'), source);
+      assert.deepEqual(paperDifferences(paper.pages, exact, markers, { dyTol: 3 }), [], dumpLines(paper.pages));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 // tex64-internal #129 (audit): the float above a split box is made taller
 // three times in a row. Each change moves the rooms of the box's pages, and
 // each is split for: the count of splits that did not match their rooms

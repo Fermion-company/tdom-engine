@@ -169,6 +169,9 @@ class PageBuilder {
     const g = this.geo;
     this.colht = this.textheight; // \@colht
     this.colroom = this.colht; // \@colroom
+    // \vsize - \@colroom: zero except after a longtable on this page ('vsize');
+    // every output routine sets \vsize to \@colroom again
+    this.vsizeOff = 0;
     this.enlargeAmount = 0; // -\ht\@kludgeins on this page
     this.enlargeStar = false; // nonzero \wd\@kludgeins
     this.topnum = g.topnumber ?? 2;
@@ -232,7 +235,7 @@ class PageBuilder {
   get goal() {
     // \pagegoal = \vsize (= \@colroom after float commits), reduced by
     // insert accounting (first footins: -\skip\footins; each: -height*f)
-    let g = this.colroom;
+    let g = this.colroom + this.vsizeOff;
     if (this.footSeen) {
       g -= this.footskip.w;
       for (const f of this.feet) g -= f.e.h * this.footFactor;
@@ -301,6 +304,7 @@ class PageBuilder {
     this.pages = pages.slice(0, s.pageCount);
     this.colht = this.textheight;
     this.colroom = s.col.colroom;
+    this.vsizeOff = 0; // (a page boundary: the routine set \vsize to \@colroom)
     this.enlargeAmount = s.col.enlargeAmount ?? 0;
     this.enlargeStar = s.col.enlargeStar ?? false;
     this.topnum = s.col.topnum;
@@ -492,6 +496,16 @@ class PageBuilder {
           this.enlargeAmount += e.a;
           this.enlargeStar ||= !!e.star;
           break;
+        case 'vsize': {
+          // a longtable's end (iso-result.js): \LT@start set \@colroom to
+          // \@colht less its foot, and \vsize is short of what the page had
+          // by e.dv; the rest of this page is broken for that \vsize, and a
+          // float placed on it starts from that \@colroom (tex64-internal #147)
+          const vsize = this.colroom + this.vsizeOff - e.dv;
+          this.colroom = this.colht + this.enlargeAmount - e.dc;
+          this.vsizeOff = vsize - this.colroom;
+          break;
+        }
         case 'ev':
           // page-style event marker: rides the stream so its PAGE is exact,
           // but is transparent to spacing and break legality (the marker
@@ -747,6 +761,7 @@ class PageBuilder {
     this.toplist = [];
     this.botlist = [];
     this.colroom = this.colht;
+    this.vsizeOff = 0;
     // (\@kludgeins goes with the discarded page)
     this.enlargeAmount = 0;
     this.enlargeStar = false;
@@ -839,6 +854,8 @@ class PageBuilder {
   /** \@addtocurcol — the float was just declared at the current position. */
   #handleFloat(e) {
     const f = e.f;
+    // (the float's \@specialoutput ends with \global\vsize\@colroom)
+    this.vsizeOff = 0;
     let inserted = false;
     let inline = false;
     const fpstype = f.place.bang ? f.place.bits : f.place.bits | 16;

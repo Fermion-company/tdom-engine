@@ -117,6 +117,10 @@ export function buildStream(block, chunks) {
       // \enlargethispage marker: grows the CURRENT page's goal in the page
       // builder at exactly this stream position
       stream.push({ t: 'enlarge', a: it.a ?? 0, star: it.star ?? 0 });
+    } else if (it.k === 'vsize') {
+      // the \vsize and \@colroom a longtable leaves its last page with
+      // (iso-result.js): the page builder breaks the rest of it for them
+      stream.push({ t: 'vsize', dc: it.dc ?? 0, dv: it.dv ?? 0 });
     } else if (it.k === 'ev') {
       // page-style event marker: invisible, but its page decides when the
       // event (pagenumbering/style/marks) takes effect. The payload kind

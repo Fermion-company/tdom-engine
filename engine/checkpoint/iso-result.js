@@ -172,6 +172,12 @@ export async function readIsoCompileResult(
       }
     }
   }
+  // a longtable that leaves its last page short of room (\endfoot:
+  // tex-templates.js ltend): the page builder breaks the rest of that page
+  // for the \vsize and \@colroom the table left (pagebuilder.js 'vsize')
+  const [ltDc, ltDv] = Array.isArray(st.ltend) && st.ltend.length === 2 && st.ltend.every(Number.isFinite)
+    ? st.ltend : [0, 0];
+  if (Math.abs(ltDc) > 0.01 || Math.abs(ltDv) > 0.01) items.push({ k: 'vsize', dc: ltDc, dv: ltDv });
   // Read once after every page has been rendered, before the job directory
   // is retired. All chunk records share the immutable PDF buffer.
   if (chunks.length) {

@@ -695,6 +695,16 @@ export function buildIsoCompileSource({
       'if tdom_iso_in_room then tdom_iso.roomerrors = tdom_iso.roomerrors + 1 end end, "tdom-iso-errors") end ' +
       'function tdom_iso_goal(h) local k = tdom_iso.ships + 1 ' +
       'tdom_iso.goals[k] = math.max(tdom_iso.goals[k] or 0, tonumber(h) or 0) end ' +
+      // a longtable's \\vsize and \\@colroom as it ends (the longtable block
+      // below): how far short of the column's room they leave the page it
+      // ends on. The reference is the room \\@startcolumn gives a page the
+      // table broke onto, or the \\vsize the table started with on the page
+      // it began on.
+      'function tdom_iso_lt_begin(v) tdom_iso.lt0 = { v = v, ships = tdom_iso.ships } end ' +
+      'function tdom_iso_lt_end(v, c, ht, room) local s = tdom_iso.lt0 tdom_iso.lt0 = nil ' +
+      'if not s then tdom_iso.ltend = nil return end ' +
+      'local ref = ht - room local refv = (tdom_iso.ships > s.ships) and ref or s.v ' +
+      'tdom_iso.ltend = { dc = ref - c, dv = refv - v, ships = tdom_iso.ships } end ' +
       // amsmath hands \ltx@label the key WITH braces — strip one pair
       'function tdom_iso_unbrace(s) ' +
       'if s and s:sub(1, 1) == "{" and s:sub(-1) == "}" then return s:sub(2, -2) end ' +
@@ -831,6 +841,22 @@ export function buildIsoCompileSource({
     L.push('\\directlua{if luatexbase and luatexbase.add_to_callback then ' +
       'pcall(luatexbase.add_to_callback, "pre_output_filter", function(head, group, size) tdom_iso_goal(size) return true end, "tdom-iso-goals") end}');
     L.push('\\makeatother');
+  }
+  // longtable leaves the page it ends on short: \LT@start sets \@colroom to
+  // \@colht less the height of the table's foot (\endfoot), and \vsize with
+  // it, and at the table's end gives them back only when the foot box is
+  // still there (with \endfoot alone the routine has used it up). The rest
+  // of that page is broken for that shorter \vsize, and a float placed on it
+  // starts from that \@colroom, until the next page's \@startcolumn. The
+  // provisional builder reads both off the table's end (iso-result.js,
+  // pagebuilder.js 'vsize'); without them the text after the table had one
+  // line more on that page than in print (tex64-internal #147).
+  if (realOutput) {
+    L.push('\\makeatletter\\ifdefined\\endlongtable' +
+      '\\let\\TDOM@ltbegin\\longtable\\def\\longtable{\\directlua{tdom_iso_lt_begin(\\number\\vsize)}\\TDOM@ltbegin}' +
+      '\\let\\TDOM@ltend\\endlongtable\\def\\endlongtable{\\TDOM@ltend' +
+      '\\directlua{tdom_iso_lt_end(\\number\\vsize, \\number\\@colroom, \\number\\@colht, ' +
+      '\\ifdefined\\TDOM@room\\number\\TDOM@room\\else 0\\fi)}}\\fi\\makeatother');
   }
   if (!realOutput) {
     // TeX must consume its output box before Lua takes ownership of the
@@ -1002,13 +1028,18 @@ export function buildIsoCompileSource({
       'for k, v in pairs(tdom_iso.counters) do table.insert(cnts, jq(k) .. ":" .. v) end ' +
       'local gls = {} ' +
       'for i = 1, tdom_iso.ships do table.insert(gls, bp(tdom_iso.goals[i] or 0)) end ' +
+      // (only while no page has shipped since: the routine of that one gave
+      // the next page its full room)
+      'local lte = "" ' +
+      'if tdom_iso.ltend and tdom_iso.ltend.ships == tdom_iso.ships then ' +
+      'lte = \',"ltend":[\' .. bp(tdom_iso.ltend.dc) .. "," .. bp(tdom_iso.ltend.dv) .. "]" end ' +
       'f:write(\'{"w":\' .. bp(b.width) .. \',"h":\' .. bp(b.height) .. \',"d":\' .. bp(b.depth) .. ' +
       '\',"ships":\' .. tdom_iso.ships .. ' +
       '\',"errors":\' .. tdom_iso.errors .. \',"roomerrors":\' .. tdom_iso.roomerrors .. ' +
       '\',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
       '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
-      '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. ' +
+      '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. ' +
       '\',"labels":[\' .. table.concat(labs, ",") .. \'],"toclines":[\' .. table.concat(tls, ",") .. ' +
       '\'],"events":[\' .. table.concat(evs, ",") .. \'],"shipitems":[\' .. table.concat(sis, ",") .. ' +
       '\'],"refs":[\' .. table.concat(rfs, ",") .. ' +
