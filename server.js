@@ -2706,32 +2706,41 @@ async function printedWordAt({ renderer, page, x, y, id }) {
   };
   return { word, next: line[at + 1] ?? null, line, at, above: rows(-1), below: rows(1) };
 }
-// How copyConfirms reads the control sequences of a source line:
-// - 'text': prints its arguments as they stand (\textit{…}, \fbox{…});
-// - 'none': prints nothing and takes no argument (\noindent, \newpage);
-// - n: prints nothing of its first n arguments, nor of a [...] before or
-//   after them (\label{…}, \index{…}, \rule{…}{…}, \parbox{width}{…});
-// - 'mark': prints something of its own there that the line does not spell
-//   (a caption's "Figure 1:", an item's label, a footnote's mark), standing
-//   for up to three printed words; 'insert' (\input, the bibliography) for
-//   any number, never the clicked word (they have their own files' lines).
+// How copyConfirms reads the control sequences of a source line, as TeX
+// prints them and pdftotext cuts the print into words:
+// - 'text': prints its arguments as they stand (\textit{…}, \mbox{…});
+// - 'zero': prints nothing that surely ends a word, or a sign within one
+//   (\itshape, \relax, \noindent, \hfill, \ldots: `Text\relax joined` prints
+//   "Textjoined");
+// - 'space': ends the word (\par, \quad, \newline);
+// - n: prints nothing of its first n arguments, nor of a [...] before them
+//   (or after them, where n is 0) (\label{…}, \rule{…}{…}, \linebreak[2],
+//   \parbox{width}{…});
+// - 'mark': ends the word and prints something of its own there that the
+//   line does not spell (a caption's "Figure 1:", an item's label, a
+//   section's number), standing for up to three printed words;
+// - 'aside': such a mark, with its argument printed elsewhere (\footnote);
+// - 'insert': (\input, the bibliography) any number of printed words, never
+//   the clicked one (they have their own files' lines).
 // Anything else prints what the line cannot tell: an accent or \ss, \cite,
-// \ref, a macro of the project, math (Astra r19: `caf\'e` read as "cafe"
-// hid the line that printed "café"). A control symbol that prints a sign
-// (`\%`, `\&`) is read as the sign, one that prints a space as a space.
+// \ref, \hspace, \textsuperscript, a macro of the project, math (Astra r19:
+// `caf\'e` read as "cafe" hid the line that printed "café").
 const syncCopyCommands = new Map([
   ...'text textit textbf textsl textsc texttt textrm textsf textup textmd textnormal emph underline mbox fbox twocolumn'
     .split(' ').map((name) => [name, 'text']),
-  ...('noindent indent par newline linebreak nolinebreak pagebreak nopagebreak newpage clearpage cleardoublepage ' +
-    'quad qquad enspace enskip thinspace smallskip medskip bigskip centering raggedright raggedleft normalfont ' +
-    'itshape bfseries mdseries upshape slshape scshape sffamily rmfamily ttfamily em tiny scriptsize footnotesize ' +
-    'small normalsize large Large LARGE huge Huge relax protect hfill vfill hfil vfil break allowbreak null strut ' +
-    'newblock ldots dots textendash textemdash onecolumn').split(' ').map((name) => [name, 'none']),
-  ...'label index glossary nocite vspace hspace pagestyle thispagestyle bibliographystyle parbox textcolor colorbox end'
+  ...('noindent centering raggedright raggedleft normalfont itshape bfseries mdseries upshape slshape scshape ' +
+    'sffamily rmfamily ttfamily em tiny scriptsize footnotesize small normalsize large Large LARGE huge Huge relax ' +
+    'protect allowbreak null strut newblock smallskip medskip bigskip thinspace hfill hfil indent ldots dots ' +
+    'textendash textemdash').split(' ').map((name) => [name, 'zero']),
+  ...'par newline break quad qquad enspace enskip vfill vfil newpage clearpage cleardoublepage onecolumn'
+    .split(' ').map((name) => [name, 'space']),
+  ...'linebreak nolinebreak pagebreak nopagebreak'.split(' ').map((name) => [name, 0]),
+  ...'label index glossary nocite vspace pagestyle thispagestyle bibliographystyle parbox textcolor colorbox end'
     .split(' ').map((name) => [name, 1]),
   ['rule', 2],
-  ...'caption item footnote section subsection subsubsection paragraph subparagraph chapter part'
+  ...'caption item section subsection subsubsection paragraph subparagraph chapter part'
     .split(' ').map((name) => [name, 'mark']),
+  ['footnote', 'aside'],
   ...'input include bibliography'.split(' ').map((name) => [name, 'insert']),
 ]);
 // (environments: what \begin{name} reads after the name, printing none of it)
@@ -2741,18 +2750,32 @@ const syncCopyEnvironments = new Map([
   ...'figure figure* table table*'.split(' ').map((name) => [name, 0]),
   ['tabular', 1], ['tabular*', 2], ['tabularx', 2], ['array', 1], ['minipage', 1],
 ]);
-// A source line as copyConfirms reads it: [{ word } | { brace: ±1 } |
-// { bracket: ±1 } | { mark: up to how many printed words } | { unsure }] in
-// order (words as syncSourceWords reads them; `\{`, `\}` and the braces of a
-// comment are not groups).
+// A source line as copyConfirms reads it, in order: [{ word } | { boundary } |
+// { brace: ±1, aside? } | { bracket: ±1 } | { mark: up to how many printed
+// words } | { unsure }]. Only a boundary (a space, ~, \par, \quad, the end of
+// the line) surely ends a printed word. Where two words meet at a group, a
+// command, a dash or `\,`, the print may join them or not, and
+// syncContextPlaces tries both (Astra r23: `\emph{Gazette}'s` prints
+// "Gazette's", `\textit{half}way` prints "half way"; the brace ended a
+// word, so a line printing "Gazette's" stood alone). TeX reads no space
+// after a control word, nor at the end of a line ending in one or in a
+// comment (`Joined%` and `lines` on the next line print "Joinedlines").
+// `\{`, `\}` and the braces of a comment are not groups.
 const syncCopyItems = (text) => {
-  const line = String(text ?? '').replace(/(^|[^\\])%.*$/, '$1');
+  const all = String(text ?? '');
+  const comment = /(^|[^\\])%/.exec(all);
+  const line = comment ? all.slice(0, comment.index + comment[1].length) : all;
   const items = [];
-  let plain = '';
+  let piece = '';
+  // (a word ends here, or may: so may it at a dash in it, `3--5`)
   const flush = () => {
-    items.push(...syncSourceWords(plain).map((word) => ({ word })));
-    plain = '';
+    for (const part of piece.split(/[-‐-―]+/)) {
+      const word = syncWord(part);
+      if (word) items.push({ word });
+    }
+    piece = '';
   };
+  const boundary = () => { flush(); items.push({ boundary: true }); };
   // (the end of the group at `at`, `{…}` or `[…]` with nested braces, or -1)
   const groupEnd = (at) => {
     const close = line[at] === '[' ? ']' : '}';
@@ -2765,26 +2788,37 @@ const syncCopyItems = (text) => {
     return -1;
   };
   const spaces = (at) => { while (at < line.length && /\s/.test(line[at])) at += 1; return at; };
-  // (past `count` {…} arguments with any […] before them, and after them
-  // where `trailing`; -1 where one does not close on the line)
-  const skipArguments = (at, count, trailing = false) => {
-    for (let i = spaces(at); ;) {
-      if (line[i] === '[' && (count > 0 || trailing) || line[i] === '{' && count > 0) {
-        if (line[i] === '{') count -= 1;
-        const end = groupEnd(i);
-        if (end < 0) return -1;
-        i = spaces(end);
-        continue;
-      }
-      return count > 0 ? -1 : i;
-    }
-  };
   // (what follows is read on: an unsure item only keeps a match from
   // crossing it, and a line with one is not compared at all)
   const unsure = (at) => { flush(); items.push({ unsure: true }); return at; };
-  const past = (at, end) => end < 0 ? unsure(at) : end;
+  // (`skipping`: TeX skips spaces here, at the start of a line and after a
+  // control word)
+  let skipping = true;
+  // (past `count` {…} arguments with any […] before them, and after them
+  // where `trailing`; unsure where one does not close on the line)
+  const skip = (at, count, trailing = false) => {
+    for (let i = at; ;) {
+      const next = spaces(i);
+      if (line[next] === '[' && (count > 0 || trailing) || line[next] === '{' && count > 0) {
+        if (line[next] === '{') count -= 1;
+        const end = groupEnd(next);
+        if (end < 0) return unsure(at);
+        i = end;
+        skipping = false;
+        continue;
+      }
+      return count > 0 ? unsure(at) : i;
+    }
+  };
   for (let i = 0; i < line.length;) {
     const c = line[i];
+    if (/\s/.test(c)) {
+      if (!skipping) boundary();
+      skipping = true;
+      i += 1;
+      continue;
+    }
+    skipping = false;
     if (c === '$') {
       const close = line.indexOf('$', line[i + 1] === '$' ? i + 2 : i + 1);
       i = unsure(close < 0 ? line.length : close + (line[close + 1] === '$' ? 2 : 1));
@@ -2796,69 +2830,118 @@ const syncCopyItems = (text) => {
       i += 1;
       continue;
     }
-    if (c !== '\\') { plain += c; i += 1; continue; }
+    if (c === '~') { boundary(); i += 1; continue; }
+    if (c === '&') { flush(); i += 1; continue; }
+    if (c !== '\\') { piece += c; i += 1; continue; }
     const name = /^[A-Za-z@]+\*?/.exec(line.slice(i + 1))?.[0];
     if (!name) {
       const symbol = line[i + 1] ?? '';
       i += 2;
       if (symbol === '\\') {
-        flush();
+        boundary();
         if (line[i] === '*') i += 1;
         const at = spaces(i);
-        if (line[at] === '[') i = past(i, groupEnd(at));
-      } else if (' ,;:!'.includes(symbol) || symbol === '') plain += ' ';
-      else if (!'%&#_$/-@'.includes(symbol)) i = unsure(i);
+        if (line[at] === '[') i = skip(i, 0, true);
+      } else if (symbol === '' || /\s/.test(symbol)) {
+        boundary();
+        skipping = true;
+      } else if (',;:!/-%&#_$@{}'.includes(symbol)) flush();
+      else i = unsure(i);
       continue;
     }
     i += 1 + name.length;
+    skipping = true;
     const bare = name.replace(/\*$/, '');
     const kind = bare === 'begin' ? 'begin' : syncCopyCommands.get(bare);
-    flush();
-    if (kind === 'none') plain += ' ';
-    else if (typeof kind === 'number') i = past(i, skipArguments(i, kind));
-    else if (kind === 'mark') {
+    if (kind === 'text' || kind === 'zero') flush();
+    else if (kind === 'space') boundary();
+    else if (typeof kind === 'number') {
+      flush();
+      i = skip(i, kind, kind === 0);
+    } else if (kind === 'mark') {
+      boundary();
       items.push({ mark: 3 });
-      i = past(i, skipArguments(i, 0, true));
+      // (an item's [label] is printed there: read on)
+      if (bare !== 'item') i = skip(i, 0, true);
+    } else if (kind === 'aside') {
+      flush();
+      items.push({ mark: 3 });
+      const at = spaces(skip(i, 0, true));
+      if (line[at] === '{') {
+        items.push({ brace: 1, aside: true });
+        i = at + 1;
+        skipping = false;
+      } else i = unsure(i);
     } else if (kind === 'insert') {
+      boundary();
       items.push({ mark: Infinity });
-      i = past(i, skipArguments(i, 1));
+      i = skip(i, 1);
     } else if (kind === 'begin') {
+      flush();
       const at = spaces(i), end = line[at] === '{' ? groupEnd(at) : -1;
       const more = end < 0 ? undefined : syncCopyEnvironments.get(line.slice(at + 1, end - 1).trim());
-      i = more === undefined ? unsure(i) : past(end, skipArguments(end, more, true));
-    } else if (kind !== 'text') i = unsure(i);
+      if (more === undefined) i = unsure(i);
+      else {
+        skipping = false;
+        i = skip(end, more, true);
+      }
+    } else i = unsure(i);
   }
-  flush();
+  // (the end of the line is a space, unless a comment or a control word ends it)
+  if (comment || skipping) flush();
+  else boundary();
   return items;
 };
 // The words of source lines (`lines`, [{ line, items }] in order, items as
 // syncCopyItems reads them) as syncContextPlaces matches them: a run of
 // letters other than Japanese is one unit, a Japanese character is one
 // (Japanese is set without spaces, also across source lines, so a printed
-// word may start or end inside a source word; any other must be a whole
-// one). `opens`: the unit starts the first word of its line.
+// word may start or end inside a source word; any other must be whole
+// ones). `opens`: the unit starts the first word of its line; `glue`: no
+// boundary since the unit before, so the two may print as one word; an
+// `aside` unit starts an argument printed elsewhere (a footnote's), `end`
+// is the unit after it.
+const syncCjk = /^[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]$/u;
 const syncUnits = (word) => word.match(/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[^\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]+/gu) ?? [];
 function syncCopyStream(lines) {
-  const units = [];
+  const units = [], asides = [];
+  let depth = 0, joined = false;
   for (const { line, items } of lines) {
     let first = true;
     for (const item of items) {
-      if (item.mark) units.push({ mark: item.mark, line });
-      else if (item.unsure) units.push({ unsure: true, line });
-      else if (item.word) syncUnits(item.word).forEach((unit, index) => units.push({ unit, line, opens: first && !index }));
-      else continue;
-      first = false;
+      if (item.boundary) joined = false;
+      else if (item.brace) {
+        depth += item.brace;
+        if (item.aside) {
+          asides.push({ depth, at: units.length });
+          units.push({ aside: true, line });
+          joined = false;
+        } else if (item.brace < 0 && asides.at(-1)?.depth === depth + 1) {
+          units[asides.pop().at].end = units.length;
+          joined = false;
+        }
+      } else if (item.mark || item.unsure) {
+        units.push(item.mark ? { mark: item.mark, line } : { unsure: true, line });
+        joined = false;
+        first = false;
+      } else if (item.word) {
+        syncUnits(item.word).forEach((unit, index) => units.push({ unit, line, opens: first && !index, glue: joined && !index }));
+        joined = true;
+        first = false;
+      }
     }
   }
   return units;
 }
 // The places in the source units where the printed words `context`
-// (syncWord, the clicked one at `at`) stand in that order (a mark stands for
-// as many printed words as it may; nothing matches across an unsure item).
-// For each: the source lines of the clicked word, whether it starts its
-// line, and whether a mark stands for it.
+// (syncWord, the clicked one at `at`) stand in that order: a mark stands for
+// as many printed words as it may, glued units for one printed word or
+// several, a footnote's text for what is printed around its mark or for
+// its own print; nothing matches across an unsure item. For each: the
+// source lines of the clicked word, whether it starts its line, and whether
+// a mark stands for it.
 function syncContextPlaces(units, context, at) {
-  // (a run of other letters is one unit, so it matches only a whole one)
+  // (a run of other letters is one unit, so it matches only whole ones)
   const printed = context.flatMap((word, index) => syncUnits(word).map((unit) => ({ unit, clicked: index === at })));
   const places = [];
   // (from printed unit i at source unit j; `hold`: the source units the
@@ -2871,6 +2954,11 @@ function syncContextPlaces(units, context, at) {
     }
     const source = units[j];
     if (!source || source.unsure) return;
+    if (source.aside) {
+      if (source.end !== undefined) match(i, source.end, hold);
+      match(i, j + 1, hold);
+      return;
+    }
     if (source.mark) {
       for (let n = 0; n <= source.mark && i + n <= printed.length; n += 1) {
         const took = printed.slice(i, i + n).some((unit) => unit.clicked) ? [j] : [];
@@ -2881,7 +2969,15 @@ function syncContextPlaces(units, context, at) {
       }
       return;
     }
-    if (source.unit === printed[i].unit) match(i + 1, j + 1, printed[i].clicked ? [...hold, j] : hold);
+    const { unit: want, clicked } = printed[i];
+    let text = '';
+    for (let k = j; k < units.length; k += 1) {
+      const { unit, glue } = units[k];
+      if (unit === undefined || k > j && (!glue || syncCjk.test(unit) || syncCjk.test(want))) break;
+      text += unit;
+      if (text === want) match(i + 1, k + 1, clicked ? [...hold, ...units.slice(j, k + 1).map((_, n) => j + n)] : hold);
+      if (text.length >= want.length || !want.startsWith(text)) break;
+    }
   };
   if (printed.length) for (let j = 0; j < units.length; j += 1) match(0, j, []);
   return places;
@@ -3894,18 +3990,19 @@ const server = http.createServer(async (req, res) => {
       //   more, one side then the other, while they stand at more than one
       //   place (from up to two printed lines above and below, a word
       //   hyphenated at a line's end joined again, at most 40 words; a word
-      //   that stands nowhere ends that side). A paragraph with a line the
-      //   words cannot be compared with (an accent, \cite, a macro of the
-      //   project, math: syncCopyItems) is no answer, unless that line is the
-      //   answer's.
-      // Astra r11–r19: a letterhead drawn by a form got \newpage, a body line
+      //   that stands nowhere ends that side). Source words that meet at a
+      //   group or a command stand for one printed word or two, as the print
+      //   may have them (syncCopyItems). A paragraph with a line the words
+      //   cannot be compared with (an accent, \cite, a macro of the project,
+      //   math) is no answer, unless that line is the answer's.
+      // Astra r11–r23: a letterhead drawn by a form got \newpage, a body line
       // naming it too, or a bibliography entry; a running head typed in
-      // \fancyhead got the line breaking the page; a word got the line before
-      // it where the same words were printed (a hyphenated word, the end of
-      // a paragraph after \index or \label, another sentence of the same
+      // \fancyhead got the line breaking the page; a word got another line
+      // where the same words were printed (a hyphenated word, the end of a
+      // paragraph after \index or \label, another sentence of the same
       // caption, of \twocolumn[...], of the other argument of a macro, a
-      // sentence spelling café as caf\'e); a click between two lines got the
-      // line above.
+      // sentence spelling café as caf\'e, or the Gazette's as
+      // \emph{Gazette}'s); a click between two lines got the line above.
       // (source lines as the generation compiled them)
       const compiledLines = new Map();
       const sourceLines = (candidate) => {

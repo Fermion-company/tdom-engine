@@ -658,6 +658,77 @@ The upstream station recorded the second peak.}
 The measurements are archived in the field log.
 \end{document}
 `;
+// (Astra r23: `\emph{Gazette}'s` and `Gazette's` print the same word)
+const NEWSROOM = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\noindent\parbox{\linewidth}{The \emph{Gazette}'s editors reported the first closure.
+A water main had burst near the north entrance.
+The field crew checked the pressure at the bridge.
+The road was clear again by Tuesday morning.
+Residents collected drinking water from the town hall.
+Another pipe failed on the west side that evening.
+The Gazette's editors reported the second closure.}
+\end{document}
+`;
+// (a word spelled across a group or a command in one line and plainly in
+// the line that closes the argument; then the same as paragraphs)
+const SEAMS = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\begin{document}
+\noindent\parbox{\linewidth}{The \emph{Gazette}'s editors reported the first closure.
+A water main had burst near the north entrance.
+The Gazette's editors reported the second closure.}
+
+\noindent\parbox{\linewidth}{A \textbf{pre}fix marked the first sample.
+The field crew checked the pressure at the bridge.
+A prefix marked the second sample.}
+
+\noindent\parbox{\linewidth}{Some {\itshape Gazette}s covered the first storm.
+The road was clear again by Tuesday morning.
+Some Gazettes covered the second storm.}
+
+\noindent\parbox{\linewidth}{The \mbox{in}side wall held the first gauge.
+Residents collected drinking water from the town hall.
+The inside wall held the second gauge.}
+
+\noindent\parbox{\linewidth}{The Text\relax joined form was the first draft.
+Another pipe failed on the west side that evening.
+The Textjoined form was the second draft.}
+
+\noindent\parbox{\linewidth}{The Joined%
+lines form was the first draft.
+A water main had burst near the north entrance.
+The Joinedlines form was the second draft.}
+
+\noindent\parbox{\linewidth}{The word\ldots next phrase was the first cue.
+The field crew checked the pressure at the bridge.
+The word…next phrase was the second cue.}
+
+\noindent\parbox{\linewidth}{The word(s) column was the first field.
+The road was clear again by Tuesday morning.
+The words column was the second field.}
+
+\noindent\parbox{\linewidth}{The shelf{}ful of files was the first batch.
+Residents collected drinking water from the town hall.
+The shelfful of files was the second batch.}
+
+\noindent\parbox{\linewidth}{The \textcolor{red}{Red}dish tint was the first sign.
+Another pipe failed on the west side that evening.
+The Reddish tint was the second sign.}
+
+\noindent The \emph{Gazette}'s editors reported the first closure.
+The Gazette's editors reported the second closure.
+
+\noindent The Text\relax joined form was the first draft.
+The Textjoined form was the second draft.
+
+\noindent The Joined%
+lines form was the first draft.
+The Joinedlines form was the second draft.
+\end{document}
+`;
 const times = (n, line) => Array(n).fill(line);
 // [name, source, the line of each word printed on page 1 (null: none, no
 // answer may be given), [index, text] of words that are taken, Astra's
@@ -674,6 +745,16 @@ const PRINTED = [
     [[16, 'upstream'], [23, 'results']], []],
   ['site-macro.tex', SITE_MACRO, [...times(7, 6), ...times(7, 7), ...times(8, 8), ...times(7, 9), ...times(8, 11)],
     [[30, 'measurements']], []],
+  ['newsroom.tex', NEWSROOM, [...times(7, 4), ...times(9, 5), ...times(9, 6), ...times(8, 7), ...times(8, 8),
+    ...times(9, 9), ...times(7, 10), null], [[51, 'Gazette’s'], [55, 'second']], [[212.618946, 127.7656355, 4]]],
+  // (`Joined%` and `lines`: the word printed from both lines opens neither)
+  ['seams.tex', SEAMS, [...times(7, 5), ...times(9, 6), ...times(7, 7), ...times(6, 9), ...times(9, 10),
+    ...times(6, 11), ...times(6, 13), ...times(8, 14), ...times(6, 15), ...times(7, 17), ...times(8, 18),
+    ...times(7, 19), ...times(7, 21), ...times(9, 22), ...times(7, 23), 25, null, ...times(5, 26), ...times(9, 27),
+    ...times(7, 28), ...times(7, 30), ...times(9, 31), ...times(7, 32), ...times(7, 34), ...times(8, 35),
+    ...times(7, 36), ...times(8, 38), ...times(8, 39), ...times(8, 40), ...times(7, 42), ...times(9, 43),
+    ...times(7, 44), ...times(7, 46), ...times(7, 47), ...times(7, 49), ...times(7, 50), 52, null, ...times(5, 53),
+    ...times(7, 54)], [[227, 'reported'], [241, 'was'], [255, 'was']], []],
   ['caption.tex', CAPTION, [null, null, ...times(7, 7), ...times(7, 8), ...times(6, 10)],
     [[10, 'downstream'], [17, 'graph']], [[289.185184, 170.8966355, 7]]],
   ['index-end.tex', INDEX_END, [7, 7, ...times(7, 8), 9, ...times(7, 11)],
@@ -686,12 +767,14 @@ const PRINTED = [
     [[2, 'instruments']], [[183.2524325, 164.3816355, null]]],
 ];
 
-// Astra r13, r16, r19: an answer of the copy is taken only where the copy
-// shows a line of a .tex file of the project printed the clicked word there,
-// with a space recorded on each side in an hbox that holds the click, and
-// the words around it stand on that line and on no other line of its
+// Astra r13, r16, r19, r23: an answer of the copy is taken only where the
+// copy shows a line of a .tex file of the project printed the clicked word
+// there, with a space recorded on each side in an hbox that holds the click,
+// and the words around it stand on that line and on no other line of its
 // paragraph (with every [...] and {...} that opens or closes in it), all of
-// whose lines can be compared with the printed words. Every word on page 1
+// whose lines can be compared with the printed words (words that meet at a
+// group or a command, `\emph{Gazette}'s`, as one printed word or two). Every
+// word on page 1
 // is clicked: it opens the line it comes from, or nothing.
 test('an answer of the copy is taken only where the copy shows its line printed the word', { ...toolsOpts, timeout: 480_000 }, async (t) => {
   const project = dirFor(t, 'tdom-form-sheets-project-');
