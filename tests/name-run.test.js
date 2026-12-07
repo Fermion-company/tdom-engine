@@ -2,37 +2,45 @@
 // a shorter command LuaLaTeX accepts (`\include` on the way to
 // `\includegraphics`) that takes the `\end` after it as its argument and
 // leaves the box open. The letters after it fail; the failing block holds the
-// version from before the name (name-run.js), not that one, and the blocks
-// after it come back at once instead of when the whole command is typed.
+// version from before the name, typed again as its own job (name-run.js),
+// not that one, and the blocks after it come back at once instead of when
+// the whole command is typed. Nothing else is replaced: a command that opens
+// a group on purpose, a block that was not edited, and every version
+// LuaLaTeX accepts (Astra audit 15).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
-import { differByName, heldBeforeName, noteAcceptedVersion, restoreBaseChunks } from '../engine/checkpoint/name-run.js';
+import { heldBeforeName, nameSite, noteAcceptedVersion, restoreBaseChunks } from '../engine/checkpoint/name-run.js';
 import { drain } from '../tools/harness.mjs';
 import { texReady, provisionalLines, markerHits } from './helpers/paper-compare.js';
 
 test('texts that differ only by the control word at one place', () => {
   const pre = '\\begin{figure}\n\\centering\n';
   const post = '\n\\end{figure}';
-  assert.equal(differByName(pre + post, pre + '\\' + post), true);
-  assert.equal(differByName(pre + post, pre + '\\inc' + post), true);
-  assert.equal(differByName(pre + '\\in' + post, pre + '\\include' + post), true);
-  assert.equal(differByName(pre + '\\include' + post, pre + '\\includeg' + post), true);
-  assert.equal(differByName(pre + '\\includeg' + post, pre + '\\in' + post), true);
+  const differ = (a, b) => nameSite(a, b) !== null;
+  assert.deepEqual(nameSite(pre + post, pre + '\\include' + post),
+    { at: pre.length, endA: pre.length, endB: pre.length + 8 });
+  assert.equal(differ(pre + post, pre + '\\' + post), true);
+  assert.equal(differ(pre + post, pre + '\\inc' + post), true);
+  assert.equal(differ(pre + '\\in' + post, pre + '\\include' + post), true);
+  assert.equal(differ(pre + '\\include' + post, pre + '\\includeg' + post), true);
+  assert.equal(differ(pre + '\\includeg' + post, pre + '\\in' + post), true);
   // a name typed before another one
-  assert.equal(differByName('A \\end{x}', 'A \\foo\\end{x}'), true);
+  assert.equal(differ('A \\end{x}', 'A \\foo\\end{x}'), true);
+  // the same text is no name typed (Astra audit 15, finding 3)
+  assert.equal(nameSite(pre + post, pre + post), null);
   // anything past the name: a brace, a space, a second change
-  assert.equal(differByName(pre + post, pre + '\\include{' + post), false);
-  assert.equal(differByName(pre + post, pre + '\\include ' + post), false);
-  assert.equal(differByName(pre + '\\in' + post, pre + '\\include' + post + 'x'), false);
-  assert.equal(differByName('abc', 'abd'), false);
+  assert.equal(differ(pre + post, pre + '\\include{' + post), false);
+  assert.equal(differ(pre + post, pre + '\\include ' + post), false);
+  assert.equal(differ(pre + '\\in' + post, pre + '\\include' + post + 'x'), false);
+  assert.equal(differ('abc', 'abd'), false);
   // letters after `\\` are text, not a name
-  assert.equal(differByName('a\\\\ b', 'a\\\\xy b'), false);
+  assert.equal(differ('a\\\\ b', 'a\\\\xy b'), false);
   // letters after a name typed into the text that follows it change that text
-  assert.equal(differByName('A foo', 'A \\foo'), false);
+  assert.equal(differ('A foo', 'A \\foo'), false);
 });
 
 // The bookkeeping alone, on galleys as the dispatcher sees them.
@@ -40,11 +48,11 @@ test('a failing block holds the balanced version only while the name is typed', 
   const pre = '\\begin{figure}\n\\centering\n';
   const post = '\n\\end{figure}';
   const chunks = new Map([['b2', { svg: 'A', v: 3, forGalley: 'hA' }]]);
-  const block = { id: 'b2', text: pre + post, galley: null, galleyHash: 'hA' };
+  const block = { id: 'b2', text: pre + post, galley: null, galleyHash: 'hA', sourceChanged: true };
   const engine = { blocks: [block], chunks, groupBase: null };
-  const version = (text, delta) => {
+  const version = (text, delta, env = null) => {
     block.text = text;
-    const g = { state: { page: 1 }, labels: [], tdomGroupDelta: delta };
+    const g = { state: { page: 1 }, labels: [], tdomGroupDelta: delta, tdomOpenEnv: env };
     noteAcceptedVersion(engine, block, g);
     return g;
   };
@@ -53,8 +61,8 @@ test('a failing block holds the balanced version only while the name is typed', 
   // `\in` fails: the block holds a copy of it
   const a = block.galley;
   block.galley = { ...a, tdomDeferred: true, tdomKeptOf: a };
-  // `\include` is accepted and leaves the float open
-  const p = version(pre + '\\include' + post, 1);
+  // `\include` is accepted, takes the `\end` and leaves the float open
+  const p = version(pre + '\\include' + post, 1, 'figure');
   assert.equal(engine.groupBase?.galley, a);
   assert.equal(engine.groupBase?.over, p);
   block.galley = p;
@@ -64,15 +72,15 @@ test('a failing block holds the balanced version only while the name is typed', 
   assert.equal(heldBeforeName(engine, 0)?.galley, a);
   restoreBaseChunks(engine, engine.groupBase);
   assert.deepEqual(chunks.get('b2'), { svg: 'A', v: 5, forGalley: 'hA' });
+  // the next failing letter, holding the balanced version: typed again too
+  block.galley = { ...a, tdomDeferred: true, tdomKeptOf: a };
+  block.text = pre + '\\includegr' + post;
+  assert.equal(heldBeforeName(engine, 0)?.galley, a);
   // the accepted text itself failing (a timeout): kept as it is
   block.text = pre + '\\include' + post;
   assert.equal(heldBeforeName(engine, 0), null);
   // past the name (a brace typed): what the block keeps is not changed
   block.text = pre + '\\includegraphics{' + post;
-  assert.equal(heldBeforeName(engine, 0), null);
-  // once the balanced version is held, it is what the block keeps anyway
-  block.text = pre + '\\includegr' + post;
-  block.galley = { ...a, tdomDeferred: true, tdomKeptOf: a };
   assert.equal(heldBeforeName(engine, 0), null);
   // a balanced version accepted again forgets it
   version(pre + '\\includegraphics{x}' + post, 0);
@@ -80,7 +88,7 @@ test('a failing block holds the balanced version only while the name is typed', 
   // and so does an edit of another block (the blocks after it, typeset
   // again unedited, do not)
   block.galley = version(pre + post, 0);
-  block.galley = version(pre + '\\include' + post, 1);
+  block.galley = version(pre + '\\include' + post, 1, 'figure');
   assert.ok(engine.groupBase);
   noteAcceptedVersion(engine, { id: 'b3', text: 'PARA-B', sourceChanged: false }, { tdomGroupDelta: 0 });
   assert.ok(engine.groupBase);
@@ -88,18 +96,35 @@ test('a failing block holds the balanced version only while the name is typed', 
   assert.equal(engine.groupBase, null);
 });
 
-test('a version that leaves a group open on purpose is not replaced', () => {
-  const block = { id: 'b3', text: '\\bmp\nMINIA text.', galley: null, galleyHash: 'h0' };
-  const engine = { blocks: [block], chunks: new Map(), groupBase: null };
-  // the block opened the minipage before the edit too
-  block.galley = { state: {}, labels: [], tdomGroupDelta: 1, tdomSourceText: block.text };
-  block.text = '\\bmp\nMINIA text \\emph.';
-  noteAcceptedVersion(engine, block, { state: {}, labels: [], tdomGroupDelta: 1 });
-  assert.equal(engine.groupBase, null);
-  // a balanced block whose edit is not a name
-  block.galley = { state: {}, labels: [], tdomGroupDelta: 0, tdomSourceText: 'A text' };
-  block.text = 'A \\begingroup text';
-  noteAcceptedVersion(engine, block, { state: {}, labels: [], tdomGroupDelta: 1 });
+test('only a name that took the `\\end` of the environment it left open is remembered', () => {
+  const engine = { blocks: [], chunks: new Map(), groupBase: null };
+  const accept = (was, text, galley, sourceChanged = true) => {
+    const block = { id: 'b3', text, galley: { state: {}, labels: [], tdomGroupDelta: 0, tdomSourceText: was },
+      galleyHash: 'h0', sourceChanged };
+    engine.blocks = [block];
+    noteAcceptedVersion(engine, block, { state: {}, labels: [], ...galley });
+    return engine.groupBase;
+  };
+  const pre = '\\begin{center}\nCENTERED\n';
+  const post = '\n\\end{center}';
+  assert.ok(accept(pre + post, pre + '\\include' + post, { tdomGroupDelta: 1, tdomOpenEnv: 'center' }));
+  engine.groupBase = null;
+  // a command that opens a group on purpose: no environment of the block
+  // left open (Astra audit 15, finding 2: `\answerline` shortened to `\answer`)
+  assert.equal(accept('\\answerline The upper layer.', '\\answer The upper layer.', { tdomGroupDelta: 1 }), null);
+  // an environment left open, but no `\end` of it after the name
+  assert.equal(accept('A\n\\begin{center} text', 'A\\foo\n\\begin{center} text',
+    { tdomGroupDelta: 1, tdomOpenEnv: 'center' }), null);
+  // the `\end` after the name is another environment's
+  assert.equal(accept(pre + post, pre + '\\include' + post, { tdomGroupDelta: 1, tdomOpenEnv: 'minipage' }), null);
+  // a block typed again unedited, whose state an edit before it changed
+  // (Astra audit 15, finding 3)
+  assert.equal(accept(pre + post, pre + post, { tdomGroupDelta: 1, tdomOpenEnv: 'center' }, false), null);
+  // a block that opened the box before the edit too
+  const block = { id: 'b3', text: '\\bmp\nMINIA text \\emph.', galleyHash: 'h0', sourceChanged: true,
+    galley: { state: {}, labels: [], tdomGroupDelta: 1, tdomSourceText: '\\bmp\nMINIA text.' } };
+  engine.blocks = [block];
+  noteAcceptedVersion(engine, block, { state: {}, labels: [], tdomGroupDelta: 1, tdomOpenEnv: 'minipage' });
   assert.equal(engine.groupBase, null);
 });
 
@@ -120,33 +145,66 @@ PARA-C \filler{c}{30} ENDMARK
 \end{document}
 `;
 
-async function typeName(t, source, anchor, typed, markers = ['PARA-B', 'PARA-C', 'ENDMARK']) {
+/** An engine on `source` (a chapter it inputs when `chapter` is given),
+ * with edits by replacement and a look at the provisional text. */
+async function session(t, source, markers, chapter = null) {
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-name-run-'));
-  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: root });
   engine.canonical.schedule = () => {};
   t.after(async () => {
     await engine.close();
     rmSync(root, { recursive: true, force: true });
   });
-  await engine.open(source);
+  const main = path.join(root, 'main.tex');
+  const child = path.join(root, 'chapter.tex');
+  writeFileSync(main, source);
+  if (chapter != null) writeFileSync(child, chapter);
+  await engine.open(source, main);
   await drain(engine, 120_000);
-  const look = (sofar) => {
+  let live = chapter ?? source;
+  const states = [];
+  const look = (step) => {
     const pages = provisionalLines(engine);
-    return { typed: sofar, pages: pages.length, base: engine.groupBase?.blockId ?? null,
+    const s = { step, pages: pages.length, base: engine.groupBase?.blockId ?? null,
       ...Object.fromEntries(markers.map((m) => [m, markerHits(pages, m).map((h) => h.page).join(',')])) };
+    states.push(s);
+    return s;
   };
-  const states = [look('')];
-  let at = source.indexOf(anchor) + anchor.length;
-  let sofar = '';
-  for (const ch of typed) {
-    await engine.edit(at, at, ch);
-    at += ch.length;
-    sofar += ch;
-    states.push(look(sofar));
-  }
-  await drain(engine, 120_000);
-  states.push(look(sofar + ' (settled)'));
-  return states;
+  look('open');
+  /** Replaces `from` (after `after`, in the body) by `to`, at once or one
+   * letter at a time. */
+  const edit = async (from, to, { after = '', letters = false, settle = false, step = to } = {}) => {
+    const body = chapter == null ? live.indexOf('\\begin{document}') : 0;
+    const found = live.indexOf(after + from, body);
+    assert.ok(found >= 0, `missing ${after + from}`);
+    const at = found + after.length;
+    const one = async (start, end, text) => {
+      const before = live;
+      live = live.slice(0, start) + text + live.slice(end);
+      if (chapter == null) {
+        await engine.edit(start, end, text);
+      } else {
+        writeFileSync(child, live);
+        await engine.refresh([child], { file: child, start, end, replacement: text, before, after: live });
+      }
+    };
+    if (letters && to.startsWith(from)) {
+      let k = at + from.length;
+      for (const ch of to.slice(from.length)) {
+        await one(k, k, ch);
+        k++;
+        look(step + ':' + ch);
+      }
+    } else {
+      await one(at, at + from.length, to);
+      look(step);
+    }
+    if (settle) {
+      await drain(engine, 120_000);
+      look(step + ' (settled)');
+    }
+  };
+  return { engine, states, edit, look };
 }
 
 // Every key after `\include` until the closing brace: the paper as it was
@@ -156,19 +214,126 @@ for (const [name, box, anchor] of [
   ['a center environment', '\\begin{center}\nCENTERED\n\n\\end{center}', 'CENTERED\n'],
 ]) {
   test(`typing \\includegraphics into ${name} keeps the blocks after it in place`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
-    const states = await typeName(t, doc(box), anchor, '\\includegraphics[width=4cm]{example-image}');
-    const before = states[0];
+    const s = await session(t, doc(box), ['PARA-B', 'PARA-C', 'ENDMARK']);
+    await s.edit('', '\\includegraphics[width=4cm]{example-image}', { after: anchor, letters: true, step: 'typed' });
+    await drain(s.engine, 120_000);
+    s.look('settled');
+    const [before] = s.states;
     assert.equal(before.pages, 3, JSON.stringify(before));
-    const held = states.filter((s) => s.typed.startsWith('\\includeg') && !s.typed.endsWith('}') && !s.typed.endsWith('(settled)'));
-    assert.ok(held.length > 30, JSON.stringify(states.map((s) => s.typed)));
-    const wrong = held.filter((s) => s.pages !== 3 || s['PARA-B'] !== before['PARA-B'] ||
-      s['PARA-C'] !== before['PARA-C'] || s.ENDMARK !== before.ENDMARK);
-    assert.deepEqual(wrong, [], JSON.stringify(states));
-    const last = states.at(-1);
-    assert.equal(last.pages, 3, JSON.stringify(states));
-    assert.equal(last.ENDMARK, '3', JSON.stringify(states));
+    const typed = (st) => st.step.slice('typed:'.length);
+    let sofar = '';
+    const held = [];
+    for (const st of s.states.slice(1, -1)) {
+      sofar += typed(st);
+      if (sofar.startsWith('\\includeg') && !sofar.endsWith('}')) held.push({ ...st, sofar });
+    }
+    assert.ok(held.length > 30, JSON.stringify(s.states));
+    const wrong = held.filter((st) => st.pages !== 3 || st['PARA-B'] !== before['PARA-B'] ||
+      st['PARA-C'] !== before['PARA-C'] || st.ENDMARK !== before.ENDMARK);
+    assert.deepEqual(wrong, [], JSON.stringify(s.states));
+    const last = s.states.at(-1);
+    assert.equal(last.pages, 3, JSON.stringify(s.states));
+    assert.equal(last.ENDMARK, '3', JSON.stringify(s.states));
   });
 }
+
+// Astra audit 15, finding 1: the block records a decision in a macro
+// (\gdef) that a later block prints. Held through the failed letter, the
+// version before the name is typed again, so the later block reads the
+// decision TeX recorded (a @state job carried only counters and labels, and
+// the block after it read DRAFT, also once the name was deleted).
+const signoff = String.raw`\documentclass{article}
+\usepackage{graphicx}
+\newcommand{\decision}{DRAFT}
+\newcommand{\recorddecision}[1]{\gdef\decision{#1}#1}
+\begin{document}
+Inspection report.
+
+\begin{center}
+Status: \recorddecision{APPROVED}
+
+\end{center}
+
+Sign off as \decision.
+
+For the regional office.
+\end{document}
+`;
+for (const where of ['the document', 'an included chapter']) {
+  test(`a decision recorded in the block before the name reaches the block after it (${where})`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const parts = signoff.match(/([\s\S]*?\\begin\{document\}\n)([\s\S]*)\\end\{document\}/);
+    const s = where === 'the document'
+      ? await session(t, signoff, ['asAPPROVED', 'asDRAFT'])
+      : await session(t, parts[1] + '\\input{chapter}\n\\end{document}\n', ['asAPPROVED', 'asDRAFT'], parts[2]);
+    await s.edit('', '\\include', { after: 'APPROVED}\n', settle: true });
+    await s.edit('\\include', '\\includeg', { settle: true });
+    assert.ok(s.states.some((st) => st.base), JSON.stringify(s.states));
+    await s.edit('\\includeg', '', { settle: true, step: 'deleted' });
+    await s.edit('office.', 'office, revised.', { settle: true });
+    const wrong = s.states.filter((st) => st.asAPPROVED === '' || st.asDRAFT !== '');
+    assert.deepEqual(wrong, [], JSON.stringify(s.states));
+  });
+}
+
+// Astra audit 15, finding 2: `\answer` opens a group on purpose (no
+// environment's `\end` taken); `\answerkey` reads past the block, so each
+// letter of it fails in the resident block. The block keeps `\answer`.
+test('a command shortened to one that opens a group on purpose is kept while the next letters fail', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = String.raw`\documentclass{article}
+\newcommand{\answerline}{\textit{Student response:}\space}
+\newcommand{\answer}{\begingroup\let\finishanswer\endgroup\textbf{Model answer:}\space}
+\newcommand{\finishanswer}{}
+\long\def\answerkey#1\finishanswer{\answer#1\finishanswer}
+\begin{document}
+\section*{Field methods}
+\begingroup\small Compare the two soil samples.
+
+\answerline The upper layer contains leaf litter.
+
+The deeper layer contains clay.\finishanswer\endgroup
+
+End of the worksheet.
+\end{document}
+`;
+  const s = await session(t, source, ['Modelanswer', 'Studentresponse']);
+  await s.edit('\\answerline', '\\answer', { settle: true });
+  await s.edit('\\answer', '\\answerkey', { letters: true, settle: true });
+  await s.edit('worksheet.', 'worksheet, revised.', { settle: true });
+  await s.edit('\\answerkey', '\\answer', { settle: true });
+  await s.edit('\\answer ', '\\answerkey ', { settle: true });
+  const wrong = s.states.slice(1).filter((st) => st.base || st.Modelanswer === '' || st.Studentresponse !== '');
+  assert.deepEqual(wrong, [], JSON.stringify(s.states));
+});
+
+// Astra audit 15, finding 3: the first edit makes the unchanged decision
+// paragraph close a group; it is not remembered, and the signature command
+// typed into it later (which fails in the block) keeps its approved version.
+test('a block whose state an earlier edit changed is not remembered', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = String.raw`\documentclass{article}
+\newcommand{\statusword}{Unreviewed}
+\newcommand{\finishreview}{}
+\newcommand{\review}{\textbf{Reviewed.}\space\begingroup\renewcommand{\statusword}{Approved}\let\finishreview\endgroup}
+\newcommand{\signline}{Signature:\space}
+\newcommand{\finishform}{}
+\long\def\signature#1\finishform{\signline#1}
+\begin{document}
+\section*{Inspection record}
+Site identification and authorisation.
+
+\relax Inspection date: 6 December.
+
+Decision: \statusword.\finishreview\quad\signline Field supervisor.
+
+Return the original to the archives.\finishform
+\end{document}
+`;
+  const s = await session(t, source, ['Decision:Approved', 'Decision:Unreviewed']);
+  await s.edit('\\relax ', '\\review ', { settle: true });
+  await s.edit('\\signline', '\\signature', { settle: true });
+  await s.edit('archives.', 'office.', { settle: true });
+  const wrong = s.states.slice(1).filter((st) => st.base || st['Decision:Approved'] === '' || st['Decision:Unreviewed'] !== '');
+  assert.deepEqual(wrong, [], JSON.stringify(s.states));
+});
 
 // A block that opens a box on purpose (a macro's minipage, closed by a later
 // block's macro): every version of it ends inside the box, none is balanced,
@@ -192,7 +357,10 @@ PARA-C End of the field guide. ENDMARK
 \end{document}
 `;
   const markers = ['WEST', 'NOTES', 'ENDMARK'];
-  const states = await typeName(t, source, 'west transect.', ' \\textbf{TYPED}', markers);
-  const changed = states.filter((s) => s.base || markers.some((m) => s[m] !== '1'));
-  assert.deepEqual(changed, [], JSON.stringify(states));
+  const s = await session(t, source, markers);
+  await s.edit('', ' \\textbf{TYPED}', { after: 'west transect.', letters: true });
+  await drain(s.engine, 120_000);
+  s.look('settled');
+  const changed = s.states.filter((st) => st.base || markers.some((m) => st[m] !== '1'));
+  assert.deepEqual(changed, [], JSON.stringify(s.states));
 });

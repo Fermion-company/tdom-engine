@@ -29,7 +29,10 @@ export function buildJobBlockBody({
   let jobId;
   let refSnapshot = null;
   let prelude = '';
-  if (override) {
+  // (override.text: another version of the block, typeset as its own job
+  // would be, with the refs its galley read: name-run.js)
+  const text = override?.text ?? block.text;
+  if (override && override.text == null) {
     // raw job (rescue continuation): caller supplies the exact body
     body = Buffer.from(override.body, 'utf8');
     jobId = override.id;
@@ -45,13 +48,13 @@ export function buildJobBlockBody({
     // being typeset. Literal refs removed by the edit must not survive just
     // because they existed in that old galley; clean blocks still seed from
     // the harvested list so macro-generated references remain supported.
-    const refKeys = new Set(block.sourceChanged ? [] : (block.galley?.refs ?? []));
+    const refKeys = new Set(override ? (override.refs ?? []) : block.sourceChanged ? [] : (block.galley?.refs ?? []));
     const REF_USE_RE = /\\(?:ref|eqref|pageref|vref|vpageref|autoref|nameref|cref|Cref)\*?\s*\{([^}]+)\}/g;
-    for (const m of block.text.matchAll(REF_USE_RE)) {
+    for (const m of text.matchAll(REF_USE_RE)) {
       for (const k of m[1].split(',')) refKeys.add(k.trim());
     }
     const CITE_USE_RE = /\\[a-zA-Z]*[cC]ite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]+)\}/g;
-    for (const m of block.text.matchAll(CITE_USE_RE)) {
+    for (const m of text.matchAll(CITE_USE_RE)) {
       for (const k of m[1].split(',')) refKeys.add('cite:' + k.trim());
     }
     // record the exact values injected below: resolvedInGalley compares
@@ -85,19 +88,19 @@ export function buildJobBlockBody({
     // (sectioning, list/box environment, \vspace…) that MERGES against
     // \lastskip. A plain paragraph keeps \lastskip untouched and adds its own
     // material, so a primer there would just sit as extra height.
-    const primer = buildLastskipPrimer(block, idx, blocks);
+    const primer = buildLastskipPrimer(override ? { text } : block, idx, blocks);
     const volatilePre = ck.vstale && idx > 0 ? volatilePrelude(idx) : '';
     // changed preamble declarations first: the checkpoint may predate them
     prelude =
       defsPrelude + volatilePre + (defs.length ? `\\makeatletter ${defs.join(' ')}\\makeatother\n` : '') + primer;
-    const edit = instrumentEditRegions(block.text);
+    const edit = instrumentEditRegions(text);
     // Metadata stays on the source block; only the transient resident job
     // receives the zero-width attribute wrappers.
-    block.editRegions = edit.regions;
+    if (!override) block.editRegions = edit.regions;
     // Never invent source tokens here. The lexical closure gate runs before
     // this function and LuaLaTeX itself certifies the resulting JOB.
     body = Buffer.from(prelude + edit.text, 'utf8');
-    jobId = block.id;
+    jobId = override?.id ?? block.id;
   }
   // A \subfile chapter's group and paths belong to every job of its first
   // and last block, the state continuation of a rescued block included: a

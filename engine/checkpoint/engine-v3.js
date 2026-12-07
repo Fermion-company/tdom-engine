@@ -80,8 +80,8 @@ import { applyFidelity, sourceRequiresCanonicalOnly } from './fidelity-gate.js';
 import { indexBlock, unindexBlock } from './block-index.js';
 import { rescueCacheKey, rescueBaseKey, isoCacheGet, isoCacheSet } from './rescue-cache.js';
 import { IsoDiskCache } from './iso-disk-cache.js';
-import { brokenBlockGalley as brokenBlockGalleyHelper } from './broken-galley.js';
-import { heldBeforeName, restoreBaseChunks } from './name-run.js';
+import { brokenBlockGalley as brokenBlockGalleyHelper, keptGalley } from './broken-galley.js';
+import { heldBeforeName, restoreBaseChunks, sameVersion } from './name-run.js';
 import { sourceClosure } from './closure.js';
 import { mayCaptureNativeBlock, mayNeedRender, releaseRenderHold } from './render-hold.js';
 import { collectFrozenBlockIds, collectFrozenBlocks } from './frozen-blocks.js';
@@ -1038,7 +1038,10 @@ export class CheckpointEngine {
       // that coverage, including cold replays and convergence probes.
       // A rescued block's continuation only seeds its counters and labels.
       // That synthetic source cannot attest to the real block's furniture.
-      const watchFurniture = !this.opening && !override && !this.hfLiteralRoot && this.hfWatchVersion;
+      // (An earlier version of the block typed again is its real source:
+      // #heldBeforeName.)
+      const watchFurniture = !this.opening && (!override || override.text != null) && !this.hfLiteralRoot &&
+        this.hfWatchVersion;
       const watchNames = this.hfWatchNames;
       const trackFolio = !this.opening;
       const flags = (keystroke ? 'K' : '') + (trackFolio ? 'F' : '') + (watchFurniture ? `W${watchFurniture}` : '');
@@ -1406,16 +1409,40 @@ export class CheckpointEngine {
    * tdomFrozen marks both shapes so referees (fuzz) can scope the equation. */
   async #brokenBlockGalley(idx, frozen = true, deferred = false) {
     await this.#restoreInput(idx);
-    // a command name typed into the block: the version from before it, when
-    // the one it would keep left a group open (name-run.js, #131)
-    const base = heldBeforeName(this, idx);
-    const kept = await brokenBlockGalleyHelper(this, idx, frozen, deferred, {
+    const held = await this.#heldBeforeName(idx, deferred);
+    if (held) return held;
+    return brokenBlockGalleyHelper(this, idx, frozen, deferred, {
       jobBlock: (i, override) => this.#jobBlock(i, override),
       stateJobBody: (iso) => this.#stateJobBody(iso),
-      base: base?.galley ?? null,
     });
-    if (base) restoreBaseChunks(this, base);
-    return kept;
+  }
+
+  /** A command name typed into the block that took the `\end` after it
+   * (name-run.js, tex64-internal #131): the version from before the name,
+   * typed again as its own job from the block's input, so that the blocks
+   * after it are typeset in the state TeX made for it. Null when there is
+   * none, or when the job does not give that version back: the block then
+   * keeps its last galley as any failed block does. */
+  async #heldBeforeName(idx, deferred) {
+    const base = heldBeforeName(this, idx);
+    if (!base) return null;
+    const block = this.blocks[idx];
+    let galley;
+    try {
+      galley = await this.#jobBlock(idx, { id: block.id + '@base', text: base.text, refs: base.galley.refs ?? [] });
+    } catch (err) {
+      if (err?.tdomAborted || (this.bgAbort && this.bgActive) || err?.tdomInfra) throw err;
+      this.diagnostics.push(`${block.id}: the version before the command name failed (${err?.message ?? err})`);
+      return null;
+    }
+    // (its fonts as adoption keys them: the hash is over stable keys)
+    this.#normalizeGalleyFonts(galley);
+    if (!sameVersion(this, block, base, galley)) {
+      this.diagnostics.push(`${block.id}: the version before the command name came out otherwise — keeping the last galley`);
+      return null;
+    }
+    restoreBaseChunks(this, base);
+    return keptGalley(base.galley, deferred);
   }
 
   #needsRescue(text, structuralSinks = []) {

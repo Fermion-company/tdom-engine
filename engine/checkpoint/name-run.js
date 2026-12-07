@@ -9,17 +9,22 @@
 // letter to the next, so nothing typeset the later blocks again until the
 // whole command and its argument were typed (seconds of one page for three).
 //
-// A version that ends at another group level than it began (tdomGroupDelta,
-// daemon.lua) after a version that did not, when the two differ only by the
-// control word at one place, is remembered with that balanced version. While
-// the block then fails, holding that unbalanced version, with a text that
-// still differs from the balanced one only by a control word at one place,
-// the block holds the balanced version instead, and the blocks after it are
-// typeset again from its state. Only a block that fails: a version LuaLaTeX
-// accepts is shown as it is, with whatever it leaves open (a box a macro
-// opens on purpose).
+// A version is remembered when the edit of its block typed a control word
+// at one place into a version that closed what it opened (tdomGroupDelta 0),
+// and the control word took the `\end{E}` right after it: the environment E
+// the block began is still open at its end (tdomOpenEnv, daemon.lua). While
+// the block then fails with a text that still differs from that balanced
+// version only by the control word at that place, the block holds the
+// balanced version, typed again as its own job from the block's input
+// (engine-v3 #heldBeforeName): the state the blocks after it are typeset in
+// is the one TeX makes for it, not the counters and labels of a @state job.
+// A version LuaLaTeX accepts is always shown as it is, with whatever it
+// leaves open (a box a macro opens on purpose), and the failure ends with
+// the next version it accepts.
 //
 // One block at a time (engine.groupBase): the one being typed into.
+
+import { exitStateVec, galleyIdentityHash } from './galley-adoption.js';
 
 const isLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 
@@ -40,13 +45,13 @@ function wordEnd(text, at) {
 }
 
 /**
- * Whether `a` and `b` differ only by the control word at one place: the same
- * text before it and after it, and at that place a `\` with the letters
- * after it, or nothing, in each.
+ * Where two different texts differ only by the control word at one place:
+ * the same text before `at` and after the ends (`endA` in `a`, `endB` in
+ * `b`), and from `at` a `\` with the letters after it, or nothing, in each.
+ * Null for any other difference, and for the same text.
  */
-export function differByName(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  if (a === b) return true;
+export function nameSite(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a === b) return null;
   const n = Math.min(a.length, b.length);
   let p = 0;
   while (p < n && a.charCodeAt(p) === b.charCodeAt(p)) p++;
@@ -59,13 +64,28 @@ export function differByName(a, b) {
     const end = wordEnd(text, q);
     return end > q ? [end, q] : [q];
   };
-  for (const ea of ends(a)) {
-    for (const eb of ends(b)) {
-      if (a.length - ea !== b.length - eb) continue;
-      if (a.slice(ea) === b.slice(eb)) return true;
+  for (const endA of ends(a)) {
+    for (const endB of ends(b)) {
+      if (a.length - endA !== b.length - endB) continue;
+      if (a.slice(endA) === b.slice(endB)) return { at: q, endA, endB };
     }
   }
-  return false;
+  return null;
+}
+
+/** Whether `\end{env}` follows `at` in `text` (spaces and one line end
+ * between, as TeX reads them after a control word). */
+function endsAt(text, at, env) {
+  const m = /^[ \t]*(?:\r?\n)?[ \t]*\\end[ \t]*\{([^{}]*)\}/.exec(text.slice(at));
+  return !!m && m[1] === env;
+}
+
+/** Whether the accepted `galley` of `text` is a control word typed at
+ * `base.at` that took the `\end` of the environment the block left open. */
+function tookEnd(base, text, galley) {
+  if (!(galley.tdomGroupDelta > 0) || typeof galley.tdomOpenEnv !== 'string') return false;
+  const site = nameSite(base.text, text);
+  return !!site && site.at === base.at && site.endB > site.at && endsAt(text, site.endB, galley.tdomOpenEnv);
 }
 
 /** A version the block's own native JOB made, closing what it opened. */
@@ -98,29 +118,31 @@ export function noteAcceptedVersion(engine, block, galley) {
   // another block edited: the name is left (and what the remembered version
   // was typeset after may have changed)
   if (base && !mine && block.sourceChanged) engine.groupBase = null;
-  const delta = galley.tdomGroupDelta;
-  if (typeof delta !== 'number' || delta === 0) {
-    if (mine) engine.groupBase = null;
-    return;
+  if (mine) {
+    // (another letter of the same name, accepted too)
+    if (tookEnd(base, block.text, galley)) {
+      base.over = galley;
+      return;
+    }
+    engine.groupBase = null;
   }
-  // (another letter of the same name, accepted too)
-  if (mine && differByName(base.text, block.text)) {
-    base.over = galley;
-    return;
-  }
+  // only an edit of this block (a block typed again unedited, whose state
+  // came from an edit before it, is not typing a name)
+  if (!block.sourceChanged || !(galley.tdomGroupDelta > 0)) return;
   // the version it replaces (a failed block holds a copy of it: tdomKeptOf)
   const held = block.galley;
   const was = held?.tdomKeptOf ?? held;
-  if (!balanced(was) || !differByName(was.tdomSourceText, block.text)) {
-    if (mine) engine.groupBase = null;
-    return;
-  }
+  if (!balanced(was)) return;
+  const site = nameSite(was.tdomSourceText, block.text);
+  const candidate = site && { text: was.tdomSourceText, at: site.at };
+  if (!candidate || !tookEnd(candidate, block.text, galley)) return;
   // (its chunks now, before the version after it is painted over them;
   // a copy keeps the hash of the galley it stands for)
   engine.groupBase = {
     blockId: block.id,
     galley: was,
     text: was.tdomSourceText,
+    at: site.at,
     hash: block.galleyHash,
     chunks: chunksOf(engine, block.id, block.galleyHash),
     over: galley,
@@ -128,18 +150,36 @@ export function noteAcceptedVersion(engine, block, galley) {
 }
 
 /**
- * The balanced version a failing block holds instead of the unbalanced one
- * it would keep, or null (broken-galley.js keeps `block.galley`).
+ * The remembered version a failing block holds instead of the one it would
+ * keep, or null (broken-galley.js keeps `block.galley`).
  */
 export function heldBeforeName(engine, idx) {
   const block = engine.blocks[idx];
   const base = engine.groupBase;
   if (!block || !base || base.blockId !== block.id) return null;
-  const held = block.galley;
-  if ((held?.tdomKeptOf ?? held) !== base.over) return null;
+  // the version that took the `\end`, or the balanced one held already
+  const held = block.galley?.tdomKeptOf ?? block.galley;
+  if (held !== base.over && held !== base.galley) return null;
   // (the text LuaLaTeX accepted, failing now for another reason: kept)
-  if (block.text === base.over.tdomSourceText || !differByName(base.text, block.text)) return null;
+  if (block.text === base.over.tdomSourceText) return null;
+  const site = nameSite(base.text, block.text);
+  if (!site || site.at !== base.at) return null;
   return base;
+}
+
+/**
+ * Whether the job that typed `base.text` again gave the remembered version
+ * back: the same boxes, exit state, labels, references and toc lines, the
+ * group it began in closed and no error.
+ */
+export function sameVersion(engine, block, base, galley) {
+  if (galley.closure === 'error' || galley.tdomGroupDelta !== 0) return false;
+  // (identified as the remembered galley's copy: by the text it was painted for)
+  const copy = { ...galley, tdomStale: true, tdomPaintSourceHash: base.galley.tdomPaintSourceHash };
+  if (galleyIdentityHash(block, copy) !== base.hash) return false;
+  if (exitStateVec(galley, engine.counters) !== exitStateVec(base.galley, engine.counters)) return false;
+  const meta = (g) => JSON.stringify([g.labels ?? [], [...new Set(g.refs ?? [])].sort(), g.toclines ?? []]);
+  return meta(galley) === meta(base.galley);
 }
 
 /** Puts back the chunks painted for the balanced version (the versions

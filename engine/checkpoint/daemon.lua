@@ -2881,6 +2881,10 @@ function tdom_report()
     -- in: a command name being typed can take the `\end` after it as its
     -- argument (name-run.js, tex64-internal #131)
     tdomGroupDelta = (not JOB.had_error and JOB.group0) and tex.currentgrouplevel - JOB.group0 or nil,
+    -- and the environment current at its end, when the block began in
+    -- another one and left a group open (one it began and did not close)
+    tdomOpenEnv = (not JOB.had_error and JOB.group0 and tex.currentgrouplevel > JOB.group0 and
+      token.get_macro('@currenvir') ~= JOB.env0) and token.get_macro('@currenvir') or nil,
     tdomMathActive = JOB.mathActiveChars ~= '' and JOB.mathActiveChars or nil,
     trail = md5.sumhexa(table.concat(blk_trail or {}, '\n')),
     trailMarks = trail_marks,
@@ -4203,8 +4207,12 @@ function inject_job(body, ship)
     JOB.furnitureSeconds = nil
   end
   JOB.mathMacros = math_macro_templates(body)
-  -- (the group level the block is read at: tdom_report's tdomGroupDelta)
-  if not ship then JOB.group0 = tex.currentgrouplevel end
+  -- (the group level and environment the block is read in: tdom_report's
+  -- tdomGroupDelta, tdomOpenEnv)
+  if not ship then
+    JOB.group0 = tex.currentgrouplevel
+    JOB.env0 = token.get_macro('@currenvir')
+  end
   local input = tdom_body_input(body)
   -- (the file's last line ends the body as the document's line does; the
   -- \par after it must stand on the same line as the cleanup, or the end of

@@ -1,24 +1,27 @@
-// `base`: the version to hold instead of block.galley (name-run.js)
-export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBlock, stateJobBody, base = null }) {
+/** The copy of `held` a failed block keeps (its chunks stand for it). */
+export function keptGalley(held, deferred) {
+  const kept = { ...held, tdomStale: true };
+  kept.tdomKeptOf = held.tdomKeptOf ?? held; // the galley this copy stands for
+  delete kept.tdomColdPreview; // the held copy is no longer a preview (docs/10 §10.4b)
+  delete kept.tdomEarlyRender; // nor rendered for its text
+  delete kept.tdomRenderPrelude;
+  if (deferred) {
+    delete kept.tdomFrozen;
+    kept.tdomDeferred = true;
+  } else {
+    kept.tdomFrozen = true;
+  }
+  return kept;
+}
+
+export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBlock, stateJobBody }) {
   const block = engine.blocks[idx];
-  const held = base ?? block.galley;
-  if (held?.state) {
+  if (block.galley?.state) {
     await jobBlock(idx, {
       id: block.id + '@state',
-      body: stateJobBody({ state: held.state, labels: held.labels ?? [] }),
+      body: stateJobBody({ state: block.galley.state, labels: block.galley.labels ?? [] }),
     });
-    const kept = { ...held, tdomStale: true };
-    kept.tdomKeptOf = held.tdomKeptOf ?? held; // the galley this copy stands for
-    delete kept.tdomColdPreview; // the held copy is no longer a preview (docs/10 §10.4b)
-    delete kept.tdomEarlyRender; // nor rendered for its text
-    delete kept.tdomRenderPrelude;
-    if (deferred) {
-      delete kept.tdomFrozen;
-      kept.tdomDeferred = true;
-    } else {
-      kept.tdomFrozen = true;
-    }
-    return kept;
+    return keptGalley(block.galley, deferred);
   }
   const prevVec = idx > 0 ? JSON.parse(engine.blocks[idx - 1].stateVec ?? '[]') : [];
   const state = {};
