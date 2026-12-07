@@ -887,9 +887,22 @@ class PageBuilder {
       return;
     }
     if (f.force) {
+      const top = f.force === 't';
+      // The isolated compile placed it without the document's own floats.
+      // \@startcolumn's \@addtonextcol keeps a float behind an earlier one of
+      // its type still on \@deferlist, and off the top when one is on
+      // \@midlist or \@botlist: then this page's start decides it, as
+      // LaTeX's did (a [p] figure waiting before a multicols figure*:
+      // tex64-internal #147).
+      if (
+        this.deferlist.some((d) => d.type === f.type) ||
+        (top && (this.midlist.some((d) => d.type === f.type) || this.botlist.some((d) => d.type === f.type)))
+      ) {
+        this.#addToNextCol(f);
+        return;
+      }
       // the top or foot of this page, where an isolated compile's LaTeX put
       // it (iso-result.js): \@flupdates, with no placement test
-      const top = f.force === 't';
       const list = top ? this.toplist : this.botlist;
       const room = this.#floatHt(f) + (list.length ? this.floatsep.w : this.textfloatsep.w);
       if (top) {

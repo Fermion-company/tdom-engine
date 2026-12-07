@@ -328,6 +328,28 @@ PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
 \end{sidewaysfigure}
 
 Aftermark ${said(2)}Lastend.`), ['Firstend', '@Copper', '@Windmark', 'Lastend']],
+  // a [p] figure still waits when the figure* the columns left arrives: the
+  // figure* waits behind it, and the end of the document gives both a float
+  // page, in their order
+  ['a [p] figure waiting before a figure* in multicols', said19('article', 'multicol', String.raw`Beforemark ${said(31)}Firstend.
+
+\begin{figure}[p]
+\centering
+\rule{4cm}{45mm}
+\caption{Ruby}
+\end{figure}
+
+\begin{multicols}{2}
+Colstart ${said(3)}
+\begin{figure*}[t]
+\centering
+\rule{42mm}{23mm}
+\caption{Copper measurements}
+\end{figure*}
+Coltail ${said(19)}Colend.
+\end{multicols}
+
+Aftermark ${said(11)}Lastend.`), ['Firstend', 'Ruby', '#Copper', '@Colend', 'Aftermark', 'Lastend']],
   // pictures made at the odd page's margin: on an even page of a twoside
   // document LaTeX sets them at \evensidemargin, and that page waits for
   // LuaLaTeX's paper (a fixed-turn sidewaysfigure; the figure* and table*
