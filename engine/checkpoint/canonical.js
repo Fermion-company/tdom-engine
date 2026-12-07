@@ -2455,7 +2455,7 @@ export class CanonicalRenderer {
       // (marked: the copy has no record of a word a form draws and answers
       // with whatever holds the point, so the click handler takes the answer
       // only where the copy shows the line printed the word there, server.js
-      // /synctex and copyLineEvidence; Astra r11–r13)
+      // /synctex and copyLineEvidence; Astra r11–r16)
       return again && this.#projectSourceFile(again.file) ? { ...again, viaCopy: true } : hit;
     } catch {
       return null;
@@ -2496,27 +2496,29 @@ export class CanonicalRenderer {
   /**
    * What the SyncTeX copy without form sheets (reverseSync's `viaCopy`
    * answers) records at a printed word (a pdftotext box in displayed
-   * coordinates; `next`, the box printed after it on its line), for the click
-   * handler to check the copy's answer against (server.js /synctex):
+   * coordinates; `next`, the box printed after it on its line) clicked at
+   * `click` (displayed coordinates), for the click handler to check the
+   * copy's answer against (server.js /synctex). Only records in an hbox that
+   * holds the clicked point count (a click between two lines has none):
    * - `typeset`: a glyph run ends inside the word. What a form draws has no
    *   record in the copy (the records around it are whatever placed the form).
    * - `before`, `after`: the lines of the glue (or math) ending where the word
    *   starts, and of the first after it, up to `next`. TeX gives a space the
    *   line it read it on: the one after a word is read on the word's line, the
    *   one before on the line of the word before it (the end of the line
-   *   before, for a word that starts its line). Only records in an hbox that
-   *   holds the word count. A glyph run's record (`x`) repeats the line of the
-   *   record before it (a glue, a font kern made at the paragraph's end), and
-   *   a kern's is not where it is read, so neither names a line.
+   *   before, for a word that starts its line). A glyph run's record (`x`)
+   *   repeats the line of the record before it (a glue, a font kern made at
+   *   the paragraph's end), and a kern's is not where it is read, so neither
+   *   names a line.
    * - `pageBreak`: the line of the sheet's outermost box. The output routine
    *   makes the page box, and everything it sets (a running head or foot, as
    *   text or around a form), on the line TeX was reading when it broke the
    *   page, so on this page that line is no evidence for any word.
    * Null when the copy or the page cannot be read, or the page is turned.
    */
-  async copyLineEvidence({ id, page, word, next = null } = {}) {
+  async copyLineEvidence({ id, page, word, next = null, click } = {}) {
     if (!Number.isInteger(page) || page < 1 || !word ||
-        ![word.left, word.top, word.right, word.bottom].every(Number.isFinite) ||
+        ![word.left, word.top, word.right, word.bottom, click?.x, click?.y].every(Number.isFinite) ||
         !(word.right > word.left && word.bottom > word.top)) return null;
     const cur = this.#acquireGeneration(id);
     if (!cur) return null;
@@ -2546,7 +2548,6 @@ export class CanonicalRenderer {
       // (a baseline lies in the lower half of the word's box)
       const lower = word.top + (word.bottom - word.top) / 2;
       const end = Number.isFinite(next?.left) && next.left > word.right ? next.left : word.right;
-      const middle = { x: (word.left + word.right) / 2, y: lower };
       const stack = [], before = [], after = [];
       let pageBreak, typeset = false;
       for (const row of sheet.lines) {
@@ -2572,8 +2573,7 @@ export class CanonicalRenderer {
         if (!record || !holder) continue;
         const at = shown(Number(record[4]), Number(record[5]));
         if (!(at.y >= lower && at.y <= word.bottom + tolerance)) continue;
-        if (!(middle.x >= holder.left - tolerance && middle.x <= holder.right + tolerance &&
-              middle.y >= holder.top - tolerance && middle.y <= holder.bottom + tolerance)) continue;
+        if (!(click.x >= holder.left && click.x <= holder.right && click.y >= holder.top && click.y <= holder.bottom)) continue;
         if (record[1] === 'x') {
           if (at.x > word.left + tolerance && at.x <= word.right + tolerance) typeset = true;
           continue;

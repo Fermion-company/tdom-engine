@@ -224,6 +224,10 @@ const TYPED_SAME_LINE = REPEATED.replace('\\PrintLetterhead', 'Northbridge Regio
 const HEAD_WORDS = ['Northbridge', 'Regional', 'Water', 'Laboratory'];
 const REPEATED_BODY = [['ProbeFirstA', 9], ['Monday.', 9], ['ProbeFirstB', 10], ['intake.', 10],
   ...HEAD_WORDS.map(word => [word, 11]), ['dispatch.', 11]];
+// (the server takes a word only with a space recorded on each side: not a
+// line's first word after \\, nor its last before \\ or \newpage)
+const REPEATED_TAKEN = [['samples', 9], ['arrived', 9], ['inspectors', 10], ['reading', 10],
+  ...HEAD_WORDS.slice(1).map(word => [word, 11]), ['signed', 11]];
 
 // Astra r13: in a narrow measure, line 6's "calibration" is hyphenated and
 // line 7 starts with it whole. The space before the whole word is the end of
@@ -343,7 +347,12 @@ test('the copy shows where it typeset a word and the lines of the spaces beside 
       const first = words[0];
       const hit = await c.reverseSync({ page: 1, x: (first.left + first.right) / 2, y: (first.top + first.bottom) / 2, id });
       assert.equal(hit?.viaCopy, true, `${name}: page 1 is answered from the copy`);
-      const at = (text, which) => c.copyLineEvidence({ id, page: 1, ...wordOnPaper(words, text, which) });
+      // (clicked at the middle of the word, or at `click`)
+      const at = (text, which, click) => {
+        const printed = wordOnPaper(words, text, which), { word } = printed;
+        return c.copyLineEvidence({ id, page: 1, ...printed,
+          click: click ?? { x: (word.left + word.right) / 2, y: (word.top + word.bottom) / 2 } });
+      };
       if (name === 'repeated') {
         for (const text of HEAD_WORDS) {
           const evidence = await at(text, 'head');
@@ -359,6 +368,11 @@ test('the copy shows where it typeset a word and the lines of the spaces beside 
           const beside = new Set(lines([...evidence.after, ...evidence.before]));
           assert.deepEqual([...beside], [`canon.tex:${line}`], `${text}: ${JSON.stringify(evidence)}`);
         }
+        // Only records in an hbox that holds the clicked point count: clicked
+        // a line above the word, the word's own line shows nothing (Astra r16).
+        const { word } = wordOnPaper(words, 'reading', 'body');
+        const above = await at('reading', 'body', { x: (word.left + word.right) / 2, y: word.top - (word.bottom - word.top) });
+        assert.deepEqual(above, { ...above, typeset: false, before: [], after: [] }, JSON.stringify(above));
       } else {
         const whole = await at('calibration', 'body');
         assert.equal(whole?.typeset, true);
@@ -449,7 +463,9 @@ test('a click is answered from the copy only where the word printed there is on 
         assert.deepEqual(await click(word), { status: 404, data: { error: 'source location is outside the project' } },
           `the letterhead's ${word}`);
       }
-      for (const [word, line] of [['ProbeFirstA', 9], ['ProbeFirstB', 10], ['ProbeFirstC', 11]]) {
+      // (words with a space on each side: a line's first word follows \\ or
+      // starts the paragraph, with nothing before it)
+      for (const [word, line] of [['samples', 9], ['inspectors', 10], ['signed', 11]]) {
         const reply = await click(word);
         assert.equal(reply.status, 200, `${word}: ${JSON.stringify(reply.data)}`);
         assert.equal(path.basename(reply.data.file), 'main.tex', word);
@@ -465,9 +481,9 @@ test('a word of the running head is not answered with a body line that names it 
   await withServer(t, async (request) => {
     let previous = null;
     for (const [name, text, body] of [
-      ['repeated.tex', REPEATED, REPEATED_BODY],
+      ['repeated.tex', REPEATED, REPEATED_TAKEN],
       // (line 11 breaks the page: its body words are not taken either)
-      ['typed.tex', TYPED_SAME_LINE, REPEATED_BODY.map(([word, line]) => [word, line === 11 ? null : line])],
+      ['typed.tex', TYPED_SAME_LINE, REPEATED_TAKEN.map(([word, line]) => [word, line === 11 ? null : line])],
     ]) {
       const filePath = path.join(project, name);
       writeFileSync(filePath, text);
@@ -503,25 +519,116 @@ test('a word of the running head is not answered with a body line that names it 
   });
 });
 
-// Astra r13: an answer of the copy is taken only where the copy shows its
-// line printed the clicked word there, also when it leads into the
-// bibliography. Every word on page 1 is clicked: it opens the line (or the
-// .bib entry) it comes from, or nothing.
-test('an answer of the copy is taken only where the copy shows its line printed the word', { ...toolsOpts, timeout: 300_000 }, async (t) => {
+// Astra r16. A caption is set when TeX reads its closing brace, and every
+// space in it gets that line: both "station recorded the" spaces name line 8.
+const CAPTION = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\begin{document}
+\begin{figure}[ht]
+\centering\rule{6cm}{1cm}
+\caption{The upstream station recorded the first peak.
+The downstream station recorded the second peak.}
+\end{figure}
+The graph summarizes the June survey.
+\end{document}
+`;
+// The paragraph's last word alone on line 9, after \index: no space after it,
+// and the one before it is the end of line 8, which ends with the same word.
+const INDEX_END = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\usepackage{makeidx}
+\makeindex
+\begin{document}
+\section*{Gauge service}
+Check the gauge pressure. Note the gauge\index{gauge service}
+pressure.
+
+The annual inspection is due in December.
+\end{document}
+`;
+// Line 7 printed close under line 6: the top of its ink is below line 6's
+// words but inside their padded boxes.
+const FIELD_CARD = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\begin{document}
+\section*{Field card}
+\noindent Standard operating procedure\\[-2pt]
+\textcolor{blue}{Field sampling instructions}\par
+Record the site number before opening the sample bottle.
+\end{document}
+`;
+// A bibliography preamble (no entry key above it in canon.bbl) before the
+// entries of two .bib files.
+const BIB_LIBRARY = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\begin{document}
+\section*{Methods}
+The instruments and sampling procedures are described below.
+\nocite{*}
+\bibliographystyle{plain}
+\bibliography{methods,library}
+\end{document}
+`;
+const METHODS_BIB = `@book{field,
+  author = {Morgan, James},
+  title = {Field Methods in Hydrology},
+  publisher = {Field Studies Press},
+  year = {2023}
+}
+`;
+const LIBRARY_BIB = `@book{review,
+  author = {Brown, Holly},
+  title = {Stream Ecology},
+  publisher = {Field Studies Press},
+  year = {2023}
+}
+
+@preamble{ "\\noindent All references use the revised field nomenclature.\\par" }
+`;
+const times = (n, line) => Array(n).fill(line);
+// [name, source, the line of each word printed on page 1 (null: none, no
+// answer may be given), [index, text] of words that are taken, Astra's
+// clicks [x, y, line (null: none)]]
+const PRINTED = [
+  ['caption.tex', CAPTION, [null, null, ...times(7, 7), ...times(7, 8), ...times(6, 10)],
+    [[10, 'downstream'], [17, 'graph']], [[289.185184, 170.8966355, 7]]],
+  ['index-end.tex', INDEX_END, [7, 7, ...times(7, 8), 9, ...times(7, 11)],
+    [[4, 'gauge'], [12, 'inspection']], [[340.433004, 152.4776355, 9]]],
+  ['field-card.tex', FIELD_CARD, [5, 5, 6, 6, 6, 7, 7, 7, ...times(9, 8)],
+    [[3, 'operating'], [10, 'site']],
+    [[154.125, 159.875, 7], [185.625, 160.125, 7], [202.125, 160.375, 7], [236.125, 160.375, 7]]],
+  // (the copy's answer is never taken into the bibliography)
+  ['bib-library.tex', BIB_LIBRARY, [5, ...times(8, 6), ...times(28, null)],
+    [[2, 'instruments']], [[183.2524325, 164.3816355, null]]],
+];
+
+// Astra r13, r16: an answer of the copy is taken only where the copy shows
+// a line of a .tex file of the project printed the clicked word there, with
+// a space recorded on each side in an hbox that holds the click, and the
+// words around it stand on that line and not in another line of a group
+// closing on it. Every word on page 1 is clicked: it opens the line it comes
+// from, or nothing.
+test('an answer of the copy is taken only where the copy shows its line printed the word', { ...toolsOpts, timeout: 480_000 }, async (t) => {
   const project = dirFor(t, 'tdom-form-sheets-project-');
   writeFileSync(path.join(project, 'letterhead.tex'), LETTERHEAD);
   writeFileSync(path.join(project, 'masthead.tex'), MASTHEAD);
   writeFileSync(path.join(project, 'reading.bib'), READING_BIB);
+  writeFileSync(path.join(project, 'methods.bib'), METHODS_BIB);
+  writeFileSync(path.join(project, 'library.bib'), LIBRARY_BIB);
   // [name, source, words of page 1: [text, which, line (null: 404)], head words]
   const documents = [
-    ['reading.tex', READING, [['Monitoring', 'body', 10], ['measurements', 'body', 11], ['Catchment', 'body', 'reading0']],
+    ['reading.tex', READING, [['reading', 'body', 11], ['measurements', 'body', 11], ['Catchment', 'body', null]],
       HEAD_WORDS],
-    ['indexed.tex', INDEXED, [['Sample', 'body', 9], ['received', 'body', 10], ['Monday.', 'body', 10]], HEAD_WORDS],
-    ['deferred.tex', DEFERRED, [['sites', 'body', 7], ['inspected', 'body', 8], ['figure.', 'body', 8]], HEAD_WORDS],
+    ['indexed.tex', INDEXED, [['regional', 'body', 10], ['received', 'body', 10], ['Monday.', 'body', 10]], HEAD_WORDS],
+    ['deferred.tex', DEFERRED, [['regional', 'body', 8], ['inspected', 'body', 8], ['figure.', 'body', 8]], HEAD_WORDS],
     // (the whole "calibration" that starts line 7: line 6's is hyphenated)
-    ['sidebar.tex', SIDEBAR, [['specifies', 'body', 6], ['calibration', 'body', null], ['consult', 'body', 7],
-      ['log.', 'body', 7]], []],
-    ['line-end.tex', LINE_END, [['instrument', 'body', 6], ['calibration.', 'body', null], ['reading.', 'body', 8]], []],
+    ['sidebar.tex', SIDEBAR, [['manual', 'body', 6], ['calibration', 'body', null], ['service', 'body', 7]], []],
+    ['line-end.tex', LINE_END, [['instrument', 'body', 6], ['calibration.', 'body', null], ['service', 'body', 8]], []],
+    ...PRINTED.map(([name, source]) => [name, source, [], []]),
   ];
   await withServer(t, async (request) => {
     let previous = null;
@@ -540,34 +647,54 @@ test('an answer of the copy is taken only where the copy shows its line printed 
       const { data } = await request('/canonical/boxes?c=' + canonical.id);
       const words = data.pages[0];
       const sourceLines = text.split('\n');
-      const bibLines = READING_BIB.split('\n');
-      const entryLine = key => bibLines.findIndex(line => line.startsWith(`@book{${key},`)) + 1;
+      const printed = PRINTED.find(([named]) => named === name);
+      if (printed) assert.deepEqual(words.length, printed[2].length, `${name}: ${words.map(box => box.text).join(' ')}`);
       for (const displayed of [true, false]) {
-        const click = box => request('/synctex', { page: 1, x: (box.left + box.right) / 2,
-          y: (box.top + box.bottom) / 2, id: canonical.id, ...(displayed && { displayedSourceRev: canonical.rev }) });
+        const at = (x, y) => request('/synctex', { page: 1, x, y, id: canonical.id,
+          ...(displayed && { displayedSourceRev: canonical.rev }) });
+        const click = box => at((box.left + box.right) / 2, (box.top + box.bottom) / 2);
         const where = ({ status, data: reply }) => status === 200 ? `${path.basename(reply.file)}:${reply.line}` : status;
         for (const word of head) {
           assert.equal(where(await click(wordOnPaper(words, word, 'head').word)), 404, `${name}: the head's ${word}`);
         }
         for (const [word, which, line] of expected) {
-          const at = where(await click(wordOnPaper(words, word, which).word));
-          assert.equal(at, line === null ? 404 : typeof line === 'number' ? `${name}:${line}` : `reading.bib:${entryLine(line)}`,
+          assert.equal(where(await click(wordOnPaper(words, word, which).word)), line === null ? 404 : `${name}:${line}`,
             `${name}: ${word}`);
         }
-        // (the reference list: a word opens the entry of the [k] before it)
-        let entry = null;
-        for (const box of words) {
-          const label = /^\[(\d+)\]$/.exec(box.text);
-          if (label) entry = Number(label[1]) - 1;
+        for (const [index, box] of words.entries()) {
           const reply = await click(box);
+          if (printed) {
+            const line = printed[2][index];
+            assert.ok(reply.status === 404 || line !== null && where(reply) === `${name}:${line}`,
+              `${name}: ${box.text} (#${index}, line ${line}) opened ${where(reply)}`);
+            continue;
+          }
           if (reply.status !== 200) continue;
-          const file = path.basename(reply.data.file);
-          if (file === 'reading.bib') {
-            assert.equal(reply.data.line, entryLine(`reading${entry}`), `${name}: ${box.text} in [${entry + 1}]`);
-          } else {
-            assert.equal(file, name, `${name}: ${box.text}: ${file}`);
-            assert.ok(sourceLines[reply.data.line - 1]?.includes(box.text.replace(/[.,]$/, '')),
-              `${name}: ${box.text} opened line ${reply.data.line}: ${sourceLines[reply.data.line - 1]}`);
+          assert.equal(path.basename(reply.data.file), name, `${name}: ${box.text}: ${reply.data.file}`);
+          assert.ok(sourceLines[reply.data.line - 1]?.includes(box.text.replace(/[.,]$/, '')),
+            `${name}: ${box.text} opened line ${reply.data.line}: ${sourceLines[reply.data.line - 1]}`);
+        }
+        if (!printed) continue;
+        const [, , lines, taken, points] = printed;
+        for (const [index, text] of taken) {
+          assert.equal(words[index].text, text, name);
+          assert.equal(where(await click(words[index])), `${name}:${lines[index]}`, `${name}: ${text}`);
+        }
+        for (const [x, y, line] of points) {
+          const reply = await at(x, y);
+          assert.ok(reply.status === 404 || line !== null && where(reply) === `${name}:${line}`,
+            `${name}: (${x}, ${y}) opened ${where(reply)}`);
+        }
+        // (anywhere on a word's printed box: its line, a word's whose box
+        // holds the point too, or no answer)
+        if (name !== 'field-card.tex') continue;
+        for (const box of words) {
+          for (let y = box.top; y <= box.bottom; y += 0.5) {
+            const x = (box.left + box.right) / 2;
+            const reply = await at(x, y);
+            const held = words.flatMap((other, index) => other.left <= x && x <= other.right &&
+              other.top <= y && y <= other.bottom && lines[index] !== null ? [`${name}:${lines[index]}`] : []);
+            assert.ok(reply.status === 404 || held.includes(where(reply)), `${name}: ${box.text} at y ${y} opened ${where(reply)}`);
           }
         }
       }
