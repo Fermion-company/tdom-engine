@@ -261,6 +261,21 @@ PARA-C \filler{c}{6} ENDMARK`).replace('{article}', '[twoside]{article}'), ['AEN
 \end{table}
 
 PARA-B \filler{b}{6} ENDMARK`), ['AEND', '#TABRZ', '#CELLRZ', 'PARA-B', 'ENDMARK']],
+  // a breakable box that starts on the next page leaves its before-skip on
+  // this one, between the text and the bottom figure
+  ['a bottom figure on the page a breakable box leaves', doc('article', '\\usepackage[most]{tcolorbox}', String.raw`PARA-A \filler{a}{20} AEND
+
+\begin{figure}[b]
+\centering
+\rule{5cm}{3cm}
+\caption{FIGK1 caption}
+\end{figure}
+
+\begin{tcolorbox}[breakable,title=BOXTITLE]
+PARA-B \filler{b}{80} BOXEND
+\end{tcolorbox}
+
+PARA-C \filler{c}{4} ENDMARK`), ['AEND', 'FIGK1', 'PARA-C', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

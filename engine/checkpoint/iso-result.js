@@ -91,6 +91,15 @@ export async function readIsoCompileResult(
     // the shipout hook): they belong to this page
     for (const it of st.shipitems?.[k - 1] ?? []) items.push(it);
     if (blank) {
+      // A split box that starts on the next page leaves its lead (the glue
+      // and kerns before its break, tex-templates.js tdom_iso_lead) on the
+      // entry page: in print it stands between the text above and that
+      // page's bottom floats (tex64-internal #147). Only below the top of
+      // the page: a block compiled at the top whose first page is blank
+      // breaks by itself (\clearpage & co), and a leading eject is what
+      // keeps it from being compiled again at every offset the text above
+      // gives it (rescue-offsets.js); glue there falls at the page top.
+      if (splitMode && k === 1 && strut > 0.26) for (const it of st.lead ?? []) items.push(it);
       items.push({ k: 'eject', v: -10000 });
       continue;
     }

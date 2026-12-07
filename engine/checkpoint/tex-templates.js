@@ -815,6 +815,32 @@ export function buildIsoCompileSource({
       'elseif (n.id == HLi or n.id == VLi) and n.list then tdom_iso_events_in(n.list, found) end ' +
       'n = n.next end ' +
       'return found end ' +
+      // The block's material on the first page the real routine ships, when
+      // it is only glue and kerns (a splitting box that does not start on
+      // the entry page leaves its before-skip there, then breaks): read off
+      // the page as the routine takes it (pre_output_filter, below). On that
+      // page in print it stands between the text above and the page's
+      // bottom floats; the harvest keeps it before the page's break
+      // (iso-result.js). The \\lastskip primer (attr 8124) is the previous
+      // block's, and any box or rule means the page shows the block itself.
+      'function tdom_iso_lead(head) ' +
+      'local WHl = node.id("whatsit") local SPl = node.subtype("special") ' +
+      'local GLl = node.id("glue") local KEl = node.id("kern") local PEl = node.id("penalty") ' +
+      'local MAl = node.id("mark") local INl = node.id("ins") ' +
+      'local n = head ' +
+      'while n and not (n.id == WHl and n.subtype == SPl and n.data == "tdom:isostart") do n = n.next end ' +
+      'if not n then return nil end ' +
+      'local function bpl(v) return math.floor(((v or 0) / 65781.76) * 1000000 + 0.5) / 1000000 end ' +
+      'local out = {} n = n.next ' +
+      'while n do ' +
+      'if n.id == GLl then ' +
+      'if not node.has_attribute(n, 8124) then table.insert(out, \'{"k":"glue","a":\' .. bpl(n.width) .. ' +
+      '\',"st":\' .. bpl(n.stretch) .. \',"sto":\' .. (n.stretch_order or 0) .. ' +
+      '\',"sh":\' .. bpl(n.shrink) .. \',"sho":\' .. (n.shrink_order or 0) .. \'}\') end ' +
+      'elseif n.id == KEl then table.insert(out, \'{"k":"kern","a":\' .. bpl(n.kern) .. \'}\') ' +
+      'elseif not (n.id == WHl or n.id == PEl or n.id == MAl or n.id == INl) then return nil end ' +
+      'n = n.next end ' +
+      'return out end ' +
       'function tdom_iso_ship(bn) ' +
       'tdom_iso.ships = tdom_iso.ships + 1 ' +
       'local b = bn and tex.box[bn] ' +
@@ -919,6 +945,12 @@ export function buildIsoCompileSource({
       '\\let\\TDOM@specialoutput\\@specialoutput' +
       '\\def\\@specialoutput{\\expandafter\\TDOM@sout\\expandafter{\\number\\outputpenalty}}' +
       '\\def\\TDOM@sout#1{\\TDOM@specialoutput\\directlua{tdom_iso_sout(#1)}}\\fi\\makeatother');
+  }
+  if (realOutput) {
+    L.push('\\directlua{if luatexbase and luatexbase.add_to_callback then ' +
+      'pcall(luatexbase.add_to_callback, "pre_output_filter", function(head) ' +
+      'if tdom_iso.ships == 0 and tdom_iso.started then tdom_iso.lead = tdom_iso_lead(head) end ' +
+      'return true end, "tdom-iso-lead") end}');
   }
   if (!realOutput) {
     // TeX must consume its output box before Lua takes ownership of the
@@ -1121,6 +1153,7 @@ export function buildIsoCompileSource({
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
       '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. (tdom_iso.p1restore and \',"p1restore":1\' or "") .. ' +
       '(tdom_iso.p1float and \',"p1float":1\' or "") .. ' +
+      '\',"lead":[\' .. table.concat(tdom_iso.lead or {}, ",") .. \']\' .. ' +
       '\',"labels":[\' .. table.concat(labs, ",") .. \'],"toclines":[\' .. table.concat(tls, ",") .. ' +
       '\'],"events":[\' .. table.concat(evs, ",") .. \'],"shipitems":[\' .. table.concat(sis, ",") .. ' +
       '\'],"refs":[\' .. table.concat(rfs, ",") .. ' +
