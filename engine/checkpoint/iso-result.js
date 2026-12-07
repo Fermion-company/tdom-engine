@@ -172,12 +172,16 @@ export async function readIsoCompileResult(
       }
     }
   }
-  // a longtable that leaves its last page short of room (\endfoot:
-  // tex-templates.js ltend): the page builder breaks the rest of that page
-  // for the \vsize and \@colroom the table left (pagebuilder.js 'vsize')
-  const [ltDc, ltDv] = Array.isArray(st.ltend) && st.ltend.length === 2 && st.ltend.every(Number.isFinite)
-    ? st.ltend : [0, 0];
-  if (Math.abs(ltDc) > 0.01 || Math.abs(ltDv) > 0.01) items.push({ k: 'vsize', dc: ltDc, dv: ltDv });
+  // the \vsize and \@colroom a longtable leaves the page it ends on with
+  // (tex-templates.js ltend): the page builder breaks the rest of that page
+  // for them (pagebuilder.js 'vsize'). A pair of zeros is a measurement too:
+  // every longtable's \LT@start sets \@colroom to \@colht, so a table with no
+  // foot gives back the room an earlier table's foot took on the page
+  // (tex64-internal #147, Astra 14). No ltend (no longtable, or a page
+  // shipped after it) is no item.
+  if (Array.isArray(st.ltend) && st.ltend.length === 2 && st.ltend.every(Number.isFinite)) {
+    items.push({ k: 'vsize', dc: st.ltend[0], dv: st.ltend[1] });
+  }
   // Read once after every page has been rendered, before the job directory
   // is retired. All chunk records share the immutable PDF buffer.
   if (chunks.length) {

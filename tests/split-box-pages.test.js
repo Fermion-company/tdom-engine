@@ -210,7 +210,50 @@ const footStatics = [
     ['FIGL2', 'PARA-C', 'ENDMARK']],
 ];
 
-for (const [name, source, markers] of footStatics) {
+// (Astra 14) Every longtable's \LT@start sets \@colroom to \@colht, so a
+// table with no foot after one with a foot on the same page gives back the
+// room the first foot took: its pair of zero differences is passed on like
+// any other (iso-result.js), and the float after the tables is placed in that
+// room. Two tables on one page, with text or a float between them.
+const surveyDoc = (body) => String.raw`\documentclass{article}
+\usepackage[paperwidth=148mm,paperheight=210mm,left=18mm,right=18mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{longtable}
+\setlength{\LTpre}{0pt}
+\setlength{\LTpost}{6pt}
+\begin{document}
+\section{Inspection report}
+The following records cover the spring survey. OPENMARK.
+
+${body}AFTERMARK. ${'The committee reviewed the observations and recorded the condition of the old stone bridge. '.repeat(12)}MIDMARK. ${'The committee reviewed the observations and recorded the condition of the old stone bridge. '.repeat(7)}FINALMARK.
+\end{document}
+`;
+const siteTable = (n, { foot = false, last = false } = {}) => String.raw`\begin{longtable}{ll}
+Site & Location\\\hline\endhead
+${foot ? String.raw`Status & Preliminary\\
+Dates & Local time\\
+\hline Continued & overleaf\\\endfoot
+` : ''}${last ? String.raw`\hline Closing & table\\\endlastfoot
+` : ''}${Array.from({ length: n }, (_, i) => `Site${i + 1} & East ridge ${i + 1}\\\\`).join('\n')}
+\end{longtable}
+
+`;
+const siteFigure = (caption) => `\\begin{figure}[ht]\\centering\\rule{2cm}{15mm}\\caption{${caption}}\\end{figure}\n\n`;
+const units = 'Measurement units for the following sites.\n\n';
+const twoTableMarkers = ['OPENMARK', 'RIDGECAP', 'VALLEYCAP', 'AFTERMARK', 'MIDMARK', 'FINALMARK'];
+const twoTables = [
+  ['a longtable with a foot, then one without, then a float on their page',
+    surveyDoc(siteTable(4, { foot: true }) + units + siteTable(3) + siteFigure('RIDGECAP'))],
+  ['a longtable without a foot, then one with a foot, then a float on their page',
+    surveyDoc(siteTable(4) + units + siteTable(3, { foot: true }) + siteFigure('RIDGECAP'))],
+  ['two longtables with a foot, then a float on their page',
+    surveyDoc(siteTable(4, { foot: true }) + units + siteTable(3, { foot: true }) + siteFigure('RIDGECAP'))],
+  ['a longtable with a foot, then one with a foot and a last foot, then a float on their page',
+    surveyDoc(siteTable(4, { foot: true }) + units + siteTable(3, { foot: true, last: true }) + siteFigure('RIDGECAP'))],
+  ['a longtable with a foot, a float, then one without a foot, then a float',
+    surveyDoc(siteTable(4, { foot: true }) + siteFigure('VALLEYCAP') + units + siteTable(3) + siteFigure('RIDGECAP'))],
+];
+
+for (const [name, source, markers] of [...footStatics, ...twoTables.map(([n, s]) => [n, s, twoTableMarkers])]) {
   test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-'));
     try {
@@ -222,6 +265,31 @@ for (const [name, source, markers] of footStatics) {
     }
   });
 }
+
+// (Astra 14) the same after the heading and the first table's cell grow
+test('a longtable with a foot, then one without, then a float: after editing above them', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-edit-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  try {
+    let source = twoTables[0][1];
+    await engine.open(source);
+    await drain(engine, 120_000);
+    for (const [from, to] of [['Inspection report}', 'Inspection report for the eastern district, including the spring survey}'],
+      ['Site1 & East ridge 1', 'Site1 & East ridge and the adjoining river valley 1']]) {
+      const at = source.indexOf(from);
+      await engine.edit(at, at + from.length, to);
+      source = source.slice(0, at) + to + source.slice(at + from.length);
+    }
+    await drain(engine, 120_000);
+    const pages = provisionalLines(engine);
+    const exact = exactLines(path.join(root, 'exact'), source);
+    assert.deepEqual(paperDifferences(pages, exact, twoTableMarkers, { dyTol: 3 }), [], dumpLines(pages));
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 // tex64-internal #129 (audit): the float above a split box is made taller
 // three times in a row. Each change moves the rooms of the box's pages, and
