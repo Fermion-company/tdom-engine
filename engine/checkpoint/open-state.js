@@ -63,7 +63,6 @@ export function resetOpenState(engine, text, file) {
   engine.chunks = makeChunkMap();
   engine.hfBandTop = 0; // (no band in the new map: canonical-arrival.js pruneFurniture)
   engine.unsafeBodyBlocks = new Map();
-  engine.bodyGateReading = undefined;
   engine.preGate = null;
   engine.poisoned = new Map();
   engine.fidelityDemoted = new Map();

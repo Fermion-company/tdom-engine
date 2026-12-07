@@ -99,7 +99,6 @@ import { trailingGlueSpec } from './util/galley.js';
 import { runChainPass as runChainPassHelper, chainAfterPass as chainAfterPassHelper, runWitnessPass } from './chain-pass.js';
 import { runUpdateTypesetPhase } from './update-typeset-phase.js';
 import { prepareUpdate, recordFurniturePreamble } from './update-prepare.js';
-import { forgetKKluaverbOnInputChange } from './kkluaverb-probe.js';
 import { finalizeShippingExactUpdate, finalizeUpdate } from './update-finalize.js';
 import { classifyResidentEdit } from './resident-edit-admission.js';
 import { source, displayLists, geometry, fontFile, fontManifest, chunkSvg } from './public-accessors.js';
@@ -421,10 +420,6 @@ export class CheckpointEngine {
       // is reused only when every changed child hashes back to its compiled
       // bytes (canonical content identity); otherwise it stays rejected.
       this.canonical.invalidateInputs(projectInputChanges);
-      // (what KKluaverb's scanner is when the body starts is measured again,
-      // a run still going not taken, unless only files the body includes
-      // changed: kkluaverb-probe.js)
-      forgetKKluaverbOnInputChange(this, projectInputChanges);
     }
     this.store.applyEdit(file, start, end, replacement);
     const editContext = Object.freeze({
@@ -4150,7 +4145,6 @@ export class CheckpointEngine {
     announceIncludeReads(this.includes, [...changed, ...removed]);
     announceResourceReads(this.resourceReads, [...changed, ...removed]);
     this.canonical.invalidateInputs(projectInputChanges);
-    forgetKKluaverbOnInputChange(this, projectInputChanges);
     const editContext = childEdit && Object.freeze({ ...childEdit, baseSrcRev: this.srcRev });
     return this.#update({ editLabel: 'external-include', editContext, projectInputChanges });
   }

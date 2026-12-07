@@ -204,12 +204,8 @@ export function initializeEngineState(
   // body verdict lives per block and is re-scanned only when a block's
   // text changes (the old design ran a whole-document regex sweep per
   // keystroke)
-  engine.preGate = null; // {preHash, gate, kkluaverb, kkluaverbReads, kkluaverbProbe}
-  // (the LuaLaTeX runs that measure KKluaverb's scanner, one at a time: kkluaverb-probe.js)
-  engine.kkluaverbProbeChain = null;
+  engine.preGate = null; // {preHash, gate}
   engine.unsafeBodyBlocks = new Map(); // block.id -> unsafe-body reason
-  // (the reading of KKluaverb's literals those verdicts were made with: kkluaverb.js)
-  engine.bodyGateReading = undefined;
 
   // stale-first rescue machinery: exact isolated compiles are queued and
   // run OFF the editing hot path; the chain lock serializes everything

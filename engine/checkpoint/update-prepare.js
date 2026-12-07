@@ -11,10 +11,6 @@ import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
-import { kkluaverbLiterals } from './kkluaverb.js';
-import { kkluaverbReadsCurrent, probeKKluaverb } from './kkluaverb-probe.js';
-
-const CODE_LITERAL = '\\KKcodeS';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -25,28 +21,6 @@ function blockLayout(block) {
     layoutMemo.set(block, kept);
   }
   return kept;
-}
-
-// What TeX holds of KKluaverb's scanner when the body starts, for the
-// preamble of `engine.preGate` (kkluaverb-probe.js): measured once per
-// preamble, and again when a file the run read changed (a digest of its
-// bytes) or the host reported a change to the project's inputs (engine-v3.js
-// clears it). A run the reset overtook is not taken: it is made again.
-async function scannerFacts(engine, preamble) {
-  for (;;) {
-    const gate = engine.preGate;
-    if (gate.kkluaverb !== undefined && kkluaverbReadsCurrent(gate.kkluaverbReads)) return gate.kkluaverb;
-    const probe = gate.kkluaverbProbe ??= probeKKluaverb(engine, preamble);
-    const { facts, reads } = await probe;
-    if (engine.closed) return null;
-    // (another preamble's gate now: these facts are this update's, not kept)
-    if (engine.preGate !== gate) return facts;
-    if (gate.kkluaverbProbe !== probe) continue;
-    gate.kkluaverbProbe = null;
-    gate.kkluaverb = facts;
-    gate.kkluaverbReads = reads;
-    return facts;
-  }
 }
 
 export function recordFurniturePreamble(engine, preamble) {
@@ -102,20 +76,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // papers with zero editable regions despite the UI calling them editable.
   const oldBlocks = engine.blocks;
   const bodyText = text.slice(bounds.body.start, bounds.body.end);
-  // KKluaverb reads \KKcodeS ... \KKcodeE as text before TeX reads the
-  // line: code a book shows there is not code it runs. The gates judge the
-  // source without those literals where the scanner's reading of all of it
-  // is certain (kkluaverb.js: one listing with \AddToHookNext{shipout/
-  // background} made a 435-page book opaque, tex64-internal #150): the
-  // root's body first, as the segmenter's alias events come from it, then
-  // with the blocks of the files it includes. What the scanner is when the
-  // body starts is measured by a LuaLaTeX run of the preamble, made only for
-  // a document with a \KKcodeS in its body or in a file it includes
-  // (scannerFacts).
-  const rootShowsCode = bodyText.includes(CODE_LITERAL);
-  let scanner = rootShowsCode ? await scannerFacts(engine, preamble) : null;
-  let rootLiterals = scanner && kkluaverbLiterals(scanner, bodyText, []);
-  const rawStructuralGate = classifyStructuralAliases(preamble, rootLiterals ? rootLiterals.root : bodyText);
+  const rawStructuralGate = classifyStructuralAliases(preamble, bodyText);
   let segs = segmentBody(bodyText, bounds.body.start, {
     structuralEvents: rawStructuralGate.segmentEvents,
     literalEnvs: bounds.literalEnvs,
@@ -126,30 +87,17 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     structuralEvents: rawStructuralGate.segmentEvents,
     literalEnvs: bounds.literalEnvs,
   });
-  if (!rootShowsCode && segs.some((seg) => seg.text.includes(CODE_LITERAL))) {
-    // (a \KKcodeS only in an included file: the root's body has none, so
-    // its reading, and the segments made from it, are the same)
-    scanner = await scannerFacts(engine, preamble);
-    rootLiterals = scanner && kkluaverbLiterals(scanner, bodyText, []);
-  }
-  const literals = rootLiterals && kkluaverbLiterals(scanner, bodyText,
-    segs.map((seg) => ({ text: seg.text, baseDir: seg.resourceBaseDir ?? null })), engine);
-  const gateText = (blockText) => (literals ? literals.mask(blockText) : blockText);
-  // (an included file made the reading uncertain: the root's body as TeX reads it)
-  const rootStructuralGate = rootLiterals && !literals && rootLiterals.root !== bodyText
-    ? classifyStructuralAliases(preamble, bodyText)
-    : rawStructuralGate;
   // Macro wrappers can hide output-routine environments from both the raw
   // segmenter and block rescue classifier. Analyse the expanded project body
   // before granting structured display; an exact canonical page is the only
   // honest surface when a locally-defined structural alias is actually used.
-  const expandedStructuralGate = classifyStructuralAliasesOfBlocks(preamble, segs.map((seg) => gateText(seg.text)));
+  const expandedStructuralGate = classifyStructuralAliasesOfBlocks(preamble, segs.map((seg) => seg.text));
   const structuralReasons = [
-    ...rootStructuralGate.reasons,
+    ...rawStructuralGate.reasons,
     ...expandedStructuralGate.reasons,
   ];
   const shippingExactUses = [
-    ...rootStructuralGate.shippingExactUses,
+    ...rawStructuralGate.shippingExactUses,
     ...expandedStructuralGate.shippingExactUses,
   ];
   {
@@ -287,14 +235,9 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // blocks persists. This also closes the old gate's include blindness:
   // \input'ed content arrives here as expanded blocks and is scanned like
   // any other block, where the old whole-body scan saw only the main file.
-  // (a block's verdict holds for the reading of KKluaverb's literals it was
-  // made with: another reading judges every block again)
-  const literalReading = literals?.key ?? null;
-  const rejudge = engine.bodyGateReading !== literalReading;
-  engine.bodyGateReading = literalReading;
   for (const b of engine.blocks) {
-    if (!rejudge && !dirtySource.has(b.id)) continue;
-    const why = classifyBodyBlock(gateText(b.text));
+    if (!dirtySource.has(b.id)) continue;
+    const why = classifyBodyBlock(b.text);
     if (why) engine.unsafeBodyBlocks.set(b.id, why);
     else engine.unsafeBodyBlocks.delete(b.id);
   }
