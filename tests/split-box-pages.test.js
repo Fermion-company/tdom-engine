@@ -877,3 +877,48 @@ test('a tabularray table whose rows read a length the body set keeps TeX\'s box 
     assert.ok(Math.abs(step(pages) - step(exact)) <= 1, `rows ${step(pages)}bp apart, LuaLaTeX ${step(exact)}bp`);
   });
 });
+
+// tex64-internal #148 (Astra 24): split in isolation, the survey register
+// printed 2024 in all twelve rows where the body had set 2026 (the rows read
+// the register through \campaign's optional default), the note after the
+// table in the same block printed the 2024 survey, and after a
+// \counterwithin{table}{section} in the body the caption read 表1 for 表1.1.
+// Each keeps TeX's box, as in ca21f57, with what the body set.
+const YEAR = '\\newcount\\surveyyear\n\\surveyyear=2024\n';
+const yearRows = (cell) => Array.from({ length: 12 }, (_, i) => `Site${String.fromCharCode(65 + i)}X & ${123 + 3 * i}~cm${cell}\\\\\n`).join('');
+const keepsBox = (engine) => {
+  const block = tableBlock(engine);
+  assert.ok(!block.rescued && block.contextRescue == null, 'TeX\'s own box, with what the body set');
+  assert.deepEqual(tablePictures(engine), []);
+};
+for (const [name, source, check] of [
+  ['rows that read a register through an optional default',
+    gaugeDoc(`${YEAR}\\newcommand{\\campaign}[1][\\number\\surveyyear]{#1}\n`, '\\surveyyear=2026', yearRows(' (\\campaign)'), ''),
+    (pages, exact) => {
+      assert.equal(markerHits(exact, '2026').length, 12);
+      assert.equal(markerHits(pages, '2026').length, 12, `the twelve rows print 2026\n${dumpLines(pages)}`);
+      assert.equal(markerHits(pages, '2024').length, 0);
+    }],
+  ['a note after it in its block that prints a register',
+    gaugeDoc(`${YEAR}\\newcommand{\\campaign}{\\number\\surveyyear}\n`, '\\surveyyear=2026', yearRows(''),
+      'Readings verified during the \\campaign{} survey.'),
+    (pages, exact) => {
+      assert.equal(markerHits(exact, 'the2026survey').length, 1);
+      assert.equal(markerHits(pages, 'the2026survey').length, 1, `the note prints 2026\n${dumpLines(pages)}`);
+      assert.equal(markerHits(pages, '2024').length, 0);
+    }],
+  ['a caption numbered within sections from the body on',
+    gaugeDoc('', '\\counterwithin{table}{section}', yearRows(''), ''),
+    (pages, exact) => {
+      assert.ok(markerHits(exact, '表1.1:').length > 0, 'LuaLaTeX numbers it 1.1');
+      assert.ok(markerHits(pages, '表1.1:').length > 0, `the caption reads 表1.1\n${dumpLines(pages)}`);
+      assert.equal(markerHits(pages, '表1:').length, 0);
+    }],
+]) {
+  test(`a tabularray table keeps TeX's box after a body whose setting it reads: ${name} (#148, Astra 24)`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    await registerStages([['open', source]], (stage, engine, pages, exact) => {
+      keepsBox(engine);
+      check(pages, exact);
+    });
+  });
+}

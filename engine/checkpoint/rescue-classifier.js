@@ -294,8 +294,8 @@ const LITERAL_TABLE_ENVS = new Set([
 // \detokenize{…}, \string). A manual that shows a table's source in a
 // verbatim block opened no table, and the block was split in an isolated
 // compile that also lost the \small the body had set (tex64-internal #148,
-// Astra 22).
-function executedText(text, literalEnvs = null) {
+// Astra 22). (`found` collects the literal environments left out.)
+function executedText(text, literalEnvs = null, found = null) {
   const src = String(text ?? '');
   let out = '';
   let kept = 0;
@@ -318,6 +318,7 @@ function executedText(text, literalEnvs = null) {
       argument.lastIndex = tokens.lastIndex;
       const env = argument.exec(src)?.[1]?.trim();
       if (env && (LITERAL_TABLE_ENVS.has(env) || literalEnvs?.has?.(env))) {
+        found?.push(env);
         const close = src.indexOf(`\\end{${env}}`, argument.lastIndex);
         const end = close < 0 ? src.length : close + env.length + 6;
         skip(token.index, end);
@@ -358,6 +359,19 @@ function executedText(text, literalEnvs = null) {
 // register of its own (\k=0 \loop\advance\k …) or stores a key of its own
 // family (\pgfkeys{/sink,desk=core}) then no longer holds every later table
 // to TeX's box (the #148 handbook).
+//
+// (Astra 24) The compile sets the table's whole block, so the text before and
+// after the table is checked as the table is (tableState). A definition's
+// code includes its argument specification and defaults (\newcommand's
+// [default], xparse's O{…} D<>{…} E{…}{…}); \let and \NewCommandCopy copy the
+// meaning of the moment; \providecommand keeps the meaning a name has, and
+// one the preamble did not give may be a package's (opaque). The compile is
+// given the counters of engine.counters with the previous block's values, not
+// what the body changed in how they print (\counterwithin, \appendix): those
+// count as settings, and a table is split only where its number prints from
+// the preamble and those counters (counterRisk). A \label, a box numbered by a
+// package's counter, a literal environment that numbers (lstlisting) or a list
+// that resumes in the block read what the body left; they keep TeX's box.
 
 const words = (s) => s.trim().split(/\s+/);
 
@@ -389,10 +403,15 @@ const LOCAL_DEFINES = new Set(words(`def edef let futurelet newcommand renewcomm
 
 // Definitions and settings that may reach past their group: global ones,
 // files read in, hooks, and whatever is named like a declaration.
+// (and what changes how counters print or reset, or how pages break, under a
+// name that does not say so: the caption after \counterwithin{table}{section}
+// reads 表1.1, the isolated compile's 表1)
 const GLOBAL_DEFINES = new Set(words(`gdef xdef global input include InputIfFileExists import
   subimport inputfrom subinputfrom includefrom subincludefrom subfile subfileinclude usepackage
   RequirePackage hyphenation selectlanguage rowcolors arrayrulecolor doublerulesepcolor geometry
-  pagecolor nopagecolor colorlet`));
+  pagecolor nopagecolor colorlet counterwithin counterwithout numberwithin appendix mainmatter
+  frontmatter backmatter pagenumbering raggedbottom flushbottom enlargethispage twocolumn
+  onecolumn graphicspath urlstyle allowdisplaybreaks`));
 const DECLARES = /set|^(?:new|renew|provide|declare|Declare|New|Renew|Provide|Def|def|Let|use|Use|add|Add|patch|xpatch|apptocmd|pretocmd|robustify|At[A-Z]|RemoveFrom|cs[gex]?def|cslet|letcs|g?(?:app|pre)to|[ex](?:app|pre)to|every|after)/i;
 // (expl3: assignments by the shape of the name, global ones by their g)
 const EXPL_GLOBAL = /(?:^|_)(?:g(?:set|put|clear|concat|pop|push|incr|decr|zero|add|sub|remove|insert|map_variable)|new|const)(?:_|:|$)/;
@@ -443,7 +462,8 @@ const KNOWN = new Set(words(`begin end item textbf textit textsc texttt textsf t
   vec dot ddot tilde widehat widetilde check breve acute grave limits nolimits displaystyle
   textstyle scriptstyle scriptscriptstyle mid vert lvert rvert Vert lVert rVert langle rangle
   lfloor rfloor lceil rceil perp parallel colon sharp flat natural dagger ddagger oplus otimes
-  odot ominus c v u H r k d b t o O i j l L ae AE oe OE aa AA ss`));
+  odot ominus c v u H r k d b t o O i j l L ae AE oe OE aa AA ss part chapter section subsection
+  subsubsection paragraph`));
 const TABLE_ENVS = new Set(words(`longtblr longtabs tblr talltblr tabular tabular* tabularx array
   minipage itemize enumerate description center flushleft flushright math displaymath equation
   equation* align align* gathered aligned cases matrix pmatrix bmatrix vmatrix Vmatrix
@@ -484,6 +504,21 @@ const PGF_KEYS = new Set(words(`pgfkeys pgfqkeys pgfkeysalso pgfqkeysalso pgfkey
   tcbset`));
 const CONSTRUCTS = new Set(words(`@nameuse nameuse csuse use:c cs:w ifcsdef ifcsundef ifcsmacro
   ifcsvoid csletcs cslet letcs`));
+
+// The counters an isolated compile is given (iso-context.js: the previous
+// block's exit values of engine.counters, engine-v3.js BASE_COUNTERS and the
+// preamble's \newcounter and \newtheorem; this list stands in where no list
+// is given). It is given the preamble, so how they print is the preamble's.
+const PASSED_COUNTERS = words(`part chapter section subsection subsubsection paragraph equation
+  figure table footnote`);
+// What a counter's printed form may use: its value, another counter's.
+const COUNTER_ARGS = new Set(words('arabic roman Roman alph Alph fnsymbol value'));
+const COUNTER_FORMS = new Set(words(`@arabic @roman @Roman @alph @Alph @fnsymbol number the
+  romannumeral relax space @empty protect`));
+// Literal environments an isolated compile sets as the body does: they keep
+// no state across the document (lstlisting and minted number their captions
+// and lines, fancyvrb's firstnumber=last continues).
+const PLAIN_LITERAL = new Set(['verbatim', 'verbatim*', 'comment']);
 
 const preambleVariable = (name, defs) =>
   (defs.created.has(name) || SCRATCH.test(name)) &&
@@ -803,7 +838,7 @@ function texTokens(src) {
  * setters, pgfkeys families and the keys that only store); and the names its
  * own code outside those definitions uses (`exposed`: settings and hooks that
  * may run in a table), other than variables it assigns there and then. */
-export function preambleDefinitions(preamble, literalEnvs = null) {
+export function preambleDefinitions(preamble, literalEnvs = null, counters = null) {
   const toks = texTokens(executedText(preamble, literalEnvs));
   const commands = new Map();
   const environments = new Map();
@@ -812,7 +847,30 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
     commands, environments, specs, created: new Map(), setters: new Map(),
     pgf: { families: new Set(), stores: new Map(), unsafe: new Set() },
     exposed: new Set(), exposedOpaque: null, summaries: new Map(), tableChecks: new Map(), reach: null,
+    // (\providecommand'd names: a package may hold the meaning; environments
+    // a package numbers; \counterwithin parents; tabularray's templates)
+    provided: new Set(), providedEnvs: new Set(), numbered: new Map(), within: new Map(), withinOpaque: null,
+    templates: [], counters: null,
   };
+  const declared = [];
+  // (the code of a definition holds its argument specification and its
+  // defaults: \newcommand{\campaign}[1][\number\surveyyear]{#1} reads the
+  // register as surely as its body would. \providecommand keeps a meaning
+  // the name has.)
+  const define = (name, code, spec, provide) => {
+    if (provide && commands.has(name)) return;
+    commands.set(name, code);
+    specs.set(name, spec);
+    if (provide) defs.provided.add(name);
+    else defs.provided.delete(name);
+  };
+  const defineEnv = (name, code, provide) => {
+    if (provide && environments.has(name)) return;
+    environments.set(name, code);
+    if (provide) defs.providedEnvs.add(name);
+    else defs.providedEnvs.delete(name);
+  };
+  const withCode = (lead, body) => (body ? [...(lead ?? []), ...body] : null);
   const skip = (i) => {
     while (i < toks.length && toks[i].t === 'text' && /^[\s*]*$/.test(toks[i].s)) i++;
     return i;
@@ -853,6 +911,18 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
     const [inner, after] = group(i);
     return [inner ? inner.filter((t) => t.t === 'text').map((t) => t.s).join('').trim() : null, after];
   };
+  // the words of the n arguments ({…} or […]) from i on
+  const spanText = (i, n) => {
+    let out = '';
+    for (let k = i, units = 0; units < n && k < toks.length; units++) {
+      k = skip(k);
+      if (toks[k]?.t !== '{' && toks[k]?.t !== '[') break;
+      const [inner, after] = toks[k].t === '{' ? group(k) : bracketed(toks, k);
+      out += ` ${(inner ?? []).map((t) => (t.t === 'text' ? t.s : t.t === 'cs' ? t.name : ' ')).join(' ')}`;
+      k = after;
+    }
+    return out;
+  };
   const assigned = new Set();
   let depth = 0;
   for (let i = 0; i < toks.length; i++) {
@@ -876,27 +946,29 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
       }
       const [body, after] = group(k);
       if (name) {
-        commands.set(name, body);
-        specs.set(name, Array.from({ length: count }, (_, x) => (x === 0 && first ? { k: 'o', d: first } : { k: 'm' })));
+        define(name, withCode(first, body),
+          Array.from({ length: count }, (_, x) => (x === 0 && first ? { k: 'o', d: first } : { k: 'm' })), /^provide/.test(n));
       }
       i = after - 1;
     } else if (/^(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand$/.test(n)) {
       [name, j] = target(i + 1);
       const [spec, specEnd] = group(j);
       const [body, after] = group(specEnd);
-      if (name) {
-        commands.set(name, body);
-        specs.set(name, spec ? xparseSpec(spec) : null);
-      }
+      if (name) define(name, withCode(spec, body), spec ? xparseSpec(spec) : null, n.startsWith('Provide'));
       i = after - 1;
-    } else if (/^[gex]?def$/.test(n)) {
-      if (toks[i + 1]?.t !== 'cs') continue;
-      name = toks[i + 1].name;
-      j = i + 2;
+    } else if (/^[gex]?def$/.test(n) || /^(?:@namedef|cs[gex]?def)$/.test(n)) {
+      const named = n.startsWith('@') || n.startsWith('cs');
+      if (named) {
+        [name, j] = target(i + 1, true);
+      } else {
+        if (toks[i + 1]?.t !== 'cs') continue;
+        name = toks[i + 1].name;
+        j = i + 2;
+      }
       if (name === 'csname') {
         const close = toks.findIndex((t, k) => k > j && t.t === 'cs' && t.name === 'endcsname');
         if (close < 0) continue;
-        name = toks.slice(j, close).filter((t) => t.t === 'text').map((t) => t.s).join('').trim();
+        name = plain(toks.slice(j, close));
         j = close + 1;
       }
       const from = j;
@@ -904,45 +976,79 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
       const [body, after] = group(j);
       const params = plain(toks.slice(from, j))?.replace(/\s+/g, '') ?? '';
       if (name) {
-        commands.set(name, body);
-        specs.set(name, /^(?:#\d)*$/.test(params) ? Array.from({ length: params.length / 2 }, () => ({ k: 'm' })) : null);
-      }
+        define(name, body, /^(?:#\d)*$/.test(params) ? Array.from({ length: params.length / 2 }, () => ({ k: 'm' })) : null, false);
+      } else defs.exposedOpaque ??= `\\${n} with a built name`;
       i = after - 1;
-    } else if (n === 'let' || n === 'NewCommandCopy' || n === 'RenewCommandCopy') {
-      [name, j] = target(i + 1);
+    } else if (/^(?:let|NewCommandCopy|RenewCommandCopy|DeclareCommandCopy|LetLtxMacro)$/.test(n)) {
+      // (the meaning at this point, not the source's later one)
+      if (toks[nextAt(toks, i + 1)]?.t === 'cs' && toks[nextAt(toks, i + 1)].name === 'csname') {
+        const k = nextAt(toks, i + 1);
+        const close = toks.findIndex((t, x) => x > k && t.t === 'cs' && t.name === 'endcsname');
+        name = close > 0 ? plain(toks.slice(k + 1, close)) : null;
+        j = close > 0 ? close + 1 : k + 1;
+      } else [name, j] = target(i + 1);
       while (toks[j]?.t === 'text' && /^[\s=]*$/.test(toks[j].s)) j++;
       const [source, after] = target(j);
-      if (name) commands.set(name, source ? [{ t: 'cs', name: source }] : null);
+      if (name) {
+        define(name, !source ? null : commands.has(source) ? commands.get(source) : [{ t: 'cs', name: source }],
+          source ? specs.get(source) ?? null : null, false);
+        if (source && defs.provided.has(source)) defs.provided.add(name);
+      } else defs.exposedOpaque ??= `\\${n} with a built name`;
       i = after - 1;
     } else if (/^cs_(?:new|g?set)(?:_protected)?(?:_nopar)?:[Nc]/.test(n)) {
       [name, j] = target(i + 1, n.includes(':c'));
       while (j < toks.length && toks[j].t !== '{') j++;
       const [body, after] = group(j);
-      if (name) commands.set(name, body);
+      if (name) define(name, body, null, false);
       i = after - 1;
     } else if (/^(?:newenvironment|renewenvironment|provideenvironment)$/.test(n)) {
       [name, j] = envName(i + 1);
-      const [open, mid] = group(optional(optional(j)));
+      let k = optional(j);
+      let first = null;
+      if (toks[skip(k)]?.t === '[') [first, k] = bracketed(toks, skip(k));
+      const [open, mid] = group(k);
       const [close, after] = group(mid);
-      if (name) environments.set(name, [...(open ?? []), ...(close ?? [])]);
+      if (name) defineEnv(name, [...(first ?? []), ...(open ?? []), ...(close ?? [])], n.startsWith('provide'));
       i = after - 1;
     } else if (/^(?:New|Renew|Provide|Declare)DocumentEnvironment$/.test(n)) {
       [name, j] = envName(i + 1);
-      const [, specEnd] = group(j);
+      const [spec, specEnd] = group(j);
       const [open, mid] = group(specEnd);
       const [close, after] = group(mid);
-      if (name) environments.set(name, [...(open ?? []), ...(close ?? [])]);
+      if (name) defineEnv(name, [...(spec ?? []), ...(open ?? []), ...(close ?? [])], n.startsWith('Provide'));
       i = after - 1;
-    } else if (/^(?:newtcolorbox|renewtcolorbox|(?:Declare|New|Renew|Provide)TColorBox|newtcbtheorem|NewTcbTheorem|newmdenv|renewmdenv|newtheorem|lstnewenvironment|newfloat|DeclareFloatingEnvironment|newlist|newminted)$/.test(n)) {
+    } else if (n === 'newtheorem') {
+      // (numbered with its own counter or the one it shares, both given to
+      // an isolated compile; \newtheorem* numbers nothing)
+      const k = nextAt(toks, i + 1);
+      const star = toks[k]?.t === 'text' && toks[k].s.trimStart().startsWith('*');
+      const [made, after] = envName(i + 1);
+      if (!made) continue;
+      environments.set(made, null);
+      let shared = null;
+      if (!star && toks[skip(after)]?.t === '[') shared = plain(bracketed(toks, skip(after))[0]);
+      if (!star) {
+        defs.numbered.set(made, shared ?? made);
+        declared.push(made);
+      }
+    } else if (/^(?:newtcolorbox|renewtcolorbox|(?:Declare|New|Renew|Provide)TColorBox|newtcbtheorem|NewTcbTheorem|newmdenv|renewmdenv|lstnewenvironment|newfloat|DeclareFloatingEnvironment|newlist|newminted)$/.test(n)) {
       [name] = envName(optional(i + 1));
-      if (name) environments.set(name, null);
+      if (!name) continue;
+      environments.set(name, null);
+      // (a counter of the package's own, which an isolated compile is not
+      // given: a float type, a tcolorbox theorem, a box with auto counter)
+      if (/^(?:newtcbtheorem|NewTcbTheorem|newfloat|DeclareFloatingEnvironment)$/.test(n)) defs.numbered.set(name, null);
+      else if (/tcolorbox|TColorBox/.test(n) && /counter|number/i.test(spanText(i + 1, 5))) defs.numbered.set(name, null);
     } else if (/^(?:DeclareMathOperator|DeclareSIUnit|DeclarePairedDelimiter)$/.test(n)) {
       [name, j] = target(i + 1);
       if (name) commands.set(name, null);
       i = j - 1;
     } else if (n === 'newcounter') {
       [name] = envName(i + 1);
-      if (name) commands.set(`the${name}`, null);
+      if (name) {
+        commands.set(`the${name}`, null);
+        declared.push(name);
+      }
     } else if (REGISTERS.test(n)) {
       const [made, , after] = nameAt(toks, i + 1);
       if (!made) continue;
@@ -989,9 +1095,36 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
         if (made) defs.exposed.add(made);
         else defs.exposedOpaque ??= `\\${n}`;
       }
+      if (n === 'counterwithin' || n === 'numberwithin') {
+        // (\counterwithin{table}{section}: \thetable prints \thesection too;
+        // the starred form only resets)
+        let k = nextAt(toks, i + 1);
+        const star = toks[k]?.t === 'text' && toks[k].s.trimStart().startsWith('*');
+        if (star) k++;
+        if (toks[nextAt(toks, k)]?.t === '[') k = bracketed(toks, k)[1];
+        const [counter, mid] = braced(toks, k);
+        const [parent] = braced(toks, mid);
+        if (!plain(counter) || !plain(parent)) defs.withinOpaque ??= `\\${n} with a built name`;
+        else if (!star) defs.within.set(plain(counter), [...(defs.within.get(plain(counter)) ?? []), plain(parent)]);
+      }
+      if (/^(?:Def|Declare|New)TblrTemplate$/.test(n)) {
+        const [, a] = braced(toks, i + 1);
+        const [, b] = braced(toks, a);
+        const [code] = braced(toks, b);
+        if (code) defs.templates.push(code);
+      }
       if (!assigned.has(i)) defs.exposed.add(n);
     }
   }
+  // (a definition that changes how a counter prints is not followed to
+  // where it is used: any is taken to change \thetable)
+  for (const code of [...commands.values(), ...environments.values()]) {
+    const cs = code?.find((t) => t.t === 'cs' && /^(?:counterwithin|counterwithout|numberwithin|@addtoreset|@removefromreset)$/.test(t.name));
+    if (cs) defs.withinOpaque ??= `a definition uses \\${cs.name}`;
+  }
+  defs.counters = new Set(counters ?? [...PASSED_COUNTERS, ...declared]);
+  // (a preamble that changes which headings are numbered)
+  defs.secnumdepth = /secnumdepth/.test(preamble);
   return defs;
 }
 
@@ -1008,6 +1141,7 @@ function scanBody(toks, defs, stack = []) {
   const targets = new Set();
   const params = [];
   let groups = 0;
+  let net = 0;
   let math = 0;
   let expl = 0;
   const frames = [];
@@ -1082,10 +1216,18 @@ function scanBody(toks, defs, stack = []) {
     if (!owner) continue;
     if (name === 'begingroup' || name === 'bgroup') {
       groups++;
+      net++;
       continue;
     }
     if (name === 'endgroup' || name === 'egroup') {
       groups = Math.max(0, groups - 1);
+      net--;
+      continue;
+    }
+    if (name === 'stepcounter' || name === 'refstepcounter') {
+      // (a counter the isolated compile is given carries its value there)
+      const counter = plain(braced(toks, i + 1)[0]);
+      if (!counter || !defs.counters?.has(counter)) note(`\\${name}{${counter ?? '…'}}`, 'sets');
       continue;
     }
     if (name === 'ExplSyntaxOn' || name === 'makeatletter') {
@@ -1146,16 +1288,16 @@ function scanBody(toks, defs, stack = []) {
     else if (LOCAL_DEFINES.has(name)) note(`\\${name}`, 'local');
     else if (DECLARES.test(name)) note(`\\${name}`, 'sets');
     else if (!math && tok.assign) note(`\\${name}=`, 'local');
-    else if (!math && PARAMS.has(name) && /[-+0-9.\\]/.test(tok.next)) note(`\\${name} (set)`, 'local');
+    else if (!math && (PARAMS.has(name) || TEX_PARAMS.has(name)) && /[-+0-9.\\{]/.test(tok.next)) note(`\\${name} (set)`, 'local');
   }
   if (!sets && expl) local ??= 'expl3 or @ letters left on';
-  return { sets, local, leaks, targets, params };
+  return { sets, local, leaks, targets, params, net };
 }
 
 function summarize(key, code, defs, stack) {
   const memo = defs.summaries.get(key);
   if (memo) return memo;
-  if (stack.includes(key)) return { sets: `\\${key} uses itself`, local: null, leaks: null, targets: new Set(), params: [] };
+  if (stack.includes(key)) return { sets: `\\${key} uses itself`, local: null, leaks: null, targets: new Set(), params: [], net: 0 };
   const s = scanBody(code, defs, [...stack, key]);
   defs.summaries.set(key, s);
   return s;
@@ -1170,6 +1312,9 @@ export function bodyState(text, defs, literalEnvs = null) {
   return {
     risk: s.sets ?? s.local ?? s.leaks ?? (s.params.length ? `keys of #${s.params[0].n}` : null),
     targets: s.targets,
+    // (\begingroup … \bgroup opened and not closed: what is declared inside
+    // reaches the blocks after it, the table among them)
+    open: s.net,
   };
 }
 
@@ -1177,22 +1322,144 @@ export function bodyRisk(text, defs, literalEnvs = null) {
   return bodyState(text, defs, literalEnvs).risk;
 }
 
-/** Of `text`, a table's source: `risk` is null when every command and
- * environment it names is LaTeX's or a common package's, or the preamble's
- * with code that is so in turn (else the first that is not); then `names`
- * holds every name it and the preamble's code it uses mention, and `opaque`
- * what among them may name more than that (a command whose code is not read,
- * \csname with a built name, pgfkeys). */
+/** Of `text`, the source an isolated compile sets (the table's block, all of
+ * it: the text before and after the table prints there too): `risk` is null
+ * when every command and environment it names is LaTeX's or a common
+ * package's, or the preamble's with code that is so in turn (else the first
+ * that is not), and nothing in it numbers with what the compile lacks; then
+ * `names` holds every name it and the preamble's code it uses mention, and
+ * `opaque` what among them may name more than that (a command whose code is
+ * not read, \csname with a built name, pgfkeys). */
 export function tableState(text, defs, literalEnvs = null) {
-  const toks = texTokens(executedText(text, literalEnvs));
-  const risk = checkTable(toks, defs, []);
+  const found = [];
+  const src = executedText(text, literalEnvs, found);
+  const toks = texTokens(src);
+  const literal = found.find((env) => !PLAIN_LITERAL.has(env));
+  const risk = (literal ? `environment ${literal} (it numbers or continues what the body began)` : null) ??
+    checkTable(toks, defs, []) ??
+    (RESUME_RE.test(src) ? 'a list that resumes the numbering of one before it' : null) ??
+    labelRisk(toks, defs);
   const out = { risk, names: new Set(), opaque: null };
   if (!risk) reach(toks, defs, new Set(), out);
   return out;
 }
 
 export function tableRisk(text, defs, literalEnvs = null) {
-  return checkTable(texTokens(executedText(text, literalEnvs)), defs, []);
+  return tableState(text, defs, literalEnvs).risk;
+}
+
+const RESUME_RE = /\\begin\s*\{[^}]*\}\s*\[[^\]]*\bresume/;
+// (headings number with counters an isolated compile is given; these are
+// numbered at every class's default \secnumdepth)
+const NUMBERED_HEADINGS = new Set(words('part chapter section subsection'));
+
+// (displays that step the equation counter, which the compile is given)
+const NUMBERED_MATH = new Set(words('equation align gather multline flalign alignat eqnarray'));
+
+// A \label takes \@currentlabel, which the body's last \refstepcounter left
+// (tabularray steps the table's counter inside its head, and the cells do not
+// see it). The isolated compile has it only after a numbered heading of the
+// block (unstarred, the class's own, \secnumdepth left alone, its number
+// printed from counters the compile is given), or inside a numbered display
+// whose every line is numbered (no \nonumber, \notag).
+function labelRisk(toks, defs) {
+  const labels = new Map();
+  let display = 0;
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
+    if (tok.t === 'cs' && NUMBERED_HEADINGS.has(tok.name) && tok.next !== '*' &&
+        !defs.commands.has(tok.name) && !defs.secnumdepth) {
+      const why = printedRisk(tok.name, defs, new Set());
+      return why ? `\\label after \\${tok.name}: ${why}` : null;
+    }
+    if ((tok.t === 'begin' || tok.t === 'end') && NUMBERED_MATH.has(tok.name)) {
+      if (tok.t === 'end') display = 0;
+      else if (!display) {
+        const end = toks.findIndex((t, k) => k > i && t.t === 'end' && t.name === tok.name);
+        const lines = toks.slice(i + 1, end < 0 ? toks.length : end);
+        display = lines.some((t) => t.t === 'cs' && (t.name === 'nonumber' || t.name === 'notag')) ? 0 : 1;
+      }
+      continue;
+    }
+    if (display && tok.t === 'cs' && tok.name === 'label') continue;
+    if (tok.t !== 'cs' && tok.t !== 'begin') continue;
+    const key = tok.t === 'begin' ? `env:${tok.name}` : tok.name;
+    if (!labels.has(key)) {
+      const out = { names: new Set(), opaque: null };
+      reach([tok], defs, new Set(), out);
+      labels.set(key, out.names.has('label'));
+    }
+    if (labels.get(key)) return `\\label: the isolated compile lacks the body's \\@currentlabel`;
+  }
+  return null;
+}
+
+/** What the isolated compile prints of a table's number: null when \thetable
+ * is the class's or the preamble's, depending only on counters the compile is
+ * given (`defs.counters`), and tabularray's templates read no other; else
+ * what is not given. (The class's own \thetable is taken to read the table's
+ * and the sectioning counters only.) */
+export function counterRisk(defs) {
+  if (defs.withinOpaque) return `the caption's number: ${defs.withinOpaque}`;
+  const seen = new Set();
+  const why = printedRisk('table', defs, seen);
+  if (why) return `the caption's number: ${why}`;
+  for (const code of defs.templates) {
+    const read = countersRead(code, defs, seen, false, []);
+    if (read) return `a tabularray template: ${read}`;
+  }
+  return null;
+}
+
+function printedRisk(counter, defs, seen) {
+  if (seen.has(counter)) return null;
+  seen.add(counter);
+  if (!defs.counters.has(counter)) return `the counter ${counter}, which the isolated compile is not given`;
+  for (const parent of defs.within.get(counter) ?? []) {
+    const why = printedRisk(parent, defs, seen);
+    if (why) return `\\the${counter} within ${parent}: ${why}`;
+  }
+  for (const name of [`the${counter}`, `p@${counter}`]) {
+    const code = defs.provided.has(name) ? null : defs.commands.get(name);
+    const why = code ? countersRead(code, defs, seen, true, [name]) : null;
+    if (why) return `\\${name}: ${why}`;
+  }
+  return null;
+}
+
+// The counters `code` prints: each must be given. `strict`: any other name
+// must be LaTeX's, a switch, or the preamble's (what \thetable is made of).
+function countersRead(code, defs, seen, strict, stack) {
+  for (let k = 0; k < code.length; k++) {
+    const t = code[k];
+    if (t.t !== 'cs') continue;
+    const name = t.name;
+    if (COUNTER_ARGS.has(name)) {
+      const counter = plain(braced(code, k + 1)[0]);
+      if (!counter || !defs.counters.has(counter)) return `\\${name}{${counter ?? '…'}}`;
+      continue;
+    }
+    const value = /^c@(.+)$/.exec(name);
+    if (value) {
+      if (!defs.counters.has(value[1])) return `\\${name}`;
+      continue;
+    }
+    const the = /^the(.+)$/.exec(name);
+    if (the && defs.counters.has(the[1])) {
+      const why = printedRisk(the[1], defs, seen);
+      if (why) return why;
+      continue;
+    }
+    if (COUNTER_FORMS.has(name) || KNOWN.has(name) || SWITCHES.has(name)) continue;
+    const inner = defs.provided.has(name) ? null : defs.commands.get(name);
+    if (inner && !stack.includes(name)) {
+      const why = countersRead(inner, defs, seen, strict, [...stack, name]);
+      if (why) return why;
+      continue;
+    }
+    if (the || (strict && !defs.commands.has(name))) return `\\${name}`;
+  }
+  return null;
 }
 
 function reach(toks, defs, seen, out) {
@@ -1203,13 +1470,14 @@ function reach(toks, defs, seen, out) {
       if (!defs.environments.has(tok.name) || seen.has(key)) continue;
       seen.add(key);
       const code = defs.environments.get(tok.name);
-      if (code) reach(code, defs, seen, out);
+      if (code && !defs.providedEnvs.has(tok.name)) reach(code, defs, seen, out);
       else out.opaque ??= `environment ${tok.name}`;
       continue;
     }
     if (tok.t !== 'cs') continue;
     const name = tok.name;
     out.names.add(name);
+    if (defs.provided.has(name)) out.opaque ??= `\\${name} (\\providecommand)`;
     if (name === 'csname' || name === 'ifcsname') {
       const close = toks.findIndex((t, k) => k > i && t.t === 'cs' && t.name === 'endcsname');
       const made = close > 0 ? plain(toks.slice(i + 1, close)) : null;
@@ -1252,16 +1520,28 @@ export function readsTargets(targets, table, defs) {
 }
 
 function checkTable(toks, defs, stack) {
-  for (const tok of toks) {
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
     if (tok.t === 'begin' || tok.t === 'end') {
       if (TABLE_ENVS.has(tok.name)) continue;
+      // (a box that numbers nothing: its options name no counter)
+      if (tok.name === 'tcolorbox' && !defs.environments.has(tok.name)) {
+        const options = tok.t === 'begin' ? bracketed(toks, i + 1)[0] : null;
+        if (/counter|number/i.test(options?.map((t) => t.s ?? t.name ?? '').join(' ') ?? '')) return 'environment tcolorbox (numbered)';
+        continue;
+      }
       if (!defs.environments.has(tok.name)) return `environment ${tok.name}`;
+      if (defs.providedEnvs.has(tok.name)) return `environment ${tok.name} (\\provideenvironment: a package's may stand)`;
+      if (defs.numbered.has(tok.name) && !defs.counters.has(defs.numbered.get(tok.name))) {
+        return `environment ${tok.name} (numbered with a counter the isolated compile is not given)`;
+      }
       const why = checkDefined(`env:${tok.name}`, defs.environments.get(tok.name), defs, stack);
       if (why) return why;
       continue;
     }
     if (tok.t !== 'cs' || !/^[A-Za-z@]/.test(tok.name)) continue;
     const name = tok.name;
+    if (defs.provided.has(name)) return `\\${name} (\\providecommand: a package's may stand)`;
     if (defs.commands.has(name)) {
       const why = checkDefined(name, defs.commands.get(name), defs, stack);
       if (why) return why;
@@ -1280,17 +1560,12 @@ function checkDefined(key, code, defs, stack) {
   return out;
 }
 
-/** The part of a block before its first tabularray table and the part from
- * there through the end of its last one (the whole block behind a wrapper,
- * whose opener the source does not show). */
-export function tableSource(text, literalEnvs = null) {
+/** The part of a block before its first tabularray table (none behind a
+ * wrapper, whose opener the source does not show). */
+export function tableLead(text, literalEnvs = null) {
   const src = executedText(text, literalEnvs);
-  const opens = [...src.matchAll(TABULARRAY_LONG_RE)];
-  if (!opens.length) return { lead: '', table: src };
-  const close = /\\end\s*\{(?:longtblr|longtabs)\}/g;
-  let end = src.length;
-  for (let m; (m = close.exec(src));) end = m.index + m[0].length;
-  return { lead: src.slice(0, opens[0].index), table: src.slice(opens[0].index, Math.max(end, opens.at(-1).index)) };
+  const open = src.search(/\\begin\s*\{(?:longtblr|longtabs)\}/);
+  return open > 0 ? src.slice(0, open) : '';
 }
 
 /** True when the block opens one of tabularray's long tables, itself or

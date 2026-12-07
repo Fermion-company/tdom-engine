@@ -1,7 +1,7 @@
 import { fnv1a } from '../hash.js';
 import {
-  bodyState, opensPackageBreakable, opensTabularrayLongTable, preambleDefinitions, readsTargets, tableSource,
-  tableState, tabularrayLongTables,
+  bodyState, counterRisk, opensPackageBreakable, opensTabularrayLongTable, preambleDefinitions, readsTargets,
+  tableLead, tableState, tabularrayLongTables,
 } from './rescue-classifier.js';
 import { opensOnFreshPage, compileShort, sameShort } from './util/galley.js';
 import { continuationRooms } from './pagebuilder.js';
@@ -90,39 +90,48 @@ export function tableCrossesPage(items, want, th, topskip, boxes) {
 /**
  * Why an isolated compile of block `c`'s table might set it otherwise than
  * the body does, or null when it provably does not (rescue-classifier.js
- * bodyState, tableState, readsTargets): the isolated compile has the preamble and the
- * counters, not what the body before the table defined or set. Such a table
- * keeps TeX's own box, as in ca21f57, even where that box runs past the foot
- * of the page: a \small, a \sisetup or a \newcommand the rows use was lost
- * (tex64-internal #148, Astra 22–23). Once per block text.
+ * bodyState, tableState, readsTargets, counterRisk): the isolated compile has
+ * the preamble, the labels and the values of engine.counters, not what the
+ * body before the block defined or set. Such a table keeps TeX's own box, as
+ * in ca21f57, even where that box runs past the foot of the page: a \small, a
+ * \sisetup or a \newcommand the rows use was lost (tex64-internal #148, Astra
+ * 22–23), and so were a register read through a command's optional default, a
+ * note after the table that printed it, and the section in the caption's
+ * number after \counterwithin (Astra 24). Everything the isolated compile sets
+ * is checked: the whole block. Once per block text.
  */
 export function isolationRisk(engine, c) {
   const preamble = engine.lastPreamble ?? engine.preambleText ?? '';
   let memo = engine.isolationMemo;
-  if (!memo || memo.preamble !== preamble || memo.literalEnvs !== engine.literalEnvs || memo.body.size > 4096) {
+  if (!memo || memo.preamble !== preamble || memo.literalEnvs !== engine.literalEnvs ||
+      memo.counters !== engine.counters || memo.body.size > 4096) {
+    const defs = preambleDefinitions(preamble, engine.literalEnvs, engine.counters);
     memo = engine.isolationMemo = {
-      preamble, literalEnvs: engine.literalEnvs, defs: preambleDefinitions(preamble, engine.literalEnvs),
+      preamble, literalEnvs: engine.literalEnvs, counters: engine.counters, defs, numbers: counterRisk(defs),
       body: new Map(), table: new Map(),
     };
   }
+  if (memo.numbers) return memo.numbers;
   const once = (map, text, check) => {
     let why = map.get(text);
     if (why === undefined) map.set(text, (why = check(text, memo.defs, engine.literalEnvs)));
     return why;
   };
   // (the preamble's own variables the body sets are let through where the
-  // table provably does not read them: readsTargets)
+  // block provably does not read them: readsTargets)
   const targets = new Set();
+  let open = 0;
   for (let i = 0; i < c; i++) {
     const s = once(memo.body, engine.blocks[i].text, bodyState);
     if (s.risk) return `${engine.blocks[i].id}: ${s.risk}`;
     for (const t of s.targets) targets.add(t);
+    open += s.open;
   }
-  const { lead, table } = tableSource(engine.blocks[c].text, engine.literalEnvs);
-  const before = once(memo.body, lead, bodyState);
+  if (open > 0) return 'a \\begingroup before the table is still open';
+  const before = once(memo.body, tableLead(engine.blocks[c].text, engine.literalEnvs), bodyState);
   if (before.risk) return before.risk;
   for (const t of before.targets) targets.add(t);
-  const state = once(memo.table, table, tableState);
+  const state = once(memo.table, engine.blocks[c].text, tableState);
   return state.risk ?? readsTargets(targets, state, memo.defs);
 }
 

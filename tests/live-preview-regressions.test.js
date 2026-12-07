@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fnv1a } from '../engine/hash.js';
 import {
-  bodyRisk, bodyState, needsRescue, opensTabularrayLongTable, preambleDefinitions, projectPackageText, readsTargets,
-  tableRisk, tableState,
+  bodyRisk, bodyState, counterRisk, needsRescue, opensTabularrayLongTable, preambleDefinitions, projectPackageText,
+  readsTargets, tableRisk, tableState,
 } from '../engine/checkpoint/rescue-classifier.js';
 import { PreambleInputs } from '../engine/checkpoint/preamble-inputs.js';
 import { queueMovedOffsets, tableBoxes } from '../engine/checkpoint/rescue-offsets.js';
@@ -713,6 +713,124 @@ test('a tabularray table is split after a body that sets only the preamble\'s ow
   blocks[0].text = '\\setlength{\\gw}{9mm}';
   blocks[1].text = row('\\gap 123');
   assert.deepEqual(run(), [], 'TeX\'s box: the rows read \\gw');
+});
+
+// (Astra 24) Three more places where the isolated compile read what the body
+// had set: a register the rows read through a command's optional default
+// (\newcommand{\campaign}[1][\number\surveyyear]{#1}: 2024 in all twelve rows
+// for 2026), a note after the table in the same block (the block is what the
+// compile sets, all of it), and the caption's number after
+// \counterwithin{table}{section} in the body (表1 for 表1.1). A definition's
+// code holds its argument specification and defaults; \let and
+// \NewCommandCopy copy the meaning of the moment, \providecommand keeps one
+// the name has; the whole block is checked; and a table is split only where
+// its number prints from the preamble and the counters the compile is given.
+test('an isolated compile is checked for what definitions\' defaults, the whole block and the caption\'s number read (#148, Astra 24)', () => {
+  const preamble = String.raw`\usepackage{tabularray,amsmath,listings,tcolorbox}
+\newlength\gw
+\setlength{\gw}{3mm}
+\newcount\surveyyear
+\surveyyear=2024
+\newcounter{visit}
+\newcommand{\campaign}[1][\number\surveyyear]{#1}
+\newcommand\gapN[1][\gw]{\rule{0pt}{#1}}
+\NewDocumentCommand\gapO{O{\gw}}{\rule{0pt}{#1}}
+\NewDocumentCommand\gapD{D<>{\gw}}{\rule{0pt}{#1}}
+\NewDocumentCommand\gapE{E{^}{{\gw}}}{\rule{0pt}{#1}}
+\newcommand\gapA{\rule{0pt}{\gw}}
+\let\gapL\gapA
+\NewCommandCopy\gapC\gapA
+\renewcommand\gapA{\rule{0pt}{3mm}}
+\newcommand\gapP{\rule{0pt}{\gw}}
+\providecommand\gapP{\rule{0pt}{3mm}}
+\providecommand\gapQ{\rule{0pt}{3mm}}
+\newenvironment{gapped}[1][\gw]{\rule{0pt}{#1}}{}
+\NewDocumentEnvironment{gappedO}{O{\gw}}{\rule{0pt}{#1}}{}
+\newcommand\gwnote{\the\gw}
+\newcommand\gap{\rule{0pt}{\gw}}
+\newtcolorbox[auto counter]{gbox}{title=Box~\thetcbcounter}
+\newtcolorbox{plainbox}{colback=white}
+\newtheorem{thm}{Theorem}`;
+  const defs = preambleDefinitions(preamble);
+  const row = (cell) => `\\begin{longtblr}{colspec={lX}}\nSite & ${cell}\\\\\n\\end{longtblr}`;
+  const reads = (body, block) => {
+    const s = tableState(block, defs);
+    return s.risk ?? readsTargets(bodyState(body, defs).targets, s, defs);
+  };
+  const six = '\\setlength{\\gw}{6mm}';
+  assert.match(tableRisk(row('(\\campaign)'), defs), /\\campaign: \\number/, 'the optional default');
+  for (const gap of ['\\gapN', '\\gapO', '\\gapD', '\\gapE', '\\gapL', '\\gapC', '\\gapP', '\\begin{gapped}\\end{gapped}',
+    '\\begin{gappedO}\\end{gappedO}']) {
+    assert.match(reads(six, row(`${gap} 123`)) ?? '', /gw: the table names it/, gap);
+  }
+  assert.equal(reads(six, row('\\gapA 123')), null, 'the source\'s later meaning reads no \\gw');
+  assert.match(tableRisk(row('\\gapQ 123'), defs), /providecommand/, 'a package may hold the meaning');
+  // the whole block
+  assert.match(reads(six, `${row('123')}\nStrut height \\gwnote.`), /\\gwnote: \\the/, 'a note after the table');
+  assert.match(reads(six, `Lead \\gap line.\n${row('123')}`), /gw: the table names it/, 'text before it');
+  assert.equal(reads(six, `Lead line.\n${row('123')}\nNote line.`), null);
+  // counters: the body before the block
+  for (const text of ['\\counterwithin{table}{section}', '\\numberwithin{table}{section}', '\\appendix',
+    '\\stepcounter{lstlisting}', '\\refstepcounter{enumi}', '\\hyphenpenalty 10000', '\\graphicspath{{img/}}']) {
+    assert.ok(bodyRisk(text, defs), text);
+  }
+  assert.equal(bodyRisk('\\stepcounter{visit}\\refstepcounter{equation}', defs), null, 'counters the compile is given');
+  // counters: the block
+  assert.match(tableRisk(`See below.\\label{reg}\n${row('123')}`, defs), /\\label/, 'the body\'s \\@currentlabel');
+  assert.equal(tableRisk(`\\section{Data}\\label{sec:d}\n${row('123')}`, defs), null, 'after a heading of the block');
+  // (only a heading that is surely numbered sets \@currentlabel there)
+  for (const head of ['\\section*{Data}', '\\subsubsection{Data}', '\\paragraph{Data}']) {
+    assert.match(tableRisk(`${head}\\label{sec:d}\n${row('123')}`, defs) ?? '', /\\label/, head);
+  }
+  assert.match(tableRisk(`\\section{Data}\\label{sec:d}\n${row('123')}`,
+    preambleDefinitions(`${preamble}\n\\setcounter{secnumdepth}{0}`)) ?? '', /\\label/, 'headings left unnumbered');
+  assert.match(tableRisk(`\\section{Data}\\label{sec:d}\n${row('123')}`,
+    preambleDefinitions(`${preamble}\n\\renewcommand\\section[1]{\\par\\textbf{#1}\\par}`)) ?? '', /\\label/, 'a heading of the preamble\'s');
+  assert.equal(tableRisk(`${row('123')}\n\\begin{equation}E\\label{eq:e}\\end{equation}`, defs), null, 'in a numbered display');
+  assert.ok(tableRisk(`${row('123')}\n\\begin{align}E\\label{eq:e}\\nonumber\\\\F\\end{align}`, defs), 'a line left unnumbered');
+  assert.match(tableRisk(`${row('123')}\n\\begin{tcolorbox}[title=Box~\\thetcbcounter]x\\end{tcolorbox}`, defs) ?? '', /tcolorbox|thetcbcounter/);
+  assert.match(tableRisk(`${row('123')}\n\\begin{gbox}x\\end{gbox}`, defs), /gbox.*numbered/);
+  assert.equal(tableRisk(`${row('123')}\n\\begin{plainbox}x\\end{plainbox}\\begin{thm}x\\end{thm}` +
+    '\\begin{tcolorbox}[title=T]x\\end{tcolorbox}', defs), null);
+  assert.match(tableRisk(`${row('123')}\n\\begin{tcolorbox}[auto counter]x\\end{tcolorbox}`, defs), /numbered/);
+  assert.match(tableRisk(`${row('123')}\n\\begin{lstlisting}[caption=x]\ny\n\\end{lstlisting}`, defs), /lstlisting/);
+  assert.equal(tableRisk(`${row('123')}\n\\begin{verbatim}\n\\undefinedthing\n\\end{verbatim}`, defs), null);
+  assert.match(tableRisk(`${row('123')}\n\\begin{enumerate}[resume]\\item x\\end{enumerate}`, defs), /resumes/);
+  assert.equal(tableRisk(`${row('123')}\nVisit \\thevisit.`, defs), null, 'a counter the compile is given');
+  // counters: how the preamble prints the table's number
+  const numbers = (pre) => counterRisk(preambleDefinitions(pre));
+  assert.equal(numbers(''), null, 'the class\'s \\thetable');
+  assert.equal(numbers('\\counterwithin{table}{section}'), null);
+  assert.equal(numbers('\\newcounter{campaign}\n\\renewcommand\\thetable{\\arabic{campaign}-\\arabic{table}}'), null);
+  assert.match(numbers('\\makeatletter\\renewcommand\\thetable{\\thepage.\\@arabic\\c@table}\\makeatother') ?? '', /thepage/);
+  assert.match(numbers('\\counterwithin{table}{subparagraph}') ?? '', /subparagraph/);
+  assert.match(numbers('\\newcommand\\bysection{\\counterwithin{table}{section}}') ?? '', /counterwithin/);
+  assert.match(numbers('\\DefTblrTemplate{caption-tag}{page}{\\tablename\\ \\thetable\\ p.\\thepage}') ?? '', /thepage/);
+
+  // a \begingroup left open before the table: what it declares reaches it
+  const table = row('123');
+  const blocks = [
+    { id: 'lead', text: '\\begingroup\\small Lead paragraph.', galley: { h: 20, d: 0, items: [{ k: 'box', h: 20 }] } },
+    { id: 'table', text: table, galley: { h: 900, d: 0, items: [...tableMark(10), { k: 'box', h: 900 }] } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600, topskip: { w: 10 } }, rescueQueue: new Map(),
+    lastPreamble: preamble };
+  const run = () => {
+    engine.rescueQueue.clear();
+    queueMovedOffsets(engine, {
+      paginateNow: () => ({ blockEntry: new Map([['lead', 0], ['table', 40]]) }),
+      rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+      pumpRescues: () => {},
+    });
+    return [...engine.rescueQueue.keys()];
+  };
+  assert.deepEqual(run(), [], 'the table is inside the group');
+  blocks[0].text = '\\begingroup\\small Lead paragraph.\\endgroup';
+  assert.deepEqual(run(), ['table'], 'closed before it');
+  // the counters the engine gives are the ones the rule takes
+  engine.counters = ['table'];
+  engine.lastPreamble = `${preamble}\n\\counterwithin{table}{section}`;
+  assert.deepEqual(run(), [], 'a section the compile is not given');
 });
 
 // (Astra 23) The overflow test took the tallest box of the block for the
