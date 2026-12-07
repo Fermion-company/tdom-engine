@@ -5,7 +5,7 @@ import { IsoPageCache } from './iso-page-cache.js';
 
 export async function readIsoCompileResult(
   engine,
-  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, strut, entryOff, rooms = [], labelSnap, isoCompileCold }
+  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, pageTop = false, strut, entryOff, rooms = [], labelSnap, isoCompileCold }
 ) {
   const st = JSON.parse(readFileSync(statePath, 'utf8'));
   if ((st.discarded ?? 0) > 0) {
@@ -228,6 +228,10 @@ export async function readIsoCompileResult(
     refVals: Object.fromEntries((st.refs ?? []).map((k) => [k, labelSnap.get(k)])),
     compiledOff,
     compiledRooms: rooms,
+    // (whether it was split, and set as the top of its page without the
+    // strut's box: rescue-offsets.js compiles it again where that changes)
+    compiledSplit: !!splitMode,
+    compiledTop: !!pageTop,
     state,
     chunks,
   };

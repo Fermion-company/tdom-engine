@@ -361,19 +361,56 @@ const isoJob = (block, source, extra = {}) => prepareIsoCompileJob({
   ...extra,
 });
 
-test('tabularray long tables are split by an isolated compile with the real output routine (#148)', () => {
+// (Astra 14) tabularray's long tables are not rescued up front: an isolated
+// compile has the preamble, not what the body set before the table, and a
+// \SetTblrInner[longtblr]{rowsep=6pt} after the first paragraph was lost.
+// TeX's own box keeps it; only a table whose box does not fit where it
+// stands (one box past the foot of the page) is split in isolation, and
+// never as the top of a page, where its kern back up took the caption out
+// of the picture.
+test('tabularray long tables are split in isolation only where their own box does not fit, behind a wrapper too (#148, Astra 14)', () => {
   const options = { preHash: 'preamble-1', breakableFor: 'preamble-1', breakableRe: null, source: () => '' };
+  const table = (env) => `\\begin{${env}}[caption={Matrix}]{colspec={ll}}a & b\\\\\n\\end{${env}}`;
   for (const env of ['longtblr', 'longtabs']) {
-    const text = `\\begin{${env}}[caption={Matrix}]{colspec={ll}}a & b\\\\\n\\end{${env}}`;
-    assert.equal(needsRescue(text, options).needs, true, `${env} is rescued`);
+    const text = table(env);
+    assert.equal(needsRescue(text, options).needs, false, `${env} is not rescued up front`);
     const source = `\\documentclass{article}\\usepackage{tabularray}\\begin{document}${text}\\end{document}`;
-    assert.equal(isoJob({ id: 'b1', text, pageOffset: 120 }, source).splitMode, true, `${env} is split`);
+    assert.equal(isoJob({ id: 'b1', text, pageOffset: 120 }, source).splitMode, true, `${env} is split once rescued`);
   }
   // behind a wrapper the source does not show it: the alias sink says so
-  assert.equal(needsRescue('\\begin{gridrun}{T}{tab:x}a & b\\end{gridrun}',
-    { ...options, structuralSinks: ['longtblr'] }).needs, true);
-  const wrapped = { id: 'b1', text: '\\begin{gridrun}{T}{tab:x}a & b\\end{gridrun}', pageOffset: 120, structuralSinks: ['longtblr'] };
-  assert.equal(isoJob(wrapped, `\\documentclass{article}\\begin{document}${wrapped.text}\\end{document}`).splitMode, true);
+  const preamble = String.raw`\usepackage{tabularray}
+\NewDocumentEnvironment{gridrun}{m m +b}{\begin{longtblr}[caption={#1},label={#2}]{colspec={ll}}#3\end{longtblr}}{}`;
+  const use = '\\begin{gridrun}{T}{tab:x}a & b\\end{gridrun}';
+  const gate = classifyStructuralAliases(preamble, use);
+  assert.ok(gate.segmentEvents.some((event) => event.sinks.includes('longtblr')));
+  assert.equal(needsRescue(use, { ...options, structuralSinks: ['longtblr'] }).needs, false);
+  const wrapped = { id: 'b1', text: use, pageOffset: 120, structuralSinks: ['longtblr'] };
+  assert.equal(isoJob(wrapped, `\\documentclass{article}\\begin{document}${use}\\end{document}`).splitMode, true);
+
+  const own = (h) => ({ h, d: 0, items: h ? [{ k: 'box', h }] : [] });
+  const blocks = [
+    { id: 'tall', text: table('longtblr'), galley: own(913) },
+    { id: 'tallTop', text: table('longtabs'), galley: own(913) },
+    { id: 'wrapped', text: use, structuralSinks: ['longtblr'], galley: own(700) },
+    { id: 'fits', text: table('longtblr'), galley: own(100) },
+    { id: 'waits', text: table('longtblr'), galley: { ...own(0), tdomPendingPaint: true } },
+    { id: 'para', text: 'A paragraph set as one tall box.', galley: own(913) },
+    { id: 'split', text: table('longtblr'), rescued: true, pageOffset: 0,
+      galley: { ...own(300), tdomPageOff: 0, tdomSplit: true, tdomPageTop: false } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600 }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['tall', 120], ['tallTop', 0], ['wrapped', 0], ['fits', 120],
+      ['waits', 120], ['para', 0], ['split', 0]]) }),
+    rescueCacheKey: (block) => `${block.id}@${block.pageOffset}${block.pageTop ? ':top' : ''}`,
+    pumpRescues: () => {},
+  });
+  assert.deepEqual([...engine.rescueQueue.entries()], [
+    ['tall', 'tall@120'],
+    ['tallTop', 'tallTop@0'],
+    ['wrapped', 'wrapped@0'],
+  ], 'a table past the foot of its page, never as the top of a page; one that fits or waits keeps TeX\'s box');
+  assert.equal(blocks.at(-1).pageTop, false, 'a split table at the top of a page is set below the box');
 });
 
 test('an environment made by \\newmdenv is an mdframed box, behind a wrapper too (#148)', () => {
@@ -415,19 +452,27 @@ test('a splitting block that opens its page is compiled without the box that hol
   const anchor = /\\hbox to0pt\{\}\n(?:\\vskip [^\n]*\n)?\\special\{tdom:isostart\}/;
   const text = '\\section{Wrapped}\n\\begin{tcolorbox}[breakable]x\\end{tcolorbox}';
   const source = `\\documentclass{article}\\usepackage[most]{tcolorbox}\\begin{document}${text}\\end{document}`;
-  const top = isoJob({ id: 'b1', text, pageOffset: 0 }, source);
+  // (pageTop: the page put it at its top, rescue-offsets.js)
+  const top = isoJob({ id: 'b1', text, pageOffset: 0, pageTop: true }, source);
   assert.equal(top.splitMode, true);
+  assert.equal(top.pageTop, true);
   assert.doesNotMatch(top.isoTex, anchor, 'TeX discards the heading\'s before-skip at the top of the page, as in print');
   assert.match(top.isoTex, /"topskip"/, 'the harvest leaves out the page\'s \\topskip when nothing ships');
   const below = isoJob({ id: 'b1', text, pageOffset: 140 }, source);
   assert.match(below.isoTex, anchor, 'below other material the box holds the strut');
   assert.doesNotMatch(below.isoTex, /"topskip"/);
+  // (Astra 14) a block no pagination has placed yet (the first walk of an
+  // open) is compiled with the box: that galley serves it anywhere below the
+  // top while it fits, where one set as the top of a page lacks its glue
+  const unplaced = isoJob({ id: 'b1', text }, source);
+  assert.equal(unplaced.pageTop, false);
+  assert.match(unplaced.isoTex, anchor);
   // an index opens its own page: its \clearpage ships the empty box's page
-  const index = isoJob({ id: 'b1', text: '\\printindex', pageOffset: 0, structuralSinks: ['multicols'] },
+  const index = isoJob({ id: 'b1', text: '\\printindex', pageOffset: 0, pageTop: true, structuralSinks: ['multicols'] },
     '\\documentclass{article}\\usepackage{imakeidx}\\makeindex\\begin{document}\\printindex\\end{document}');
   assert.match(index.isoTex, anchor);
   // a block that is not split keeps the absorb path's box
-  const plain = isoJob({ id: 'b1', text: 'ordinary paragraph', pageOffset: 0 },
+  const plain = isoJob({ id: 'b1', text: 'ordinary paragraph', pageOffset: 0, pageTop: true },
     '\\documentclass{article}\\begin{document}ordinary paragraph\\end{document}', { needsRescue: () => false });
   assert.equal(plain.splitMode, false);
   assert.match(plain.isoTex, anchor);
@@ -452,4 +497,35 @@ test('a picture window covers a line a negative kern brings above the first line
   assert.ok(windows[0].sy <= 0.996, `the window starts at the rows (sy ${windows[0].sy})`);
   assert.ok(windows[0].y <= T + 0.996, `and at the top of the text (y ${windows[0].y})`);
   assert.ok(windows[0].y + windows[0].h >= T + 430.73, 'down to the last row');
+});
+
+// (Astra 14) A split block's galley set as the top of a page and one set
+// below other material are different galleys: where the block moves from
+// the one place to the other, it is compiled again, though it fits on its
+// page either way (the offset shortcuts reused a short longtable measured at
+// the top on open 34bp down, and the text after it sat 15bp high).
+test('a split block is compiled again where it moves between the top of a page and below other material (#148, Astra 14)', () => {
+  const text = '\\begin{longtable}{ll}a & b\\\\\n\\end{longtable}';
+  const galley = (off, top) => ({ h: 60, d: 0, items: [{ k: 'box', h: 60 }], tdomPageOff: off, tdomSplit: true, tdomPageTop: top });
+  const blocks = [
+    { id: 'down', text, rescued: true, pageOffset: 0, galley: galley(0, true) },
+    { id: 'up', text, rescued: true, pageOffset: 140, galley: galley(140, false) },
+    { id: 'first', text, rescued: true, galley: galley(0, false) },
+    { id: 'stays', text, rescued: true, pageOffset: 0, pageTop: true, galley: galley(0, true) },
+    { id: 'lower', text, rescued: true, pageOffset: 80, galley: galley(80, false) },
+    { id: 'plain', text: 'A paragraph set apart.', rescued: true, galley: { ...galley(0, false), tdomSplit: false } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 550 }, rescueQueue: new Map() };
+  const run = (entries) => queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map(entries) }),
+    rescueCacheKey: (block) => `${block.id}@${block.pageOffset}${block.pageTop ? ':top' : ''}`,
+    pumpRescues: () => {},
+  });
+  run([['down', 34], ['up', 0], ['first', 0], ['stays', 0], ['lower', 120], ['plain', 0]]);
+  assert.deepEqual([...engine.rescueQueue.entries()], [
+    ['down', 'down@34'],
+    ['up', 'up@0:top'],
+    ['first', 'first@0:top'],
+  ], 'set at the top and now lower, set lower and now at the top, set before the page placed it and at the top');
+  assert.deepEqual(blocks.map((b) => b.pageTop), [false, true, true, true, false, false]);
 });

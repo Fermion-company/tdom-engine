@@ -88,6 +88,8 @@ export function isoGalley(iso) {
     tdomRefVals: iso.refVals ?? {},
     tdomPageOff: iso.compiledOff ?? 0,
     tdomPageRooms: iso.compiledRooms ?? [],
+    tdomSplit: !!iso.compiledSplit,
+    tdomPageTop: !!iso.compiledTop,
     tdomIsoChunks: iso.chunks,
   };
 }

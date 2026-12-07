@@ -116,7 +116,7 @@ pass ループの fixpoint 判定は `canon.*` しか見ないので、子 aux �
 
 ## 8.5 block-level rescue
 
-`engine-v3.js` の `OUTPUT_HIJACK_RE` に一致する block は、文書全体を opaque にせず exact block として扱われる。現在の対象は、`multicols`、`paracol`、`longtable`、tabularray の `longtblr`・`longtabs`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` である。
+`engine-v3.js` の `OUTPUT_HIJACK_RE` に一致する block は、文書全体を opaque にせず exact block として扱われる。現在の対象は、`multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` である。tabularray の `longtblr`・`longtabs` は、TeX が本文の中で組んだ box がページに収まらないときだけ rescue する（docs/06 §6.4）。
 
 rescue block は stale-first で表示される。前回の galley/chunk があればそれを保持し、isolated exact compile は async queue で進む。
 

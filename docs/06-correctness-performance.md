@@ -41,7 +41,7 @@ PDF export は canonical layer から出る。checkpoint 表示 state は編集�
 
 ## 6.4 block-level rescue
 
-`engine-v3.js` の `OUTPUT_HIJACK_RE` に一致する block は、通常の構造化 chunk ではなく exact chunk として扱われる。現行対象は、`multicols`、`paracol`、`longtable`、tabularray の `longtblr`・`longtabs`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` である。
+`engine-v3.js` の `OUTPUT_HIJACK_RE` に一致する block は、通常の構造化 chunk ではなく exact chunk として扱われる。現行対象は、`multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` である。tabularray の `longtblr`・`longtabs` は最初から対象にはしない。isolated compile は preamble しか持たず、本文で表の前に置いた `\SetTblrInner` などが表に効かないためで、TeX が本文の中で組んだ表の box がその位置からページに収まらないときだけ、project package の breakable box と同じく、その位置で isolated compile に回して分割する（`rescue-offsets.js`）。収まる表は TeX の box のまま出し、box が無い表のページは正確な紙面を待つ（#148、Astra 第 14 回）。
 
 これは文書全体を opaque にする処理ではない。局所 block を exact に寄せ、周辺 block は可能なら checkpoint path に残す。
 

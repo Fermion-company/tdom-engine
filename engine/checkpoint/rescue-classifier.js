@@ -23,12 +23,17 @@ import { stripComments } from './safety.js';
 // \printindex reads an environment the source does not show: theindex is
 // \twocolumn in the standard classes and multicols in most others, pages
 // of it. On the dormant page it came out as one unbroken column set.
-// tabularray's long tables (longtblr, and longtabs of its booktabs library)
-// split against \pagegoal-\pagetotal and break with \newpage: on the
-// dormant page a 48-row table came out as one box taller than the page
-// (tex64-internal #148).
+// tabularray's long tables (longtblr, longtabs) are not here: an isolated
+// compile has the preamble, not what the body set before the table. With a
+// \SetTblrInner[longtblr]{rowsep=6pt} after the first paragraph the table
+// came out without it, and the line LuaLaTeX puts on page 2 stayed on page 1,
+// where TeX's own box (the page waiting for the exact paper) was right. Only
+// a table whose own box does not fit where it stands is compiled in
+// isolation, as package breakable boxes are (rescue-offsets.js): there TeX's
+// box was one unbroken box past the foot of the page (tex64-internal #148,
+// Astra 14).
 const OUTPUT_HIJACK_RE =
-  /\\begin\{(multicols\*?|paracol|longtable|longtblr|longtabs|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
+  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -42,8 +47,6 @@ const RESCUE_STRUCTURAL_SINKS = new Set([
   'multicols*',
   'paracol',
   'longtable',
-  'longtblr',
-  'longtabs',
   'landscape',
   'mdframed',
   'framed',
@@ -267,6 +270,15 @@ export function needsRescue(text, {
     return { needs: true, ...state };
   }
   return { needs: breakableRe ? breakableRe.test(live) : false, ...state };
+}
+
+const TABULARRAY_LONG_RE = /\\begin\s*\{(?:longtblr|longtabs)\}/;
+
+/** True when the block opens one of tabularray's long tables, itself or
+ * through a local wrapper (structural-aliases.js records the sink). */
+export function opensTabularrayLongTable(text, structuralSinks = []) {
+  return structuralSinks.some((sink) => sink === 'longtblr' || sink === 'longtabs') ||
+    TABULARRAY_LONG_RE.test(stripComments(text));
 }
 
 /** True when `text` opens a breakable box a project package declares. */

@@ -110,7 +110,12 @@ export function prepareIsoCompileJob({
   const maxStrut = Math.max(0, (geometry?.textheight ?? Infinity) - 1);
   const strut = Math.min(Math.max(0, entryOff - topskipW), maxStrut);
   const rooms = compileRooms(block);
-  const pageTop = splitMode && entryOff === 0 && !opensOnFreshPage(block);
+  // (only where the page put it: rescue-offsets.js sets pageTop. A block
+  // whose position no pagination has measured yet — the first walk of an
+  // open — is compiled with the box, which serves any offset below the top
+  // while it fits; set as the top of a page, it lacked the glue it opens
+  // with lower down, and kept that galley there: tex64-internal #148, Astra 14)
+  const pageTop = splitMode && block.pageTop === true && entryOff === 0 && !opensOnFreshPage(block);
   const prevLsSp = idx > 0 ? prevVec[prevVec.length - 1] ?? 0 : 0;
   const prevLastskip =
     idx > 0 ? trailingGlueSpec(blocks[idx - 1].galley, prevLsSp) : trailingGlueSpec(null, 0);
@@ -141,6 +146,7 @@ export function prepareIsoCompileJob({
     pdf: path.join(jobdir, ck0 ? 'driver.pdf' : 'iso.pdf'),
     statePath: path.join(jobdir, 'state.json'),
     splitMode,
+    pageTop,
     strut,
     entryOff,
     rooms,

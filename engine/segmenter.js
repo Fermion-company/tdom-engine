@@ -585,6 +585,7 @@ export function diffBlocks(oldBlocks, segs, nextId) {
           units: ob.units,
           rescued: ob.rescued,
           pageOffset: ob.pageOffset,
+          pageTop: ob.pageTop,
           fidelity: ob.fidelity,
           needsRender: ob.needsRender,
           gfx: ob.gfx,

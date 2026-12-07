@@ -41,8 +41,10 @@ export function rescueCacheKey(block, idx, { blocks, labelTable, preHash, tocHas
   const pageOff = compileOffset(block);
   // (the rooms of the pages it continues on, when floats take some of them)
   const rooms = compileRooms(block);
+  // (a split block the page starts is set without the strut's box:
+  // iso-context.js pageTop, rescue-offsets.js)
   return fnv1a(
-    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...(rooms.some((room) => room !== 0) ? [rooms] : [])])
+    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...(rooms.some((room) => room !== 0) ? [rooms] : []), ...(block.pageTop ? ['top'] : [])])
   );
 }
 

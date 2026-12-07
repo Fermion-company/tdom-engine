@@ -422,3 +422,92 @@ for (const [name, source, markers] of wrapped) {
     }
   });
 }
+
+// tex64-internal #148 (Astra 14): a tabularray long table is split in
+// isolation only where TeX's own box does not fit (rescue-offsets.js). These
+// two fit, and ca21f57 held their page for the exact paper. Split by an
+// isolated compile, a captioned table at the top of the first page lost its
+// caption (\hbox{}\kern-\topskip after the dropped \topskip raised it above
+// the picture), and the table lost a \SetTblrInner the body set before it
+// (the provisional page kept the line LuaLaTeX puts on page 2).
+const tableAt = (lead, rows) => doc('\\usepackage{tabularray}', `${lead}` +
+  `\\begin{longtblr}[caption={Survey results}]{colspec={lX},rowhead=1,hlines}\nSite & Location\\\\\n` +
+  Array.from({ length: rows }, (_, i) => `Site${i + 1} & East ridge ${i + 1}\\\\`).join('\n') +
+  `\n\\end{longtblr}\n\nPARA-C \\filler{c}{14} ENDMARK`);
+const waits = [
+  ['at the top of the first page, with a caption', tableAt('', 6), null],
+  ['after a body-level \\SetTblrInner, once the heading above it grows',
+    tableAt('\\section{Inspection report}\nPARA-A \\filler{a}{1} AEND\n\\SetTblrInner[longtblr]{rowsep=6pt}\n\n', 6),
+    ['Inspection report', 'Inspection report for the eastern district, including the spring survey']],
+];
+
+for (const [name, source, edit] of waits) {
+  test(`a tabularray long table waits for the exact paper: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-tblr-'));
+    const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+    engine.canonical.schedule = () => {};
+    let text = source;
+    try {
+      await engine.open(text);
+      await drain(engine, 120_000);
+      if (edit) {
+        const at = text.indexOf(edit[0]);
+        await engine.edit(at, at + edit[0].length, edit[1]);
+        text = text.slice(0, at) + edit[1] + text.slice(at + edit[0].length);
+        await drain(engine, 120_000);
+      }
+      const exact = exactLines(path.join(root, 'exact'), text);
+      const first = exact.find((p) => p.lines.some((l) => /Survey results/.test(l.text)))?.page;
+      assert.ok(first, 'LuaLaTeX prints the caption');
+      const lists = engine.getDisplayLists();
+      const held = lists.filter((dl) => dl.commands.some((c) => c.op === 'pending-exact' && c.wholePage)).map((dl) => dl.page);
+      assert.ok(held.includes(first), `the table's page ${first} is held for the exact paper (held: ${held.join(',') || 'none'})`);
+      const pictures = lists.flatMap((dl) => dl.commands.filter((c) => c.op === 'chunk').map((c) => `p${dl.page}:${c.src}`));
+      assert.deepEqual(pictures, [], 'no isolated picture of the table');
+    } finally {
+      await engine.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+// tex64-internal #148 (Astra 14): a split block set as the top of its page
+// (no box under the entry strut: TeX drops the glue it opens with) is a
+// different galley from the block set below other material. The first walk
+// of an open places no block yet: it compiles with the box, which serves the
+// block anywhere below the top while it fits; where the block moves between
+// the top of a page and below other material, it is compiled again
+// (rescue-offsets.js). A short longtable under a heading, measured at the top
+// on open and reused 34bp down, left the text after it 15bp high under the
+// app's runner. (The cases above that open a page under a heading are
+// compiled at the top once the page has placed them.)
+test('a short longtable under a heading is where LuaLaTeX puts it from the first walk on (real-output fork)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfirst-'));
+  const was = process.env.TDOM_ISO_REAL_FORK;
+  process.env.TDOM_ISO_REAL_FORK = '1';
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  const heading = 'Inspection report';
+  const longer = 'Inspection report for the eastern district, including the spring survey';
+  let source = doc('\\usepackage{longtable}', `\\section{${heading}}\nPARA-A \\filler{a}{1} AEND\n\n${ltFoot('', 5)}\nA brief note on these entries.\n\nPARA-C \\filler{c}{14} ENDMARK`);
+  try {
+    await engine.open(source);
+    await drain(engine, 120_000);
+    const check = (stage) => {
+      const exact = exactLines(path.join(root, `exact-${stage}`), source);
+      const pages = provisionalLines(engine);
+      assert.deepEqual(paperDifferences(pages, exact, ['AEND', 'PARA-C', 'ENDMARK'], { dyTol: 3 }), [], `${stage}\n${dumpLines(pages)}`);
+    };
+    check('open');
+    const at = source.indexOf(heading);
+    await engine.edit(at, at + heading.length, longer);
+    source = source.slice(0, at) + longer + source.slice(at + heading.length);
+    await drain(engine, 120_000);
+    check('heading');
+  } finally {
+    await engine.close();
+    if (was === undefined) delete process.env.TDOM_ISO_REAL_FORK;
+    else process.env.TDOM_ISO_REAL_FORK = was;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
