@@ -729,6 +729,87 @@ lines form was the first draft.
 The Joinedlines form was the second draft.
 \end{document}
 `;
+// (Astra r24: "editors" in the \parbox on the left is printed on the
+// baseline of "reported" in the one on the right, across a gutter)
+const PRESS_COLUMNS = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\noindent\parbox{\linewidth}{\parbox[t]{.42\linewidth}{The Gazette's editors\\
+The field correspondent}\hfill
+\parbox[t]{.54\linewidth}{reported the first closure.\\
+confirmed the water main had burst.}\par
+A water main had burst near the north entrance.
+The field crew checked the pressure at the bridge.
+The road was clear again by Tuesday morning.
+Residents collected drinking water from the town hall.
+Another pipe failed on the west side that evening.
+The Gazette's editors reported the second closure.}
+\end{document}
+`;
+// (two cells of a table row)
+const MINUTES = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\noindent\parbox{\linewidth}{\begin{tabular}{@{}ll@{}}The Gazette's editors &
+reported the first closure.\\
+Evening staff & confirmed the opening.\end{tabular}\par
+A water main had burst near the north entrance.
+The field crew checked the pressure at the bridge.
+The road was clear again by Tuesday morning.
+Residents collected drinking water from the town hall.
+Another pipe failed on the west side that evening.
+The Gazette's editors reported the second closure.}
+\end{document}
+`;
+// (the left column is an argument, the right column starts beside its first
+// line)
+const TWO_COLUMN = String.raw`\documentclass[twocolumn]{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\textrm{The Gazette's editors\\
+Amber lanterns flickered beside quiet harbours.\\
+Copper kettles rattled on iron stoves.\\
+Seven gulls circled above wooden piers.\\
+Morning fog lifted from muddy lanes.\\
+Distant bells announced noon prayers.\\
+The Gazette's editors reported the second closure.}
+
+\newpage
+
+reported the first closure.\\
+confirmed water mains had burst.\\
+Volunteers carried bottled supplies.\\
+Engineers inspected cracked valves.\\
+Crews replaced rusty fittings.
+\end{document}
+`;
+// (justified lines stretched in narrow minipages side by side; a phrase that
+// repeats takes words across the stretched spaces)
+const LOOSE = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\sloppy
+\begin{document}
+\begin{minipage}[t]{4.6cm}
+Hydrographers recalibrated instrumentation thoroughly whenever
+the station gauge drifted, notwithstanding considerable
+inconvenience. Afterwards the station gauge recorded
+extraordinarily consistent measurements throughout
+springtime; nevertheless the station gauge drifted
+again during unprecedented thunderstorms overnight.
+
+Administrators acknowledged
+the station gauge drifted
+unexpectedly; correspondingly,
+maintenance schedules lengthened considerably.
+\end{minipage}\hfill
+\begin{minipage}[t]{4.6cm}
+Superintendents documented every miscalibration
+the station gauge drifted, whereupon
+technicians reinstalled replacement
+transducers before sunrise.
+\end{minipage}
+\end{document}
+`;
 const times = (n, line) => Array(n).fill(line);
 // [name, source, the line of each word printed on page 1 (null: none, no
 // answer may be given), [index, text] of words that are taken, Astra's
@@ -755,6 +836,16 @@ const PRINTED = [
     ...times(7, 36), ...times(8, 38), ...times(8, 39), ...times(8, 40), ...times(7, 42), ...times(9, 43),
     ...times(7, 44), ...times(7, 46), ...times(7, 47), ...times(7, 49), ...times(7, 50), 52, null, ...times(5, 53),
     ...times(7, 54)], [[227, 'reported'], [241, 'was'], [255, 'was']], []],
+  ['press-columns.tex', PRESS_COLUMNS, [...times(3, 4), ...times(4, 6), ...times(3, 5), ...times(6, 7), ...times(9, 8),
+    ...times(9, 9), ...times(8, 10), ...times(8, 11), ...times(9, 12), ...times(7, 13), null],
+    [[61, 'editors'], [65, 'closure.']], [[212.786679, 127.66, 4]]],
+  ['two-column.tex', TWO_COLUMN, [...times(3, 4), ...times(6, 5), ...times(6, 6), ...times(6, 7), ...times(6, 8),
+    ...times(5, 9), ...times(7, 10), ...times(4, 14), ...times(5, 15), ...times(4, 16), ...times(4, 17),
+    ...times(4, 18), null], [[34, 'editors'], [40, 'the'], [44, 'water']], []],
+  ['loose.tex', LOOSE, [...times(5, 6), ...times(6, 7), ...times(6, 8), ...times(4, 9), ...times(7, 10),
+    ...times(6, 11), ...times(2, 13), ...times(4, 14), ...times(3, 15), ...times(5, 16), ...times(4, 19),
+    ...times(7, 20), ...times(3, 21), ...times(4, 22), null],
+    [[25, 'station'], [38, 'gauge'], [56, 'drifted,']], []],
   ['caption.tex', CAPTION, [null, null, ...times(7, 7), ...times(7, 8), ...times(6, 10)],
     [[10, 'downstream'], [17, 'graph']], [[289.185184, 170.8966355, 7]]],
   ['index-end.tex', INDEX_END, [7, 7, ...times(7, 8), 9, ...times(7, 11)],
@@ -767,7 +858,49 @@ const PRINTED = [
     [[2, 'instruments']], [[183.2524325, 164.3816355, null]]],
 ];
 
-// Astra r13, r16, r19, r23: an answer of the copy is taken only where the
+// Astra r24: the words checked against the source are those TeX set beside
+// the clicked one in its line's box: not across the gutter into the \parbox
+// beside it, nor into the next cell of a table row, nor into another column;
+// on to the next lines of the same box, and across a line's stretched spaces.
+test('the copy shows which printed words TeX set next to a word', { ...toolsOpts, timeout: 240_000 }, async (t) => {
+  const docDir = dirFor(t, 'tdom-form-sheets-doc-');
+  const cases = [
+    [PRESS_COLUMNS, 'editors', 'head', 'The Gazette’s editors | The field correspondent'],
+    [PRESS_COLUMNS, 'reported', 'head', 'reported the first closure. | confirmed the water main had burst.'],
+    [PRESS_COLUMNS, 'editors', 'body', 'pressure at the bridge. The road was clear again by Tuesday morning. ' +
+      'Residents | collected drinking water from the town hall. Another pipe failed on the west | side that evening. ' +
+      'The Gazette’s editors reported the second closure.'],
+    [MINUTES, 'editors', 'head', 'The Gazette’s editors'],
+    [MINUTES, 'reported', 'head', 'reported the first closure. | Evening staff'],
+    [TWO_COLUMN, 'editors', 'head', 'The Gazette’s editors | Amber lanterns flickered beside quiet harbours. | ' +
+      'Copper kettles rattled on iron stoves.'],
+    [TWO_COLUMN, 'reported', 'head', 'reported the first closure. | confirmed water mains had burst. | ' +
+      'Volunteers carried bottled supplies.'],
+    [LOOSE, 'acknowledged', 'head', 'precedented thunderstorms | overnight. | Administrators acknowledged | ' +
+      'the station gauge drifted un- | expectedly; correspondingly,'],
+  ];
+  for (const source of new Set(cases.map(([text]) => text))) {
+    writeFileSync(path.join(docDir, 'main.tex'), source);
+    const c = new CanonicalRenderer({ workDir: dirFor(t, 'tdom-form-sheets-canon-'), docDir, debounceMs: 0 });
+    try {
+      const { id } = await c.ensure(source, 1);
+      const [words] = await c.pageTextBoxes(id, 1);
+      for (const [text, clicked, which, expected] of cases.filter(([named]) => named === source)) {
+        const { word } = wordOnPaper(words, clicked, which);
+        const evidence = await c.copyLineEvidence({ id, page: 1, word, boxes: words,
+          click: { x: (word.left + word.right) / 2, y: (word.top + word.bottom) / 2 } });
+        assert.ok(evidence?.words, `${clicked}: ${JSON.stringify(evidence)}`);
+        const rows = [];
+        for (const { box, row } of evidence.words) (rows[row + 2] ??= []).push(box.text);
+        assert.equal(rows.filter(Boolean).map(row => row.join(' ')).join(' | '), expected, `${clicked} (${which})`);
+      }
+    } finally {
+      c.dispose();
+    }
+  }
+});
+
+// Astra r13, r16, r19, r23, r24: an answer of the copy is taken only where the
 // copy shows a line of a .tex file of the project printed the clicked word
 // there, with a space recorded on each side in an hbox that holds the click,
 // and the words around it stand on that line and on no other line of its

@@ -2681,30 +2681,12 @@ async function wordsAtPaperPoint({ renderer, page, x, y, id }) {
   };
 }
 // The printed word at a point on the canonical paper (as wordsAtPaperPoint
-// finds it), the word printed after it, the boxes of its printed line in
-// order (`line[at]` is the word), and up to two printed lines above and below
-// it (`above`, nearest first; `below`).
+// finds it), with all the printed words of its page (`boxes`).
 async function printedWordAt({ renderer, page, x, y, id }) {
   const boxes = (await renderer.pageTextBoxes(id).catch(() => null))?.[page - 1];
   if (!Array.isArray(boxes)) return null;
   const word = boxes.find((box) => x >= box.left - 1 && x <= box.right + 1 && y >= box.top - 1 && y <= box.bottom + 1);
-  if (!word) return null;
-  const mid = (box) => (box.top + box.bottom) / 2;
-  const height = Math.max(1, word.bottom - word.top);
-  const line = boxes.filter((box) => Math.abs(mid(box) - mid(word)) < height / 2).sort((a, b) => a.left - b.left);
-  const at = line.indexOf(word);
-  const rows = (side) => {
-    const found = [];
-    for (const box of boxes.filter((box) => !line.includes(box) && side * (mid(box) - mid(word)) > 0)
-      .sort((a, b) => side * (mid(a) - mid(b)))) {
-      const row = found.at(-1);
-      if (row && Math.abs(mid(box) - mid(row[0])) < Math.max(1, row[0].bottom - row[0].top) / 2) row.push(box);
-      else if (found.length < 2) found.push([box]);
-      else break;
-    }
-    return found.map((row) => row.sort((a, b) => a.left - b.left));
-  };
-  return { word, next: line[at + 1] ?? null, line, at, above: rows(-1), below: rows(1) };
+  return word ? { word, boxes } : null;
 }
 // How copyConfirms reads the control sequences of a source line, as TeX
 // prints them and pdftotext cuts the print into words:
@@ -3950,8 +3932,8 @@ const server = http.createServer(async (req, res) => {
       const hit = await renderer.reverseSync({ ...point, beforeCopy: async () => {
         const printed = await printedWordAt(point);
         if (!syncWord(printed?.word.text)) return false;
-        const evidence = await renderer.copyLineEvidence({ id, page, word: printed.word, next: printed.next, click: { x, y } });
-        if (!evidence?.typeset || !evidence.before.length || !evidence.after.length) return false;
+        const evidence = await renderer.copyLineEvidence({ id, page, word: printed.word, boxes: printed.boxes, click: { x, y } });
+        if (!evidence?.typeset || !evidence.before.length || !evidence.after.length || !evidence.words?.length) return false;
         const at = resolveFile(evidence.after[0].file), line = evidence.after[0].line;
         if (!at || at !== root && !/\.tex$/i.test(at)) return false;
         const named = item => !!item && resolveFile(item.file) === at && item.line === line;
@@ -3986,23 +3968,27 @@ const server = http.createServer(async (req, res) => {
       //   [...] of \twocolumn, both arguments of a macro) when it has read all
       //   of it, and gives every space in it the line it ends on; the words
       //   decide which of its lines printed the word, or no answer. The words
-      //   are the clicked one and two on each side on its printed line, and
-      //   more, one side then the other, while they stand at more than one
-      //   place (from up to two printed lines above and below, a word
-      //   hyphenated at a line's end joined again, at most 40 words; a word
-      //   that stands nowhere ends that side). Source words that meet at a
+      //   are those TeX set next to the clicked one, as the copy's boxes show
+      //   (copyLineEvidence `words`: on its line of its paragraph, column,
+      //   \parbox or cell, never across a gutter, another box or a gap wider
+      //   than a space): the clicked one and two on each side on its line,
+      //   and more, one side then the other, while they stand at more than
+      //   one place (from up to two lines above and below, a word hyphenated
+      //   at a line's end joined again, at most 40 words; a word that stands
+      //   nowhere ends that side). Source words that meet at a
       //   group or a command stand for one printed word or two, as the print
       //   may have them (syncCopyItems). A paragraph with a line the words
       //   cannot be compared with (an accent, \cite, a macro of the project,
       //   math) is no answer, unless that line is the answer's.
-      // Astra r11–r23: a letterhead drawn by a form got \newpage, a body line
+      // Astra r11–r24: a letterhead drawn by a form got \newpage, a body line
       // naming it too, or a bibliography entry; a running head typed in
       // \fancyhead got the line breaking the page; a word got another line
       // where the same words were printed (a hyphenated word, the end of a
       // paragraph after \index or \label, another sentence of the same
       // caption, of \twocolumn[...], of the other argument of a macro, a
       // sentence spelling café as caf\'e, or the Gazette's as
-      // \emph{Gazette}'s); a click between two lines got the line above.
+      // \emph{Gazette}'s, or words read on across a gutter into the \parbox
+      // beside it); a click between two lines got the line above.
       // (source lines as the generation compiled them)
       const compiledLines = new Map();
       const sourceLines = (candidate) => {
@@ -4052,21 +4038,20 @@ const server = http.createServer(async (req, res) => {
           lines.push({ line, items: itemsAt(line) });
         }
         const units = syncCopyStream(lines);
-        // (the printed words from two lines above to two below, a word
-        // hyphenated at a line's end joined with its rest: row 0 is the
-        // clicked word's line)
+        // (the printed words TeX set next to the clicked one, from up to two
+        // lines above to two below, a word hyphenated at a line's end joined
+        // with its rest: row 0 is the clicked word's line)
         const words = [];
-        [...printed.above.map((row, k) => [row, -1 - k]).reverse(), [printed.line, 0],
-          ...printed.below.map((row, k) => [row, 1 + k])].forEach(([row, place]) => row.forEach((box, index) => {
+        for (const { box, row: place, first, last: end } of evidence.words) {
           const word = syncWord(box.text), last = words.at(-1);
-          if (!word) return;
-          if (index === 0 && last?.hyphen && last.to === place - 1) {
+          if (!word) continue;
+          if (first && last?.hyphen && last.to === place - 1) {
             Object.assign(last, { word: last.word + word, to: place, hyphen: false, clicked: last.clicked || box === printed.word });
-            return;
+            continue;
           }
           words.push({ word, from: place, to: place, clicked: box === printed.word,
-            hyphen: index === row.length - 1 && /[-\u2010]$/.test(box.text) });
-        }));
+            hyphen: end && /[-\u2010]$/.test(box.text) });
+        }
         const at = words.findIndex(item => item.clicked);
         const placesOf = (from, to) => syncContextPlaces(units, words.slice(from, to + 1).map(item => item.word), at - from);
         const settled = found => found.every(place => !place.marked && place.lines.length === 1 && place.lines[0] === target.line);

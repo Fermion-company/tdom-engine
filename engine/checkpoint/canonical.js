@@ -2505,7 +2505,9 @@ export class CanonicalRenderer {
    * - `typeset`: a glyph run ends inside the word. What a form draws has no
    *   record in the copy (the records around it are whatever placed the form).
    * - `before`, `after`: the lines of the glue (or math) ending where the word
-   *   starts, and of the first after it, up to `next`. TeX gives a space the
+   *   starts, and of the first after it, up to `next` (given `boxes`: up to
+   *   the box printed next on the word's line, or that line's right end,
+   *   where a \\, \parfillskip or \rightskip ends). TeX gives a space the
    *   line it read it on: the one after a word is read on the word's line, the
    *   one before on the line of the word before it (the end of the line
    *   before, for a word that starts its line). A glyph run's record (`x`)
@@ -2516,9 +2518,25 @@ export class CanonicalRenderer {
    *   makes the page box, and everything it sets (a running head or foot, as
    *   text or around a form), on the line TeX was reading when it broke the
    *   page, so on this page that line is no evidence for any word.
+   * - `words` (given the page's `boxes`): the printed words that TeX set next
+   *   to the word, in order, as `{ box, row, first, last }` (`row` 0 is the
+   *   word's line, -1 the one above; `first`, `last`: the first or last word
+   *   of its line). The word's line is the hbox of a vbox that holds the
+   *   word's glyph runs (a line of a paragraph, of a column, of a \parbox, a
+   *   row of a table); a word is on it when its glyph runs are, in it or in an
+   *   hbox in it (\mbox), on its baseline or near it (a raised mark). The
+   *   words run on both sides of the word and on to up to two lines of the
+   *   same vbox above and below (of the same size, a line apart), and stop
+   *   at what would join words TeX did not set side by side: a word on
+   *   another line between them (in a \parbox beside the text, a column
+   *   further on), two hboxes in the line (two cells of a table row), a gap
+   *   wider than the line's spaces can stretch (the line's word height, or
+   *   three times its middle space), a line that does not continue the one
+   *   before it, or a line's end. Null when the word's glyph runs are not
+   *   on one line.
    * Null when the copy or the page cannot be read, or the page is turned.
    */
-  async copyLineEvidence({ id, page, word, next = null, click } = {}) {
+  async copyLineEvidence({ id, page, word, next = null, click, boxes = null } = {}) {
     if (!Number.isInteger(page) || page < 1 || !word ||
         ![word.left, word.top, word.right, word.bottom, click?.x, click?.y].every(Number.isFinite) ||
         !(word.right > word.left && word.bottom > word.top)) return null;
@@ -2547,42 +2565,72 @@ export class CanonicalRenderer {
         const file = sheet.inputs.get(Number(tag));
         return file ? { file: this.#logicalInputPath(cur, file), line: Number(line) } : null;
       };
-      // (a baseline lies in the lower half of the word's box)
-      const lower = word.top + (word.bottom - word.top) / 2;
-      const end = Number.isFinite(next?.left) && next.left > word.right ? next.left : word.right;
-      const stack = [], before = [], after = [];
-      let pageBreak, typeset = false;
+      // (a baseline lies in the lower half of a word's box)
+      const lower = box => box.top + (box.bottom - box.top) / 2;
+      // (the sheet's boxes as a tree, `[` a vbox, `(` an hbox, each with
+      // the records it holds directly; a void box holds nothing)
+      const sheetRoot = { kind: '[', parent: null, children: [] }, stack = [sheetRoot], records = [];
+      let pageBreak;
       for (const row of sheet.lines) {
         if (row === ')' || row === ']') {
-          stack.pop();
+          if (stack.length > 1) stack.pop();
           continue;
         }
         const box = /^([[(hv])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+):(-?\d+),(-?\d+),(-?\d+)$/.exec(row);
         if (box) {
           const [, kind, tag, line] = box, [h, v, width, height, depth] = box.slice(4).map(Number);
           if (pageBreak === undefined) pageBreak = location(tag, line);
-          if (kind === '(') {
+          if (kind === '(' || kind === '[') {
             const corners = [shown(h, v - height), shown(h + width, v + depth)];
-            stack.push({
+            const node = {
+              kind, parent: stack.at(-1), children: [], baseline: shown(h, v).y,
               left: Math.min(corners[0].x, corners[1].x), right: Math.max(corners[0].x, corners[1].x),
               top: Math.min(corners[0].y, corners[1].y), bottom: Math.max(corners[0].y, corners[1].y),
-            });
-          } else if (kind === '[') stack.push(null); // (what a vbox holds directly is vertical)
+            };
+            node.parent.children.push(node);
+            stack.push(node);
+          }
           continue;
         }
         const record = /^([xg$])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+)$/.exec(row);
-        const holder = stack.at(-1);
-        if (!record || !holder) continue;
+        if (!record) continue;
         const at = shown(Number(record[4]), Number(record[5]));
-        if (!(at.y >= lower && at.y <= word.bottom + tolerance)) continue;
-        if (!(click.x >= holder.left && click.x <= holder.right && click.y >= holder.top && click.y <= holder.bottom)) continue;
-        if (record[1] === 'x') {
-          if (at.x > word.left + tolerance && at.x <= word.right + tolerance) typeset = true;
-          continue;
+        records.push({ kind: record[1], tag: record[2], line: record[3], x: at.x, y: at.y, holder: stack.at(-1) });
+      }
+      // (glyph runs that end inside a word on its baseline)
+      const endsIn = (record, box) => record.kind === 'x' && record.x > box.left + tolerance &&
+        record.x <= box.right + tolerance && record.y >= lower(box) && record.y <= box.bottom + tolerance;
+      const holds = (node, point) => point.x >= node.left && point.x <= node.right && point.y >= node.top && point.y <= node.bottom;
+      // (the line of a box: the innermost hbox of a vbox around it)
+      const linesOf = new Map();
+      const lineOf = (node) => {
+        if (!linesOf.has(node)) {
+          let line = null;
+          for (let at = node; at?.parent && !line; at = at.parent) if (at.kind === '(' && at.parent.kind === '[') line = at;
+          linesOf.set(node, line);
         }
-        const here = { x: at.x, at: location(record[2], record[3]) };
-        if (Math.abs(at.x - word.left) <= tolerance) before.push(here);
-        else if (at.x > word.right - tolerance && at.x <= end + tolerance) after.push(here);
+        return linesOf.get(node);
+      };
+      let typeset = false;
+      const lines = new Set();
+      for (const record of records) {
+        if (record.holder.kind !== '(' || !holds(record.holder, click) || !endsIn(record, word)) continue;
+        typeset = true;
+        lines.add(lineOf(record.holder));
+      }
+      const line = lines.size === 1 ? [...lines][0] : null;
+      const nearby = line && Array.isArray(boxes) ? this.#copyLineWords({ line, word, boxes, records, lineOf, endsIn, lower }) : null;
+      const right = nearby?.next ?? (nearby ? null : next);
+      const end = Number.isFinite(right?.left) && right.left > word.right ? right.left
+        : nearby ? Math.max(word.right, line.right) : word.right;
+      const before = [], after = [];
+      for (const record of records) {
+        const holder = record.holder;
+        if (record.kind === 'x' || holder.kind !== '(') continue; // (what a vbox holds directly is vertical)
+        if (!(record.y >= lower(word) && record.y <= word.bottom + tolerance) || !holds(holder, click)) continue;
+        const here = { x: record.x, at: location(record.tag, record.line) };
+        if (Math.abs(record.x - word.left) <= tolerance) before.push(here);
+        else if (record.x > word.right - tolerance && record.x <= end + tolerance) after.push(here);
       }
       // (the first space after the word: what follows it, as a \newblock or
       // \quad read on the next line, ends further on)
@@ -2592,12 +2640,108 @@ export class CanonicalRenderer {
         before: before.map(item => item.at),
         after: after.filter(item => item.x <= first + tolerance).map(item => item.at),
         pageBreak: pageBreak ?? null,
+        ...(Array.isArray(boxes) && { words: nearby?.words ?? null }),
       };
     } catch {
       return null;
     } finally {
       this.#releaseGeneration(cur);
     }
+  }
+
+  /** copyLineEvidence's `words` around `word` on `line` (an hbox of the
+   * sheet's tree), and `next`, the box printed after the word on its line. */
+  #copyLineWords({ line, word, boxes, records, lineOf, endsIn, lower }) {
+    const tolerance = 0.5;
+    // (glyph runs by the whole point below them, to find those in a box)
+    const glyphs = new Map();
+    for (const record of records) {
+      if (record.kind !== 'x' || record.holder.kind !== '(') continue;
+      const key = Math.floor(record.y);
+      if (!glyphs.has(key)) glyphs.set(key, []);
+      glyphs.get(key).push(record);
+    }
+    const runsIn = (box) => {
+      const found = [];
+      for (let key = Math.floor(lower(box)); key <= Math.floor(box.bottom + tolerance); key += 1) {
+        for (const record of glyphs.get(key) ?? []) if (endsIn(record, box)) found.push(record);
+      }
+      return found;
+    };
+    // (the hbox in the line that holds a glyph run, or the line itself)
+    const partOf = (holder, at) => {
+      let part = holder;
+      while (part !== at && part.parent !== at) part = part.parent;
+      return part;
+    };
+    const height = box => box.bottom - box.top;
+    const middle = values => values.sort((a, b) => a - b)[Math.floor((values.length - 1) / 2)];
+    // A line's boxes in order: its words ({ box, part }) and what is printed
+    // on its baseline (in the lower half of the box) but set elsewhere
+    // ({ box, other: true }).
+    const row = (at) => {
+      const entries = [];
+      for (const box of boxes) {
+        if (!(box.right > at.left - tolerance && box.left < at.right + tolerance &&
+              box.bottom > at.top - tolerance && box.top < at.bottom + tolerance)) continue;
+        const runs = runsIn(box), mine = runs.filter(record => lineOf(record.holder) === at);
+        const parts = new Set(mine.map(record => partOf(record.holder, at)));
+        const part = parts.has(at) ? at : parts.size === 1 ? [...parts][0] : null;
+        if (mine.length && mine.length === runs.length && part &&
+            mine.every(record => Math.abs(record.y - at.baseline) <= height(box) / 2)) entries.push({ box, part });
+        else if (mine.length || at.baseline >= lower(box) && at.baseline <= box.bottom + tolerance &&
+                 (box.left + box.right) / 2 >= at.left - tolerance && (box.left + box.right) / 2 <= at.right + tolerance) {
+          entries.push({ box, other: true });
+        }
+      }
+      entries.sort((a, b) => a.box.left - b.box.left);
+      const own = entries.filter(entry => !entry.other);
+      const gaps = own.slice(1).map((entry, index) => entry.box.left - own[index].box.right);
+      const size = own.length ? middle(own.map(entry => height(entry.box))) : 0;
+      return { at, entries, own, size, widest: Math.max(size, 3 * (gaps.length ? middle(gaps) : 0)) };
+    };
+    const clicked = row(line), rows = [clicked];
+    if (!clicked.own.some(entry => entry.box === word)) return null;
+    // (up to two lines of the same vbox each side, of the same size and a
+    // line apart, nothing but space between)
+    const siblings = line.parent.children, index = siblings.indexOf(line);
+    for (const side of [-1, 1]) {
+      for (let k = index + side, last = clicked; Math.abs(k - index) <= 2; k += side) {
+        const sibling = siblings[k];
+        if (sibling?.kind !== '(') break;
+        const next = row(sibling);
+        const size = Math.max(next.size, last.size);
+        if (!next.own.length || Math.abs(next.size - last.size) > size / 8 ||
+            Math.abs(sibling.baseline - last.at.baseline) > 1.6 * size) break;
+        if (side < 0) rows.unshift(next);
+        else rows.push(next);
+        last = next;
+      }
+    }
+    const zero = rows.indexOf(clicked);
+    const words = [];
+    let cut = true;
+    rows.forEach((item, place) => {
+      let before = null;
+      for (const entry of item.entries) {
+        if (entry.other) {
+          cut = true;
+          continue;
+        }
+        const apart = before && (before.part !== item.at && entry.part !== item.at && before.part !== entry.part ||
+          entry.box.left - before.box.right > item.widest);
+        words.push({ box: entry.box, row: place - zero, first: entry === item.own[0], last: entry === item.own.at(-1),
+          cut: cut || !!apart });
+        cut = false;
+        before = entry;
+      }
+    });
+    let from = words.findIndex(item => item.box === word), to = from;
+    while (from > 0 && !words[from].cut) from -= 1;
+    while (to + 1 < words.length && !words[to + 1].cut) to += 1;
+    const after = clicked.entries.find(entry => entry.box.left > word.left && entry.box !== word);
+    return { words: words.slice(from, to + 1).map(({ box, row, first, last }) => ({ box, row, first, last })),
+      next: after?.box ?? null };
   }
 
   /** Map a source position into the latest canonical PDF.  Direct editing
