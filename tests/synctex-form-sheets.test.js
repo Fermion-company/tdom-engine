@@ -589,11 +589,91 @@ const LIBRARY_BIB = `@book{review,
 
 @preamble{ "\\noindent All references use the revised field nomenclature.\\par" }
 `;
+// Astra r19. The [...] of \twocolumn is set when TeX reads its `]`, so every
+// space in it names line 10, and lines 4 and 10 both print "The upstream
+// station recorded the".
+const FRONT_MATTER = String.raw`\documentclass[twocolumn]{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\twocolumn[\noindent The upstream station recorded the first peak.
+Both survey teams were on site before noon.
+The field crew checked the calibration at the bridge.
+They repeated the measurement after the storm.
+All times were recorded in the field log.
+The second wave arrived shortly before sunset.
+The upstream station recorded the second peak.]
+\noindent\textbf{Methods.} Discharge was measured from the footbridge.
+\end{document}
+`;
+// Both arguments of a macro are read before either is set: every space names
+// line 10, the end of the second.
+const PAIRED = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\newcommand{\surveyreadings}[2]{\noindent #1\par\noindent #2\par}
+\begin{document}
+\surveyreadings{The upstream station recorded the first peak.
+Both observers signed the morning register.}
+{The evening crew repeated the measurements before the gate closed.
+The samples remained at the site until the van arrived.
+The team returned to the bridge before dusk.
+The upstream station recorded the second peak.}
+\end{document}
+`;
+// Line 4 spells café with an accent command, line 10 in Unicode: both print
+// "The café staff recorded the".
+const WITNESS = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\begin{document}
+\noindent\textit{The caf\'e staff recorded the first incident.
+A delivery driver had left the side door open.
+Two witnesses saw the crate fall from the trolley.
+The manager took their statements that morning.
+The damaged goods were removed before lunch.
+Later that afternoon a second delivery arrived.
+The café staff recorded the second incident.}
+\end{document}
+`;
+// A \label inside line 5's sentence, and a macro of the project in line 6's.
+const LABELS = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\pagestyle{empty}
+\begin{document}
+\noindent\textit{The upstream station\label{first-reading} recorded the first peak.\\
+The fitted curves agreed within the sampling error.\\
+The upstream station recorded the second peak.}
+
+Both results are reported in the table.
+\end{document}
+`;
+const SITE_MACRO = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\newcommand{\site}{upstream}
+\pagestyle{empty}
+\begin{document}
+\noindent\emph{The \site{} station recorded the first peak.\\
+The discharge remained steady through the evening.\\
+Both gauges were checked before the next reading.\\
+The upstream station recorded the second peak.}
+
+The measurements are archived in the field log.
+\end{document}
+`;
 const times = (n, line) => Array(n).fill(line);
 // [name, source, the line of each word printed on page 1 (null: none, no
 // answer may be given), [index, text] of words that are taken, Astra's
 // clicks [x, y, line (null: none)]]
 const PRINTED = [
+  ['front-matter.tex', FRONT_MATTER, [...times(7, 4), ...times(8, 5), ...times(9, 6), ...times(7, 7), ...times(8, 8),
+    ...times(7, 9), ...times(7, 10), ...times(8, 11), null],
+    [[47, 'upstream'], [54, 'Discharge']], [[151.561643, 127.6566355, 4]]],
+  ['paired.tex', PAIRED, [...times(7, 5), ...times(7, 6), ...times(10, 7), ...times(11, 8), ...times(8, 9),
+    ...times(7, 10), null], [], []],
+  ['witness.tex', WITNESS, [...times(7, 4), ...times(9, 5), ...times(9, 6), ...times(7, 7), ...times(7, 8),
+    ...times(7, 9), ...times(7, 10), null], [], [[185.9074765, 130.605598, 4]]],
+  ['labels.tex', LABELS, [...times(7, 5), ...times(8, 6), ...times(7, 7), ...times(7, 9)],
+    [[16, 'upstream'], [23, 'results']], []],
+  ['site-macro.tex', SITE_MACRO, [...times(7, 6), ...times(7, 7), ...times(8, 8), ...times(7, 9), ...times(8, 11)],
+    [[30, 'measurements']], []],
   ['caption.tex', CAPTION, [null, null, ...times(7, 7), ...times(7, 8), ...times(6, 10)],
     [[10, 'downstream'], [17, 'graph']], [[289.185184, 170.8966355, 7]]],
   ['index-end.tex', INDEX_END, [7, 7, ...times(7, 8), 9, ...times(7, 11)],
@@ -606,12 +686,13 @@ const PRINTED = [
     [[2, 'instruments']], [[183.2524325, 164.3816355, null]]],
 ];
 
-// Astra r13, r16: an answer of the copy is taken only where the copy shows
-// a line of a .tex file of the project printed the clicked word there, with
-// a space recorded on each side in an hbox that holds the click, and the
-// words around it stand on that line and not in another line of a group
-// closing on it. Every word on page 1 is clicked: it opens the line it comes
-// from, or nothing.
+// Astra r13, r16, r19: an answer of the copy is taken only where the copy
+// shows a line of a .tex file of the project printed the clicked word there,
+// with a space recorded on each side in an hbox that holds the click, and
+// the words around it stand on that line and on no other line of its
+// paragraph (with every [...] and {...} that opens or closes in it), all of
+// whose lines can be compared with the printed words. Every word on page 1
+// is clicked: it opens the line it comes from, or nothing.
 test('an answer of the copy is taken only where the copy shows its line printed the word', { ...toolsOpts, timeout: 480_000 }, async (t) => {
   const project = dirFor(t, 'tdom-form-sheets-project-');
   writeFileSync(path.join(project, 'letterhead.tex'), LETTERHEAD);

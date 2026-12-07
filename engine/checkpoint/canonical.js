@@ -2421,8 +2421,10 @@ export class CanonicalRenderer {
   /** Reverse-map a point in the latest canonical PDF. This is used only
    * when the structured SVG has no data-src target (opaque/canonical-only
    * pages), so SyncTeX adds no work to the typing path. Public x/y are always
-   * canonical SVG (displayed, top-left) coordinates. */
-  async reverseSync({ page, x, y, id = null } = {}) {
+   * canonical SVG (displayed, top-left) coordinates. `beforeCopy`, when
+   * given, is asked before the copy without form sheets is: false keeps the
+   * answer outside the project (the caller would not take the copy's). */
+  async reverseSync({ page, x, y, id = null, beforeCopy = null } = {}) {
     if (![page, x, y].every(Number.isFinite) || page < 1) return null;
     const cur = this.#acquireGeneration(id);
     if (!cur) return null;
@@ -2450,12 +2452,12 @@ export class CanonicalRenderer {
       // written, and a page without forms pays nothing more (#149, Astra r10).
       if (!hit || this.#projectSourceFile(hit.file)) return hit;
       const pages = await this.#reverseSyncPdf(cur);
-      if (pages === cur.pdf) return hit;
+      if (pages === cur.pdf || beforeCopy && !await beforeCopy()) return hit;
       const again = await ask(pages);
       // (marked: the copy has no record of a word a form draws and answers
       // with whatever holds the point, so the click handler takes the answer
       // only where the copy shows the line printed the word there, server.js
-      // /synctex and copyLineEvidence; Astra r11–r16)
+      // /synctex and copyLineEvidence; Astra r11–r19)
       return again && this.#projectSourceFile(again.file) ? { ...again, viaCopy: true } : hit;
     } catch {
       return null;

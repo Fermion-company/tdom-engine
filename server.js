@@ -2681,8 +2681,9 @@ async function wordsAtPaperPoint({ renderer, page, x, y, id }) {
   };
 }
 // The printed word at a point on the canonical paper (as wordsAtPaperPoint
-// finds it), the word printed after it and the boxes of its printed line in
-// order (`line[at]` is the word).
+// finds it), the word printed after it, the boxes of its printed line in
+// order (`line[at]` is the word), and up to two printed lines above and below
+// it (`above`, nearest first; `below`).
 async function printedWordAt({ renderer, page, x, y, id }) {
   const boxes = (await renderer.pageTextBoxes(id).catch(() => null))?.[page - 1];
   if (!Array.isArray(boxes)) return null;
@@ -2692,74 +2693,197 @@ async function printedWordAt({ renderer, page, x, y, id }) {
   const height = Math.max(1, word.bottom - word.top);
   const line = boxes.filter((box) => Math.abs(mid(box) - mid(word)) < height / 2).sort((a, b) => a.left - b.left);
   const at = line.indexOf(word);
-  return { word, next: line[at + 1] ?? null, line, at };
+  const rows = (side) => {
+    const found = [];
+    for (const box of boxes.filter((box) => !line.includes(box) && side * (mid(box) - mid(word)) > 0)
+      .sort((a, b) => side * (mid(a) - mid(b)))) {
+      const row = found.at(-1);
+      if (row && Math.abs(mid(box) - mid(row[0])) < Math.max(1, row[0].bottom - row[0].top) / 2) row.push(box);
+      else if (found.length < 2) found.push([box]);
+      else break;
+    }
+    return found.map((row) => row.sort((a, b) => a.left - b.left));
+  };
+  return { word, next: line[at + 1] ?? null, line, at, above: rows(-1), below: rows(1) };
 }
-// A source line as syncSourceWords reads it, with its group braces between
-// the words: [{ word } | { brace: +1 | -1 }] in order (`\{`, `\}` and the
-// braces of a comment are not groups).
-const syncSourceItems = (text) => {
+// How copyConfirms reads the control sequences of a source line:
+// - 'text': prints its arguments as they stand (\textit{…}, \fbox{…});
+// - 'none': prints nothing and takes no argument (\noindent, \newpage);
+// - n: prints nothing of its first n arguments, nor of a [...] before or
+//   after them (\label{…}, \index{…}, \rule{…}{…}, \parbox{width}{…});
+// - 'mark': prints something of its own there that the line does not spell
+//   (a caption's "Figure 1:", an item's label, a footnote's mark), standing
+//   for up to three printed words; 'insert' (\input, the bibliography) for
+//   any number, never the clicked word (they have their own files' lines).
+// Anything else prints what the line cannot tell: an accent or \ss, \cite,
+// \ref, a macro of the project, math (Astra r19: `caf\'e` read as "cafe"
+// hid the line that printed "café"). A control symbol that prints a sign
+// (`\%`, `\&`) is read as the sign, one that prints a space as a space.
+const syncCopyCommands = new Map([
+  ...'text textit textbf textsl textsc texttt textrm textsf textup textmd textnormal emph underline mbox fbox twocolumn'
+    .split(' ').map((name) => [name, 'text']),
+  ...('noindent indent par newline linebreak nolinebreak pagebreak nopagebreak newpage clearpage cleardoublepage ' +
+    'quad qquad enspace enskip thinspace smallskip medskip bigskip centering raggedright raggedleft normalfont ' +
+    'itshape bfseries mdseries upshape slshape scshape sffamily rmfamily ttfamily em tiny scriptsize footnotesize ' +
+    'small normalsize large Large LARGE huge Huge relax protect hfill vfill hfil vfil break allowbreak null strut ' +
+    'newblock ldots dots textendash textemdash onecolumn').split(' ').map((name) => [name, 'none']),
+  ...'label index glossary nocite vspace hspace pagestyle thispagestyle bibliographystyle parbox textcolor colorbox end'
+    .split(' ').map((name) => [name, 1]),
+  ['rule', 2],
+  ...'caption item footnote section subsection subsubsection paragraph subparagraph chapter part'
+    .split(' ').map((name) => [name, 'mark']),
+  ...'input include bibliography'.split(' ').map((name) => [name, 'insert']),
+]);
+// (environments: what \begin{name} reads after the name, printing none of it)
+const syncCopyEnvironments = new Map([
+  ...'document center flushleft flushright quote quotation verse itemize enumerate description abstract'
+    .split(' ').map((name) => [name, 0]),
+  ...'figure figure* table table*'.split(' ').map((name) => [name, 0]),
+  ['tabular', 1], ['tabular*', 2], ['tabularx', 2], ['array', 1], ['minipage', 1],
+]);
+// A source line as copyConfirms reads it: [{ word } | { brace: ±1 } |
+// { bracket: ±1 } | { mark: up to how many printed words } | { unsure }] in
+// order (words as syncSourceWords reads them; `\{`, `\}` and the braces of a
+// comment are not groups).
+const syncCopyItems = (text) => {
   const line = String(text ?? '').replace(/(^|[^\\])%.*$/, '$1');
   const items = [];
-  let from = 0;
-  for (const match of line.matchAll(/\\(?:[A-Za-z@]+|.)|[{}]/g)) {
-    if (match[0] !== '{' && match[0] !== '}') continue;
-    items.push(...syncSourceWords(line.slice(from, match.index)).map((word) => ({ word })),
-      { brace: match[0] === '{' ? 1 : -1 });
-    from = match.index + 1;
+  let plain = '';
+  const flush = () => {
+    items.push(...syncSourceWords(plain).map((word) => ({ word })));
+    plain = '';
+  };
+  // (the end of the group at `at`, `{…}` or `[…]` with nested braces, or -1)
+  const groupEnd = (at) => {
+    const close = line[at] === '[' ? ']' : '}';
+    for (let i = at + 1, depth = 0; i < line.length; i += 1) {
+      if (line[i] === '\\') { i += 1; continue; }
+      if (line[i] === '{') depth += 1;
+      else if (line[i] === '}' && depth > 0) depth -= 1;
+      else if (line[i] === close && depth === 0) return i + 1;
+    }
+    return -1;
+  };
+  const spaces = (at) => { while (at < line.length && /\s/.test(line[at])) at += 1; return at; };
+  // (past `count` {…} arguments with any […] before them, and after them
+  // where `trailing`; -1 where one does not close on the line)
+  const skipArguments = (at, count, trailing = false) => {
+    for (let i = spaces(at); ;) {
+      if (line[i] === '[' && (count > 0 || trailing) || line[i] === '{' && count > 0) {
+        if (line[i] === '{') count -= 1;
+        const end = groupEnd(i);
+        if (end < 0) return -1;
+        i = spaces(end);
+        continue;
+      }
+      return count > 0 ? -1 : i;
+    }
+  };
+  // (what follows is read on: an unsure item only keeps a match from
+  // crossing it, and a line with one is not compared at all)
+  const unsure = (at) => { flush(); items.push({ unsure: true }); return at; };
+  const past = (at, end) => end < 0 ? unsure(at) : end;
+  for (let i = 0; i < line.length;) {
+    const c = line[i];
+    if (c === '$') {
+      const close = line.indexOf('$', line[i + 1] === '$' ? i + 2 : i + 1);
+      i = unsure(close < 0 ? line.length : close + (line[close + 1] === '$' ? 2 : 1));
+      continue;
+    }
+    if (c === '{' || c === '}' || c === '[' || c === ']') {
+      flush();
+      items.push(c === '{' || c === '}' ? { brace: c === '{' ? 1 : -1 } : { bracket: c === '[' ? 1 : -1 });
+      i += 1;
+      continue;
+    }
+    if (c !== '\\') { plain += c; i += 1; continue; }
+    const name = /^[A-Za-z@]+\*?/.exec(line.slice(i + 1))?.[0];
+    if (!name) {
+      const symbol = line[i + 1] ?? '';
+      i += 2;
+      if (symbol === '\\') {
+        flush();
+        if (line[i] === '*') i += 1;
+        const at = spaces(i);
+        if (line[at] === '[') i = past(i, groupEnd(at));
+      } else if (' ,;:!'.includes(symbol) || symbol === '') plain += ' ';
+      else if (!'%&#_$/-@'.includes(symbol)) i = unsure(i);
+      continue;
+    }
+    i += 1 + name.length;
+    const bare = name.replace(/\*$/, '');
+    const kind = bare === 'begin' ? 'begin' : syncCopyCommands.get(bare);
+    flush();
+    if (kind === 'none') plain += ' ';
+    else if (typeof kind === 'number') i = past(i, skipArguments(i, kind));
+    else if (kind === 'mark') {
+      items.push({ mark: 3 });
+      i = past(i, skipArguments(i, 0, true));
+    } else if (kind === 'insert') {
+      items.push({ mark: Infinity });
+      i = past(i, skipArguments(i, 1));
+    } else if (kind === 'begin') {
+      const at = spaces(i), end = line[at] === '{' ? groupEnd(at) : -1;
+      const more = end < 0 ? undefined : syncCopyEnvironments.get(line.slice(at + 1, end - 1).trim());
+      i = more === undefined ? unsure(i) : past(end, skipArguments(end, more, true));
+    } else if (kind !== 'text') i = unsure(i);
   }
-  items.push(...syncSourceWords(line.slice(from)).map((word) => ({ word })));
+  flush();
   return items;
 };
-// The places in source lines (`lines`, [{ line, text }] in order) where the
-// printed words `context` (syncWord, the clicked one at `at`) stand in that
-// order, as syncSourceWords reads the lines. For each: the source lines the
-// clicked word is on, whether it starts its line, and the lines where the
-// groups around it close (as far as `lines` go). Japanese is set without
-// spaces, also across source lines, so two words join without a gap where
-// either is CJK; elsewhere a context word must be a whole source word.
-const syncCjk = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u;
-function syncContextPlaces(lines, context, at) {
-  const join = (words) => {
-    const chars = [], owner = [];
-    words.forEach((word, index) => {
-      const glyphs = [...word];
-      if (chars.length && !syncCjk.test(chars.at(-1)) && !syncCjk.test(glyphs[0])) { chars.push(' '); owner.push(-1); }
-      for (const glyph of glyphs) { chars.push(glyph); owner.push(index); }
-    });
-    return { chars, owner };
-  };
-  const items = lines.flatMap(({ line, text }) => {
+// The words of source lines (`lines`, [{ line, items }] in order, items as
+// syncCopyItems reads them) as syncContextPlaces matches them: a run of
+// letters other than Japanese is one unit, a Japanese character is one
+// (Japanese is set without spaces, also across source lines, so a printed
+// word may start or end inside a source word; any other must be a whole
+// one). `opens`: the unit starts the first word of its line.
+const syncUnits = (word) => word.match(/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]|[^\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]+/gu) ?? [];
+function syncCopyStream(lines) {
+  const units = [];
+  for (const { line, items } of lines) {
     let first = true;
-    return syncSourceItems(text).map((item) => {
-      if (!item.word) return { ...item, line };
-      const opens = first;
+    for (const item of items) {
+      if (item.mark) units.push({ mark: item.mark, line });
+      else if (item.unsure) units.push({ unsure: true, line });
+      else if (item.word) syncUnits(item.word).forEach((unit, index) => units.push({ unit, line, opens: first && !index }));
+      else continue;
       first = false;
-      return { ...item, line, opens };
-    });
-  });
-  const tokens = items.flatMap((item, index) => item.word ? [{ ...item, index }] : []);
-  const source = join(tokens.map((token) => token.word)), printed = join(context);
-  const edge = (glyph) => glyph === undefined || glyph === ' ' || syncCjk.test(glyph);
-  const places = [];
-  for (let start = 0; start + printed.chars.length <= source.chars.length; start += 1) {
-    if (!printed.chars.every((glyph, i) => source.chars[start + i] === glyph)) continue;
-    const end = start + printed.chars.length;
-    if (!syncCjk.test(printed.chars[0]) && !edge(source.chars[start - 1])) continue;
-    if (!syncCjk.test(printed.chars.at(-1)) && !edge(source.chars[end])) continue;
-    const word = printed.owner.flatMap((owner, i) => owner === at ? [start + i] : []);
-    const first = tokens[source.owner[word[0]]];
-    const closes = [];
-    for (let i = first.index + 1, depth = 0, least = 0; i < items.length; i += 1) {
-      depth += items[i].brace ?? 0;
-      if (depth < least) closes.push(items[i].line);
-      least = Math.min(least, depth);
     }
-    places.push({
-      lines: [...new Set(word.map((i) => tokens[source.owner[i]].line))],
-      opens: first.opens && (word[0] === 0 || source.owner[word[0] - 1] !== source.owner[word[0]]),
-      closes,
-    });
   }
+  return units;
+}
+// The places in the source units where the printed words `context`
+// (syncWord, the clicked one at `at`) stand in that order (a mark stands for
+// as many printed words as it may; nothing matches across an unsure item).
+// For each: the source lines of the clicked word, whether it starts its
+// line, and whether a mark stands for it.
+function syncContextPlaces(units, context, at) {
+  // (a run of other letters is one unit, so it matches only a whole one)
+  const printed = context.flatMap((word, index) => syncUnits(word).map((unit) => ({ unit, clicked: index === at })));
+  const places = [];
+  // (from printed unit i at source unit j; `hold`: the source units the
+  // clicked word's units went to)
+  const match = (i, j, hold) => {
+    if (i === printed.length) {
+      places.push({ lines: [...new Set(hold.map((k) => units[k].line))], marked: hold.some((k) => units[k].mark),
+        opens: !!units[hold[0]]?.opens });
+      return;
+    }
+    const source = units[j];
+    if (!source || source.unsure) return;
+    if (source.mark) {
+      for (let n = 0; n <= source.mark && i + n <= printed.length; n += 1) {
+        const took = printed.slice(i, i + n).some((unit) => unit.clicked) ? [j] : [];
+        // (what \input or the bibliography inserts has its own file's lines,
+        // never the line of the clicked word)
+        if (took.length && source.mark === Infinity) break;
+        match(i + n, j + 1, [...hold, ...took]);
+      }
+      return;
+    }
+    if (source.unit === printed[i].unit) match(i + 1, j + 1, printed[i].clicked ? [...hold, j] : hold);
+  };
+  if (printed.length) for (let j = 0; j < units.length; j += 1) match(0, j, []);
   return places;
 }
 async function refineSyncHitByWords({ renderer, page, id, hit, context, resolveFile, sourceLine = activeSourceLine }) {
@@ -3722,20 +3846,28 @@ const server = http.createServer(async (req, res) => {
         if (reply !== null) return reply;
       }
 
-      const hit = await renderer.reverseSync(point);
+      const outside = () => json(res, { error: 'source location is outside the project' }, 404);
+      // (what the copy records at the clicked word, read from its cached
+      // sheet before the copy is asked: a click it cannot answer costs no
+      // more lookups, Astra r19)
+      let copied = null;
+      const hit = await renderer.reverseSync({ ...point, beforeCopy: async () => {
+        const printed = await printedWordAt(point);
+        if (!syncWord(printed?.word.text)) return false;
+        const evidence = await renderer.copyLineEvidence({ id, page, word: printed.word, next: printed.next, click: { x, y } });
+        if (!evidence?.typeset || !evidence.before.length || !evidence.after.length) return false;
+        const at = resolveFile(evidence.after[0].file), line = evidence.after[0].line;
+        if (!at || at !== root && !/\.tex$/i.test(at)) return false;
+        const named = item => !!item && resolveFile(item.file) === at && item.line === line;
+        if (!evidence.after.every(named) || named(evidence.pageBreak)) return false;
+        copied = { printed, evidence, file: at, line };
+        return true;
+      } });
       if (invalidPaper()) return unavailable();
       if (!hit) return json(res, { error: 'source location not found' }, 404);
-      const anchors = await renderer.forwardSyncAll({ file: hit.file, line: hit.line, column: hit.column, id });
-      if (invalidPaper()) return unavailable();
-      const distance = ({ box }) => {
-        const dx = x < box.left ? box.left - x : x > box.right ? x - box.right : 0;
-        const dy = y < box.top ? box.top - y : y > box.bottom ? y - box.bottom : 0;
-        return dx * dx + dy * dy;
-      };
-      const anchor = anchors.filter(item => item.page === page).sort((a, b) => distance(a) - distance(b))[0] ??
-        anchors[0] ?? null;
-      const file = resolveFile(hit.file);
-      const outside = () => json(res, { error: 'source location is outside the project' }, 404);
+      // (an answer outside the project, where the copy was not asked or
+      // answered outside too, is no answer, as before the copy)
+      if (!resolveFile(hit.file) && path.resolve(hit.file) !== bibliography) return outside();
       // An answer of the SyncTeX copy without form sheets (canonical.js
       // reverseSync, `viaCopy`) is taken only where the copy shows that a
       // line of a .tex file of the project printed the clicked word where it
@@ -3751,55 +3883,133 @@ const server = http.createServer(async (req, res) => {
       //   it on; before such a word that is the end of the line before),
       // - that line is not the line the page broke at (all the output routine
       //   sets gets that line: a running head or foot, as text or form),
-      // - and the printed words around the click (two each side, on its
-      //   printed line) stand in the source paragraph of that line on that
-      //   line, and at no place on another line inside a group that closes on
-      //   it. TeX sets an argument (a caption, a footnote, a \parbox) when it
-      //   reads its closing brace, and gives every space in it that line; the
-      //   words decide which of its lines printed the word, or no answer.
-      // Astra r11–r16: a letterhead drawn by a form got \newpage, a body line
+      // - and the printed words around the click stand on that line, at no
+      //   place on another line of its source paragraph (from blank line to
+      //   blank line, widened to every group, {…} or […], that opens or closes
+      //   in it). TeX sets an argument (a caption, a footnote, a \parbox, the
+      //   [...] of \twocolumn, both arguments of a macro) when it has read all
+      //   of it, and gives every space in it the line it ends on; the words
+      //   decide which of its lines printed the word, or no answer. The words
+      //   are the clicked one and two on each side on its printed line, and
+      //   more, one side then the other, while they stand at more than one
+      //   place (from up to two printed lines above and below, a word
+      //   hyphenated at a line's end joined again, at most 40 words; a word
+      //   that stands nowhere ends that side). A paragraph with a line the
+      //   words cannot be compared with (an accent, \cite, a macro of the
+      //   project, math: syncCopyItems) is no answer, unless that line is the
+      //   answer's.
+      // Astra r11–r19: a letterhead drawn by a form got \newpage, a body line
       // naming it too, or a bibliography entry; a running head typed in
       // \fancyhead got the line breaking the page; a word got the line before
       // it where the same words were printed (a hyphenated word, the end of
       // a paragraph after \index or \label, another sentence of the same
-      // caption); a click between two lines got the line above.
-      const copyConfirms = async (target, sourceAt) => {
-        if (target.file !== root && !/\.tex$/i.test(target.file)) return false;
-        const printed = await printedWordAt(point);
-        const word = syncWord(printed?.word.text);
-        if (!word) return false;
-        const evidence = await renderer.copyLineEvidence({ id, page, word: printed.word, next: printed.next, click: { x, y } });
-        if (!evidence?.typeset || !evidence.before.length || !evidence.after.length) return false;
+      // caption, of \twocolumn[...], of the other argument of a macro, a
+      // sentence spelling café as caf\'e); a click between two lines got the
+      // line above.
+      // (source lines as the generation compiled them)
+      const compiledLines = new Map();
+      const sourceLines = (candidate) => {
+        if (!compiledLines.has(candidate)) {
+          compiledLines.set(candidate, renderer.syncSource(id, inputFile(candidate))?.split(/\r\n?|\n/));
+        }
+        return compiledLines.get(candidate);
+      };
+      const sourceLine = (candidate, line) => sourceLines(candidate)?.[line - 1] ?? '';
+      const copyConfirms = (target, text) => {
+        const { printed, evidence } = copied;
         const inFile = item => !!item && resolveFile(item.file) === target.file;
         const named = item => inFile(item) && item.line === target.line;
-        if (!evidence.after.every(named) || named(evidence.pageBreak)) return false;
-        // (the source paragraph, from above every group that closes in it up to
-        // the line: a footnote can hold a blank line)
+        const sourceAt = line => text[line - 1] ?? '';
+        const edge = line => line < 1 || line > text.length || /\\(?:begin|end)\s*\{document\}/.test(sourceAt(line));
         const blank = line => !/\S/.test(sourceAt(line));
+        const items = new Map();
+        const itemsAt = line => {
+          if (!items.has(line)) items.set(line, syncCopyItems(sourceAt(line)));
+          return items.get(line);
+        };
         let first = target.line, last = target.line;
-        for (let open = 0; ; first -= 1) {
-          for (const item of syncSourceItems(sourceAt(first)).reverse()) {
-            open = Math.max(0, open - (item.brace ?? 0));
+        for (let guard = 0; ; guard += 1) {
+          if (guard > 400) return false;
+          while (!edge(first - 1) && !blank(first - 1)) first -= 1;
+          while (!edge(last + 1) && !blank(last + 1)) last += 1;
+          const depth = { brace: 0, bracket: 0 }, least = { brace: 0, bracket: 0 };
+          for (let line = first; line <= last; line += 1) {
+            for (const item of itemsAt(line)) {
+              for (const kind of ['brace', 'bracket']) {
+                if (!item[kind]) continue;
+                depth[kind] += item[kind];
+                least[kind] = Math.min(least[kind], depth[kind]);
+              }
+            }
           }
-          if (first === 1 || !open && blank(first - 1)) break;
+          const up = least.brace < 0 || least.bracket < 0;
+          const down = depth.brace > least.brace || depth.bracket > least.bracket;
+          if (!up && !down) break;
+          if (up && edge(first - 1) || down && edge(last + 1)) return false;
+          if (up) first -= 1;
+          if (down) last += 1;
         }
-        while (!blank(last + 1)) last += 1;
         const lines = [];
-        for (let line = first; line <= last; line += 1) lines.push({ line, text: sourceAt(line) });
-        const near = printed.line.slice(Math.max(0, printed.at - 2), printed.at + 3)
-          .map(box => ({ word: syncWord(box.text), clicked: box === printed.word }))
-          .filter(item => item.word);
-        // (where the words stand and TeX could have read the spaces beside the
-        // clicked one on the line: on it, or in a group it reads to its end
-        // there; every such place must be on the line)
-        const places = syncContextPlaces(lines, near.map(item => item.word), near.findIndex(item => item.clicked))
-          .filter(place => place.lines.includes(target.line) || place.closes.includes(target.line));
-        if (!places.length || places.some(place => place.lines.length !== 1 || place.lines[0] !== target.line)) return false;
+        for (let line = first; line <= last; line += 1) {
+          if (line !== target.line && itemsAt(line).some(item => item.unsure)) return false;
+          lines.push({ line, items: itemsAt(line) });
+        }
+        const units = syncCopyStream(lines);
+        // (the printed words from two lines above to two below, a word
+        // hyphenated at a line's end joined with its rest: row 0 is the
+        // clicked word's line)
+        const words = [];
+        [...printed.above.map((row, k) => [row, -1 - k]).reverse(), [printed.line, 0],
+          ...printed.below.map((row, k) => [row, 1 + k])].forEach(([row, place]) => row.forEach((box, index) => {
+          const word = syncWord(box.text), last = words.at(-1);
+          if (!word) return;
+          if (index === 0 && last?.hyphen && last.to === place - 1) {
+            Object.assign(last, { word: last.word + word, to: place, hyphen: false, clicked: last.clicked || box === printed.word });
+            return;
+          }
+          words.push({ word, from: place, to: place, clicked: box === printed.word,
+            hyphen: index === row.length - 1 && /[-\u2010]$/.test(box.text) });
+        }));
+        const at = words.findIndex(item => item.clicked);
+        const placesOf = (from, to) => syncContextPlaces(units, words.slice(from, to + 1).map(item => item.word), at - from);
+        const settled = found => found.every(place => !place.marked && place.lines.length === 1 && place.lines[0] === target.line);
+        // (two words each side on its own line, then more, from the lines
+        // around it too)
+        let from = at, to = at;
+        while (from > 0 && at - from < 2 && words[from - 1].to >= 0) from -= 1;
+        while (to < words.length - 1 && to - at < 2 && words[to + 1].from <= 0) to += 1;
+        let places = placesOf(from, to);
+        for (let side = 0, open = [true, true]; places.length && !settled(places); side = 1 - side) {
+          if (!open[0] && !open[1]) return false;
+          if (!open[side]) continue;
+          const [wider, further] = side ? [from, to + 1] : [from - 1, to];
+          const next = wider >= 0 && further < words.length && further - wider < 40 ? placesOf(wider, further) : [];
+          if (next.length) [from, to, places] = [wider, further, next];
+          else open[side] = false;
+        }
+        if (!places.length) return false;
         return evidence.before.every(item => named(item) ||
           places.every(place => place.opens) && inFile(item) && item.line < target.line);
       };
+      // (checked before anything else is asked, on the one line the records
+      // after the word name; the refinement below must keep that line)
+      if (hit.viaCopy) {
+        if (path.resolve(hit.file) === bibliography || !copied) return outside();
+        await renderer.syncSourcesFor(id);
+        if (invalidPaper()) return unavailable();
+        if (!copyConfirms(copied, sourceLines(copied.file) ?? [])) return outside();
+      }
+      const anchors = await renderer.forwardSyncAll({ file: hit.file, line: hit.line, column: hit.column, id });
+      if (invalidPaper()) return unavailable();
+      const distance = ({ box }) => {
+        const dx = x < box.left ? box.left - x : x > box.right ? x - box.right : 0;
+        const dy = y < box.top ? box.top - y : y > box.bottom ? y - box.bottom : 0;
+        return dx * dx + dy * dy;
+      };
+      const anchor = anchors.filter(item => item.page === page).sort((a, b) => distance(a) - distance(b))[0] ??
+        anchors[0] ?? null;
+      const file = resolveFile(hit.file);
       if (path.resolve(hit.file) === bibliography) {
-        if (hit.viaCopy) return outside();
         const sources = await renderer.syncSourcesFor(id);
         if (invalidPaper()) return unavailable();
         const text = sources?.get(bibliography);
@@ -3812,26 +4022,14 @@ const server = http.createServer(async (req, res) => {
       if (invalidPaper()) return unavailable();
       if (mapsDisplayedPaper) await renderer.syncSourcesFor(id);
       if (invalidPaper()) return unavailable();
-      const compiledLines = new Map();
-      const sourceLine = (candidate, line) => {
-        if (!compiledLines.has(candidate)) {
-          compiledLines.set(candidate, renderer.syncSource(id, inputFile(candidate))?.split(/\r\n?|\n/));
-        }
-        return compiledLines.get(candidate)?.[line - 1] ?? '';
-      };
       const args = { ...point, hit: { file, line: hit.line }, resolveFile, context,
         ...(mapsDisplayedPaper && { sourceLine }) };
       const refined = await refineSyncHitByWords(args).catch(() => null);
       if (invalidPaper()) return unavailable();
-      // (a `viaCopy` answer: checked on the line after the refinement, as the
-      // generation compiled it)
-      if (hit.viaCopy) {
-        await renderer.syncSourcesFor(id);
-        if (invalidPaper()) return unavailable();
-        const target = { file: refined?.file ?? file, line: refined?.line ?? hit.line };
-        const confirmed = await copyConfirms(target, line => sourceLine(target.file, line));
-        if (invalidPaper()) return unavailable();
-        if (!confirmed) return outside();
+      // (a `viaCopy` answer: the line after the refinement must be the one
+      // checked above)
+      if (hit.viaCopy && ((refined?.file ?? file) !== copied.file || (refined?.line ?? hit.line) !== copied.line)) {
+        return outside();
       }
       if (!behind()) {
         const line = refined?.line ?? hit.line, target = refined?.file ?? file;
