@@ -66,9 +66,15 @@ const MACRO_DEFINITION = /^\\(?:[gex]?def|(?:re|provide|new)command\*?|DeclareRo
 const DECLARING = /^\\(?:newif|let|(?:new|provide)bool(?:ean)?|[gex]?def|(?:re|provide|new)command|DeclareRobustCommand)$/;
 // Every one of those declarations is local to the TeX group it is made in
 // (\newif and the boolean packages \let the name), unless \global or \gdef /
-// \xdef makes it: the group ends with `}`, \endgroup, \egroup or an
-// environment's \end.
+// \xdef makes it. Only what the text shows to be a group is taken as one:
+// \begingroup…\endgroup, \bgroup…\egroup, an environment, and braces that
+// are no macro's argument. Braces after a control sequence, a closing brace,
+// a `]`, a `#1` or an `=` hold an argument (\AtBeginDocument{…},
+// \@ifundefined{…}{…}{…}): whether it is read in a group, later, or not at
+// all is up to the macro, so a declaration in it is taken to last (Astra 17).
 const ASSIGNMENT_PREFIX = /^\\(?:global|long|protected|outer)$/;
+const ARGUMENT = Symbol('argument');
+const AFTER_ARGUMENT_TEXT = /(?:\]|#\d|=)\s*$/;
 // a source that declares an \if… name (only then do its groups matter)
 const DECLARES_IF = /\\(?:newif|(?:new|provide)bool(?:ean)?)(?![A-Za-z@])|\\(?:let|[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*\{?\s*\\if/;
 // An active \ifdefined, \ifprimitive or \ifx reads its operands as they are,
@@ -76,6 +82,29 @@ const DECLARES_IF = /\\(?:newif|(?:new|provide)bool(?:ean)?)(?![A-Za-z@])|\\(?:l
 // Skipped in a false branch, they are tokens like any other, and TeX counts
 // such a conditional as one more level.
 const OPERANDS = new Map([['\\ifdefined', 1], ['\\ifprimitive', 1], ['\\ifx', 2]]);
+// Read, these quote the token after them (\string\ifXeTeX prints the name)
+// and \detokenize its whole braced argument: nothing in them is opened or
+// declared (Astra 17). Skipped in a false branch, they are tokens like any
+// other. (\unexpanded is not one: outside \edef its tokens run.)
+const QUOTES_TOKEN = /^\\(?:string|noexpand|meaning|show)$/;
+
+/** the end of the braced argument at `at` (after spaces), or `at` */
+function bracedEnd(source, at) {
+  const open = at + /^\s*/.exec(source.slice(at))[0].length;
+  if (source[open] !== '{') return at;
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\') i++;
+    else if (c === '%') {
+      const length = source.slice(i).search(LINE_BREAK);
+      if (length < 0) return source.length;
+      i += length;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
+  }
+  return source.length;
+}
 
 /** where the `count` tokens after a control word at `at` end */
 function operandsEnd(source, at, count) {
@@ -108,30 +137,41 @@ function operandsEnd(source, at, count) {
 function printingLines(source) {
   // (a group matters only to a declaration of an \if… name: a source with
   // none is read without its braces)
-  const tokens = DECLARES_IF.test(source) ? /%|\\(?:[A-Za-z@]+|[^\r\n])|[{}]/g : /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
+  const braces = DECLARES_IF.test(source);
+  const tokens = braces ? /%|\\(?:[A-Za-z@]+|[^\r\n])|[{}]/g : /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
   const argument = /^\s*\{\s*([^{}]*?)\s*\}/;
   // names the document has made a conditional (true) or a macro (false) so far
   const declared = new Map();
   const isConditional = name => name.startsWith('\\if') && (declared.get(name) ??
     (IF_PRIMITIVE.test(name) || IF_SWITCH.test(name) || IF_ENGINE.has(name)));
   // the open groups, each with what its local declarations replaced (null
-  // until it makes one)
+  // until it makes one), and the open arguments (ARGUMENT)
   const groups = [];
   const ABSENT = Symbol('absent');
   const declare = (name, conditional, global) => {
-    if (global) for (const saved of groups) saved?.delete(name);
-    else if (groups.length) {
+    // (in an argument, or with no group open, a declaration lasts)
+    if (global || groups.at(-1) === ARGUMENT) {
+      for (const saved of groups) if (saved !== ARGUMENT) saved?.delete(name);
+    } else if (groups.length) {
       const saved = groups[groups.length - 1] ??= new Map();
       if (!saved.has(name)) saved.set(name, declared.has(name) ? declared.get(name) : ABSENT);
     }
     declared.set(name, conditional);
   };
   const endGroup = () => {
-    for (const [name, was] of groups.pop() ?? []) {
+    const saved = groups.pop();
+    if (saved === ARGUMENT) return;
+    for (const [name, was] of saved ?? []) {
       if (was === ABSENT) declared.delete(name);
       else declared.set(name, was);
     }
   };
+  // what the scan read last (to tell an argument's brace from a group's):
+  // where it ended, and whether it was a control sequence that may take
+  // arguments ('cs'), a closed argument ('close'), an environment's \begin
+  // ('env'), or anything else
+  let lastEnd = 0, last = 'other';
+  let quotedEnd = -1; // the end of a \detokenize argument: characters only
   let prefix = false; // a \global prefix waits for its assignment
   let unless = false; // an \unless waits for its conditional
   const parts = [];
@@ -152,9 +192,16 @@ function printingLines(source) {
     };
     const global = prefix, negated = unless;
     prefix = unless = false;
-    if (token === '%') {
+    let kind = 'other';
+    if (start < quotedEnd && token !== '%') {
+      // (\detokenize's argument: its control sequences are characters)
+      if (token.length > 1) hide(start, end);
+    } else if (token === '%') {
       prefix = global;
       unless = negated;
+      // (a comment is no token: what came before it stays the last thing read)
+      const before = braces ? source.slice(lastEnd, start) : '';
+      kind = /\S/.test(before) ? (AFTER_ARGUMENT_TEXT.test(before) ? 'close' : 'other') : last;
       hide(start, lineEnd());
     } else if (isConditional(token)) {
       // (true or false when TeX's choice is known here, else both branches)
@@ -179,15 +226,37 @@ function printingLines(source) {
       hide(start, end);
     } else if (hidden) {
       hide(start, end);
-    } else if (token === '{' || token === '\\begingroup' || token === '\\bgroup') {
-      groups.push(null);
-      if (token !== '{') hide(start, end);
-    } else if (token === '}' || token === '\\endgroup' || token === '\\egroup') {
+    } else if (token === '{') {
+      const before = source.slice(lastEnd, start);
+      const blankLine = /(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)/.test(before);
+      // (an environment's arguments follow its \begin{…} on the same line:
+      // braces on the next line after \begin{document} are a group)
+      const isArgument = !blankLine && (/\S/.test(before) ? AFTER_ARGUMENT_TEXT.test(before)
+        : last === 'env' ? !/[\r\n]/.test(before) : last !== 'other');
+      groups.push(isArgument ? ARGUMENT : null);
+    } else if (token === '}') {
       endGroup();
-      if (token !== '}') hide(start, end);
+      kind = 'close';
+    } else if (token === '\\begingroup' || token === '\\bgroup') {
+      groups.push(null);
+      hide(start, end);
+    } else if (token === '\\endgroup' || token === '\\egroup') {
+      endGroup();
+      hide(start, end);
+    } else if (QUOTES_TOKEN.test(token)) {
+      hide(start, operandsEnd(source, end, 1));
+    } else if (token === '\\detokenize' || token === '\\showtokens') {
+      quotedEnd = bracedEnd(source, end);
+      hide(start, end);
     } else if (token === '\\begin' || token === '\\end') {
       const arg = argument.exec(source.slice(end));
-      if (!arg) { hide(start, end); continue; }
+      if (!arg) {
+        hide(start, end);
+        lastEnd = end;
+        last = 'cs';
+        continue;
+      }
+      kind = token === '\\begin' ? 'env' : 'other';
       const env = arg[1];
       const after = end + arg[0].length;
       if (token === '\\end' && env === 'document') {
@@ -197,6 +266,7 @@ function printingLines(source) {
       if (token === '\\begin' && (env === 'comment' || LITERAL_ENVS.has(env))) {
         const close = source.indexOf(`\\end{${env}}`, after);
         const closeEnd = close < 0 ? source.length : close + env.length + 6;
+        kind = 'other';
         if (env === 'comment' || /^(?:filecontents|luacode|SaveVerbatim|VerbatimOut)/.test(env)) {
           hide(start, closeEnd);
         } else {
@@ -218,9 +288,11 @@ function printingLines(source) {
     } else if (NON_PRINTING_ARGUMENT.test(token)) {
       const arg = argument.exec(source.slice(end));
       hide(start, end + (arg?.[0].length ?? 0));
+      kind = arg ? 'close' : 'cs';
     } else if (ASSIGNMENT_PREFIX.test(token)) {
       prefix = global || token === '\\global';
       hide(start, end);
+      kind = 'cs';
     } else if (DECLARING.test(token)) {
       // (the names a declaration reads are not conditionals it opens)
       const rest = source.slice(start);
@@ -230,13 +302,21 @@ function printingLines(source) {
         const [text, newif, letName, letValue, bool] = conditional;
         declare(newif ?? letName ?? '\\if' + bool, letName ? isConditional(letValue) : true, global);
         hide(start, start + text.length);
+        if (bool) kind = 'close';
       } else if (macro) {
         declare(macro[1] ?? macro[2], false, global || /^\\[gx]def$/.test(token));
         hide(start, start + macro[0].length);
-      } else hide(start, end);
+        kind = 'cs'; // (its replacement text follows)
+      } else {
+        hide(start, end);
+        kind = 'cs';
+      }
     } else if (/^\\[A-Za-z@]+$/.test(token)) {
       hide(start, end);
-    }
+      kind = 'cs';
+    } else kind = 'cs'; // (a control symbol)
+    lastEnd = Math.max(end, tokens.lastIndex);
+    last = kind;
     if (hidden) {
       // The next conditional token may share this line with skipped prose.
       // (The peek reads that token: the scan goes back to it, also when
