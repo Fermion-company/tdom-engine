@@ -838,3 +838,42 @@ test('a tabularray table that fits keeps TeX\'s box when a photograph after it i
     assert.deepEqual(samePages(pages, exact, ['Friday']), [], dumpLines(pages));
   });
 });
+
+// tex64-internal #148: the body may set the preamble's own variables before
+// the table. The #148 handbook stores a desk with \pgfkeys (\MetaLine) and
+// fetches an inventory entry into \l_tmpa_tl before its long table, which
+// reads neither: the table is split as LuaLaTeX splits it. Rows that read a
+// length the body set (through the preamble's \gap) keep TeX's box.
+const sinkPreamble = String.raw`\usepackage{pgfkeys}
+\pgfkeys{/sink/.is family,/sink,desk/.store in=\SinkDesk,level/.store in=\SinkLevel,desk=core,level=normal}
+\NewDocumentCommand{\MetaLine}{O{} m}{\pgfkeys{/sink,desk=core,level=normal,#1}\noindent\textsf{\SinkDesk/\SinkLevel}\quad #2\par}
+\ExplSyntaxOn
+\prop_new:N \g_sink_prop
+\prop_gput:Nnn \g_sink_prop {gauge} {fixed~staff~gauges}
+\cs_new_protected:Npn \sink_inventory: {\prop_get:NnN \g_sink_prop {gauge} \l_tmpa_tl \par\noindent Inventory:~\tl_use:N \l_tmpa_tl\par}
+\ExplSyntaxOff
+`;
+const gaugeRows = (cell) => Array.from({ length: 24 }, (_, i) => `Site${String.fromCharCode(65 + i)}X & ${cell}${123 + 3 * i}\\\\\n`).join('');
+
+test('a tabularray table is split as LuaLaTeX splits it after a body that sets only the preamble\'s own keys and scratch variables (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const source = gaugeDoc(sinkPreamble, '\\MetaLine[desk=release,level=R20]{Desk line.}\n\\ExplSyntaxOn\\sink_inventory:\\ExplSyntaxOff', gaugeRows(''), '');
+  await registerStages([['open', source]], (stage, engine, pages, exact) => {
+    assert.equal(markerHits(exact, 'release/R20').length, 1, 'the body stored its desk');
+    assert.equal(pages.length, exact.length, dumpLines(pages));
+    const pictures = tablePictures(engine);
+    assert.ok(pictures.length >= 2, `split across the page in isolation (${pictures.join(' ')})`);
+    assert.deepEqual(pictureMisses(engine, exact, ['SiteAX', 'SiteLX', 'SiteXX']), [], pictures.join(' '));
+    assert.deepEqual(samePages(pages, exact, ['release/R20', 'Friday', 'visit']), [], dumpLines(pages));
+  });
+});
+
+test('a tabularray table whose rows read a length the body set keeps TeX\'s box (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const source = gaugeDoc('\\newlength\\gw\n\\setlength{\\gw}{3mm}\n\\newcommand\\gap{\\rule{0pt}{\\gw}}\n', '\\setlength{\\gw}{6mm}', gaugeRows('\\gap '), '');
+  await registerStages([['open', source]], (stage, engine, pages, exact) => {
+    const block = tableBlock(engine);
+    assert.ok(!block.rescued && block.contextRescue == null, 'TeX\'s own box, with the body\'s \\gw');
+    assert.deepEqual(tablePictures(engine), []);
+    const step = (lines) => markerHits(lines, 'SiteBX')[0].y - markerHits(lines, 'SiteAX')[0].y;
+    assert.ok(Math.abs(step(pages) - step(exact)) <= 1, `rows ${step(pages)}bp apart, LuaLaTeX ${step(exact)}bp`);
+  });
+});

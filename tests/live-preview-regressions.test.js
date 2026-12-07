@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fnv1a } from '../engine/hash.js';
 import {
-  bodyRisk, needsRescue, opensTabularrayLongTable, preambleDefinitions, projectPackageText, tableRisk,
+  bodyRisk, bodyState, needsRescue, opensTabularrayLongTable, preambleDefinitions, projectPackageText, readsTargets,
+  tableRisk, tableState,
 } from '../engine/checkpoint/rescue-classifier.js';
 import { PreambleInputs } from '../engine/checkpoint/preamble-inputs.js';
 import { queueMovedOffsets, tableBoxes } from '../engine/checkpoint/rescue-offsets.js';
@@ -563,7 +564,7 @@ test('a tabularray table is split in isolation only after a body that provably s
     '\\setlength{\\tabcolsep}{2pt}',
     '\\parindent0pt',
     '\\tabcolsep=2pt',
-    '\\ExplSyntaxOn \\tl_set:Nn \\l_tmpa_tl {x} \\ExplSyntaxOff',
+    '\\ExplSyntaxOn \\tl_set:Nn \\l_user_tl {x} \\ExplSyntaxOff',
     '\\useunits',
     '\\smallnote{a note}',
     '\\MetaLine{The desk line.}',
@@ -624,6 +625,94 @@ test('a tabularray table is split in isolation only after a body that provably s
   blocks[1].text = unit.replace('\\gaugeunit', '\\unitname');
   run();
   assert.deepEqual([...engine.rescueQueue.keys()], ['table'], 'what the preamble defines, the isolated compile has');
+});
+
+// (#148, the owner's decision after Astra 23) The allow-list held the #148
+// handbook to TeX's box: before its table, a \MetaLine stored its desk with
+// \pgfkeys and an expl3 inventory fetched into \l_tmpa_tl, and the tests' own
+// \filler counts with \k. A body that assigns only variables the preamble made
+// (or expl3's scratch ones) leaves the table nothing it can lose, unless the
+// table, the preamble's commands it uses, or the preamble's own settings and
+// hooks read them, or the table uses code that cannot be read.
+test('a tabularray table is split after a body that sets only the preamble\'s own variables, where nothing in the table reads them (#148)', () => {
+  const preamble = String.raw`\usepackage{tabularray,pgfkeys,siunitx}
+\newcount\k
+\newlength\gw
+\setlength{\gw}{4mm}
+\newif\ifdraft
+\newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ \ifnum\k<#2 \repeat}
+\pgfkeys{/sink/.is family,/sink,desk/.store in=\SinkDesk,level/.store in=\SinkLevel,desk=core,
+  note/.code={\gdef\gaugeunit{cm}}}
+\NewDocumentCommand{\MetaLine}{O{} m}{\pgfkeys{/sink,desk=core,level=normal,#1}\noindent\SinkDesk\quad #2\par}
+\newcommand\gap{\rule{0pt}{\gw}}
+\newcommand\deskcell{\textsf{\SinkDesk}}
+\DeclareMathOperator{\gwop}{gw}
+\ExplSyntaxOn
+\prop_new:N \g_sink_prop
+\prop_gput:Nnn \g_sink_prop {a} {b}
+\cs_new_protected:Npn \sink_inventory: { \prop_get:NnN \g_sink_prop {a} \l_tmpa_tl \tl_use:N \l_tmpa_tl }
+\ExplSyntaxOff`;
+  const defs = preambleDefinitions(preamble);
+  const sets = (text) => {
+    const s = bodyState(text, defs);
+    return s.risk ?? [...s.targets].sort().join(' ');
+  };
+  assert.equal(sets('PARA-A \\filler{a}{8} AEND'), 'k');
+  assert.equal(sets('\\setlength{\\gw}{9mm}'), 'gw');
+  assert.equal(sets('{\\global\\gw=9mm}'), 'gw');
+  assert.equal(sets('\\drafttrue'), 'ifdraft');
+  assert.equal(sets('\\MetaLine[desk=release,level=R20]{The desk line.}'), 'SinkDesk SinkLevel');
+  assert.equal(sets('\\MetaLine{The desk line.}'), 'SinkDesk SinkLevel');
+  assert.equal(sets('\\pgfkeys{/sink,desk=release}'), 'SinkDesk');
+  assert.equal(sets('\\ExplSyntaxOn\\sink_inventory:\\ExplSyntaxOff'), 'g_sink_prop l_tmpa_tl');
+  assert.equal(sets('\\ExplSyntaxOn \\tl_set:Nn \\l_tmpa_tl {x} \\ExplSyntaxOff'), 'l_tmpa_tl');
+  for (const text of [
+    '\\MetaLine[desk/.code={\\gdef\\gaugeunit{cm}}]{x}',
+    '\\MetaLine[/tikz/line width=3pt]{x}',
+    '\\MetaLine[note=1]{x}',
+    '\\pgfkeys{/other,desk=x}',
+    '\\pgfkeys{/sink,desk/.style={}}',
+    '\\cnt=5',
+    '\\setlength{\\tabcolsep}{2pt}',
+    '\\ExplSyntaxOn \\tl_set:Nn \\l_user_tl {x} \\ExplSyntaxOff',
+    '\\global\\let\\x\\relax',
+  ]) assert.ok(bodyState(text, defs).risk, text);
+
+  const row = (cell, spec = 'lX') => `\\begin{longtblr}{colspec={${spec}}}\nSite & ${cell}\\\\\n\\end{longtblr}`;
+  const reads = (body, table, d = defs) => readsTargets(bodyState(body, d).targets, tableState(table, d), d);
+  assert.equal(reads('PARA-A \\filler{a}{8} AEND', row('123')), null, 'the table reads no \\k');
+  assert.equal(reads('\\MetaLine[desk=release]{x}', row('123')), null);
+  assert.equal(reads('\\ExplSyntaxOn\\sink_inventory:\\ExplSyntaxOff', row('123')), null);
+  assert.match(reads('\\setlength{\\gw}{9mm}', row('123', 'Q[l,wd=\\gw]X')), /gw: the table names it/);
+  assert.match(reads('\\setlength{\\gw}{9mm}', row('\\gap 123')), /gw: the table names it/, 'through the preamble\'s command');
+  assert.match(reads('\\setlength{\\gw}{9mm}', row('$\\gwop$ 123')), /the table uses \\gwop/, 'code that is not read');
+  assert.equal(reads('\\setlength{\\gw}{9mm}', row('123 % \\gap')), null, 'only in a comment');
+  assert.match(tableState(row('\\deskcell'), defs).risk, /SinkDesk/, 'a stored key\'s macro is not the preamble\'s command');
+  for (const setting of ['\\SetTblrInner[longtblr]{rowsep=\\gw}', '\\AtBeginEnvironment{longtblr}{\\gap}']) {
+    const d = preambleDefinitions(`${preamble}\n${setting}`);
+    assert.match(reads('\\setlength{\\gw}{9mm}', row('123'), d), /gw: the preamble's settings name it/, setting);
+  }
+
+  const table = row('123');
+  const blocks = [
+    { id: 'lead', text: 'PARA-A \\filler{a}{8} AEND', galley: { h: 20, d: 0, items: [{ k: 'box', h: 20 }] } },
+    { id: 'table', text: table, galley: { h: 900, d: 0, items: [...tableMark(10), { k: 'box', h: 900 }] } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600, topskip: { w: 10 } }, rescueQueue: new Map(),
+    lastPreamble: preamble };
+  const run = () => {
+    engine.rescueQueue.clear();
+    queueMovedOffsets(engine, {
+      paginateNow: () => ({ blockEntry: new Map([['lead', 0], ['table', 40]]) }),
+      rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+      pumpRescues: () => {},
+    });
+    return [...engine.rescueQueue.keys()];
+  };
+  assert.deepEqual(run(), ['table'], 'the #148 tests\' \\filler');
+  blocks[0].text = '\\setlength{\\gw}{9mm}';
+  blocks[1].text = row('\\gap 123');
+  assert.deepEqual(run(), [], 'TeX\'s box: the rows read \\gw');
 });
 
 // (Astra 23) The overflow test took the tallest box of the block for the

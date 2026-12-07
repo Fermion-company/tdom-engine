@@ -1,7 +1,7 @@
 import { fnv1a } from '../hash.js';
 import {
-  bodyRisk, opensPackageBreakable, opensTabularrayLongTable, preambleDefinitions, tableRisk, tableSource,
-  tabularrayLongTables,
+  bodyState, opensPackageBreakable, opensTabularrayLongTable, preambleDefinitions, readsTargets, tableSource,
+  tableState, tabularrayLongTables,
 } from './rescue-classifier.js';
 import { opensOnFreshPage, compileShort, sameShort } from './util/galley.js';
 import { continuationRooms } from './pagebuilder.js';
@@ -90,7 +90,7 @@ export function tableCrossesPage(items, want, th, topskip, boxes) {
 /**
  * Why an isolated compile of block `c`'s table might set it otherwise than
  * the body does, or null when it provably does not (rescue-classifier.js
- * bodyRisk, tableRisk): the isolated compile has the preamble and the
+ * bodyState, tableState, readsTargets): the isolated compile has the preamble and the
  * counters, not what the body before the table defined or set. Such a table
  * keeps TeX's own box, as in ca21f57, even where that box runs past the foot
  * of the page: a \small, a \sisetup or a \newcommand the rows use was lost
@@ -110,12 +110,20 @@ export function isolationRisk(engine, c) {
     if (why === undefined) map.set(text, (why = check(text, memo.defs, engine.literalEnvs)));
     return why;
   };
+  // (the preamble's own variables the body sets are let through where the
+  // table provably does not read them: readsTargets)
+  const targets = new Set();
   for (let i = 0; i < c; i++) {
-    const why = once(memo.body, engine.blocks[i].text, bodyRisk);
-    if (why) return `${engine.blocks[i].id}: ${why}`;
+    const s = once(memo.body, engine.blocks[i].text, bodyState);
+    if (s.risk) return `${engine.blocks[i].id}: ${s.risk}`;
+    for (const t of s.targets) targets.add(t);
   }
   const { lead, table } = tableSource(engine.blocks[c].text, engine.literalEnvs);
-  return once(memo.body, lead, bodyRisk) ?? once(memo.table, table, tableRisk);
+  const before = once(memo.body, lead, bodyState);
+  if (before.risk) return before.risk;
+  for (const t of before.targets) targets.add(t);
+  const state = once(memo.table, table, tableState);
+  return state.risk ?? readsTargets(targets, state, memo.defs);
 }
 
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {

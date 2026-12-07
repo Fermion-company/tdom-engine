@@ -346,6 +346,18 @@ function executedText(text, literalEnvs = null) {
 // or known to set something; a command that sets something under another
 // name is caught by the shape of its name (\…set…, \new…, \Declare…, expl3
 // assignments) or, used in the table, by the table's list.
+//
+// One kind of setting is let through (bodyState's targets, readsTargets): an
+// assignment whose every target is a variable the preamble made itself
+// (\newcount, \newlength, \newif, \…_new:N, a pgfkeys `.store in` of a family
+// it declared) or an expl3 scratch variable (\l_tmpa_tl …), when nothing that
+// runs in the table can read it: neither the table, nor the preamble's
+// commands it uses, nor the preamble's own settings and hooks (\SetTblrInner,
+// \NewColumnType, \AtBeginEnvironment … : defs.exposed) name it, and the table
+// uses no command whose code cannot be read. A macro that counts with a
+// register of its own (\k=0 \loop\advance\k …) or stores a key of its own
+// family (\pgfkeys{/sink,desk=core}) then no longer holds every later table
+// to TeX's box (the #148 handbook).
 
 const words = (s) => s.trim().split(/\s+/);
 
@@ -373,7 +385,7 @@ const LOCAL_DEFINES = new Set(words(`def edef let futurelet newcommand renewcomm
   providecommand newenvironment renewenvironment chardef mathchardef countdef dimendef skipdef
   muskipdef toksdef pgfkeys pgfqkeys pgfkeysalso catcode uccode lccode sfcode mathcode delcode
   makeatletter makeatother advance multiply divide setlength addtolength settowidth settoheight
-  settodepth settototalheight setbox sbox savebox setstretch`));
+  settodepth settototalheight setbox sbox savebox setstretch @namedef`));
 
 // Definitions and settings that may reach past their group: global ones,
 // files read in, hooks, and whatever is named like a declaration.
@@ -444,6 +456,303 @@ const HARMLESS = new Set(words(`newpage newline subset subseteq supset supseteq 
 const MATH_ENVS = new Set(words(`math displaymath equation equation* align align* gather gather*
   multline multline* flalign flalign* alignat alignat* eqnarray eqnarray*`));
 
+// The variables a preamble makes, and the setters \newif makes with them.
+const REGISTERS = /^(?:newcount|newdimen|newskip|newmuskip|newtoks|newbox|newlength|newsavebox)$/;
+const EXPL_NEW = /^(?:tl|str|seq|clist|prop|int|dim|skip|muskip|fp|bool|box|coffin|intarray|fparray|toks)_new:[Nc]$/;
+const SCRATCH = /^[lg]_tmp[ab]_[a-z]+$/;
+// (expl3 modules whose assignments set the variables they are given)
+const EXPL_VARIABLES = new Set(words(`tl str seq clist prop int dim skip muskip fp bool box hbox vbox
+  coffin intarray fparray toks`));
+const LENGTH_SETTERS = new Set(words(`setlength addtolength settowidth settoheight settodepth
+  settototalheight`));
+// TeX's and LaTeX's own parameters and font state: never a variable of the
+// preamble's, even where it is named like one.
+const TEX_PARAMS = new Set(words(`pretolerance tolerance hbadness vbadness linepenalty
+  hyphenpenalty exhyphenpenalty binoppenalty relpenalty clubpenalty widowpenalty
+  displaywidowpenalty brokenpenalty predisplaypenalty postdisplaypenalty interlinepenalty
+  floatingpenalty outputpenalty doublehyphendemerits finalhyphendemerits adjdemerits looseness
+  mag fam escapechar endlinechar newlinechar language lefthyphenmin righthyphenmin uchyph
+  globaldefs holdinginserts maxdepth splitmaxdepth boxmaxdepth delimitershortfall
+  nulldelimiterspace scriptspace mathsurround hangindent hangafter hoffset voffset topskip
+  splittopskip tabskip abovedisplayskip belowdisplayskip abovedisplayshortskip
+  belowdisplayshortskip thinmuskip medmuskip thickmuskip everypar everymath everydisplay
+  everyhbox everyvbox everycr everyeof baselinestretch arraystretch f@size f@family f@series
+  f@shape f@baselineskip`));
+// What may read or write a name the source does not spell out.
+const PGF_KEYS = new Set(words(`pgfkeys pgfqkeys pgfkeysalso pgfqkeysalso pgfkeysvalueof
+  pgfkeysgetvalue pgfkeyssetvalue pgfkeyslet pgfkeysdef pgfkeysedef tikzset pgfset pgfplotsset
+  tcbset`));
+const CONSTRUCTS = new Set(words(`@nameuse nameuse csuse use:c cs:w ifcsdef ifcsundef ifcsmacro
+  ifcsvoid csletcs cslet letcs`));
+
+const preambleVariable = (name, defs) =>
+  (defs.created.has(name) || SCRATCH.test(name)) &&
+  !PARAMS.has(name) && !SWITCHES.has(name) && !TEX_PARAMS.has(name);
+
+const blank = (t) => t?.t === 'text' && !/\S/.test(t.s);
+const nextAt = (toks, j) => {
+  while (blank(toks[j])) j++;
+  return j;
+};
+// a balanced {…} (or […], braces inside it balanced) at j: [inner, after]
+function braced(toks, j) {
+  j = nextAt(toks, j);
+  if (toks[j]?.t !== '{') return [null, j];
+  for (let k = j, depth = 0; k < toks.length; k++) {
+    if (toks[k].t === '{') depth++;
+    else if (toks[k].t === '}' && --depth === 0) return [toks.slice(j + 1, k), k + 1];
+  }
+  return [null, toks.length];
+}
+function bracketed(toks, j) {
+  j = nextAt(toks, j);
+  if (toks[j]?.t !== '[') return [null, j];
+  for (let k = j + 1, depth = 0; k < toks.length; k++) {
+    if (toks[k].t === '{') depth++;
+    else if (toks[k].t === '}') depth--;
+    else if (toks[k].t === ']' && depth === 0) return [toks.slice(j + 1, k), k + 1];
+  }
+  return [null, toks.length];
+}
+const plain = (inner) =>
+  inner && inner.every((t) => t.t === 'text') ? inner.map((t) => t.s).join('').trim() || null : null;
+// a name given as \name or {\name}: [name, index of its token, index after]
+function nameAt(toks, j) {
+  j = nextAt(toks, j);
+  if (toks[j]?.t === 'cs') return [toks[j].name, j, j + 1];
+  if (toks[j]?.t !== '{') return [null, -1, j];
+  const k = nextAt(toks, j + 1);
+  const close = nextAt(toks, k + 1);
+  if (toks[k]?.t !== 'cs' || toks[close]?.t !== '}') return [null, -1, j];
+  return [toks[k].name, k, close + 1];
+}
+
+// A key list split at the commas outside braces, and an item's key (the text
+// before "=", null where it is not plain text) and value.
+function keyItems(inner) {
+  const items = [[]];
+  let depth = 0;
+  for (const t of inner) {
+    if (t.t === '{') depth++;
+    else if (t.t === '}') depth--;
+    if (t.t === 'text' && depth === 0 && t.s.includes(',')) {
+      t.s.split(',').forEach((part, k) => {
+        if (k) items.push([]);
+        if (part) items.at(-1).push({ t: 'text', s: part });
+      });
+    } else items.at(-1).push(t);
+  }
+  return items.filter((item) => item.some((t) => !blank(t)));
+}
+function keyOf(item) {
+  let key = '';
+  for (let k = 0; k < item.length; k++) {
+    const t = item[k];
+    if (t.t !== 'text') return { key: null, value: item, eq: false };
+    const eq = t.s.indexOf('=');
+    if (eq >= 0) return { key: (key + t.s.slice(0, eq)).trim(), value: [{ t: 'text', s: t.s.slice(eq + 1) }, ...item.slice(k + 1)], eq: true };
+    key += t.s;
+  }
+  return { key: key.trim(), value: [], eq: false };
+}
+
+// The preamble's \pgfkeys: families it declares (/sink/.is family) and keys
+// that only store their value (desk/.store in=\SinkDesk). A key given any other
+// handler (.code, .style …) runs code and is never let through.
+function declareKeys(items, family, defs) {
+  const { pgf } = defs;
+  let cur = family === '/' ? '' : family;
+  for (const item of items) {
+    const { key, value, eq } = keyOf(item);
+    if (key === null) {
+      for (const t of item) if (t.t === 'cs') defs.exposed.add(t.name);
+      continue;
+    }
+    const fam = /^(\/.*?)\/\.is family$/.exec(key);
+    if (fam && !eq) {
+      pgf.families.add(fam[1].trim());
+      continue;
+    }
+    if (!eq && key.startsWith('/') && !key.includes('/.')) {
+      cur = key;
+      continue;
+    }
+    const handler = /^(.*?)\/\.([A-Za-z][A-Za-z ]*)$/.exec(key);
+    if (handler) {
+      const path = handler[1].startsWith('/') ? handler[1].trim() : `${cur}/${handler[1].trim()}`;
+      const how = handler[2].trim();
+      const cs = value.filter((t) => !blank(t));
+      if (how === 'store in' && cs.length === 1 && cs[0].t === 'cs' && !pgf.unsafe.has(path)) {
+        pgf.stores.set(path, cs[0].name);
+        defs.created.set(cs[0].name, 'pgfkeys');
+        continue;
+      }
+      if (how !== 'default' && how !== 'initial') {
+        pgf.unsafe.add(path);
+        pgf.stores.delete(path);
+      }
+    }
+    for (const t of value) if (t.t === 'cs') defs.exposed.add(t.name);
+  }
+}
+
+// What the items of a key list in `family` store: the targets of keys that
+// only store (no paths, no handlers), and items that are a macro's #n (passed
+// on to where it is used); null for anything else.
+function keysFor(items, family, defs) {
+  const out = { targets: [], at: [], params: [] };
+  for (const item of items) {
+    const { key } = keyOf(item);
+    if (key === null) return null;
+    const param = /^#(\d)$/.exec(key);
+    if (param) {
+      out.params.push({ n: Number(param[1]), family });
+      continue;
+    }
+    const target = /[/.#\\]/.test(key) ? null : defs.pgf.stores.get(`${family}/${key}`);
+    if (!target) return null;
+    out.targets.push(target);
+  }
+  return out;
+}
+
+function pgfAssign(toks, i, defs) {
+  let k = i + 1;
+  let family = null;
+  if (toks[i].name === 'pgfqkeys') {
+    const [path, after] = braced(toks, k);
+    family = plain(path);
+    if (!family) return null;
+    k = after;
+  }
+  const [inner] = braced(toks, k);
+  if (!inner) return null;
+  let items = keyItems(inner);
+  if (!family) {
+    const first = items[0] ? keyOf(items[0]) : null;
+    if (!first || first.key === null || first.eq) return null;
+    family = first.key;
+    items = items.slice(1);
+  }
+  return defs.pgf.families.has(family) ? keysFor(items, family, defs) : null;
+}
+
+// An expl3 assignment to the variables it is given (its N and c arguments).
+function explAssign(toks, i) {
+  const name = toks[i].name;
+  const colon = name.lastIndexOf(':');
+  if (colon < 0 || !(EXPL_LOCAL.test(name) || EXPL_GLOBAL.test(name))) return null;
+  if (/(?:^|_)(?:new|const)(?:_|:|$)/.test(name) || !EXPL_VARIABLES.has(name.split('_')[0])) return null;
+  const out = { targets: [], at: [] };
+  let j = i + 1;
+  for (const arg of name.slice(colon + 1)) {
+    j = nextAt(toks, j);
+    if (arg === 'N' || arg === 'V') {
+      if (toks[j]?.t !== 'cs') return null;
+      if (arg === 'N') {
+        out.targets.push(toks[j].name);
+        out.at.push(j);
+      }
+      j++;
+    } else if (arg === 'c') {
+      const [inner, after] = braced(toks, j);
+      const target = plain(inner);
+      if (!target) return null;
+      out.targets.push(target);
+      j = after;
+    } else if ('nvoxefTF'.includes(arg)) {
+      if (toks[j]?.t === '{') {
+        const [inner, after] = braced(toks, j);
+        if (!inner) return null;
+        j = after;
+      } else if (toks[j]?.t === 'cs') j++;
+      else return null;
+    } else return null;
+  }
+  return out;
+}
+
+/** The variables an assignment at toks[i] sets ({targets, at: their token
+ * indexes, params: key lists passed on}), or null where i does not start one
+ * this file can follow to its targets. */
+function assignAt(toks, i, defs) {
+  const tok = toks[i];
+  const name = tok.name;
+  if (name === 'global') {
+    const j = nextAt(toks, i + 1);
+    return toks[j]?.t === 'cs' && toks[j].name !== 'global' ? assignAt(toks, j, defs) : null;
+  }
+  if (name === 'advance' || name === 'multiply' || name === 'divide' || name === 'setbox') {
+    const j = nextAt(toks, i + 1);
+    return toks[j]?.t === 'cs' ? { targets: [toks[j].name], at: [j] } : null;
+  }
+  if (LENGTH_SETTERS.has(name) || name === 'sbox' || name === 'savebox') {
+    const [target, at] = nameAt(toks, i + 1);
+    return target ? { targets: [target], at: [at] } : null;
+  }
+  if (defs.setters.has(name)) return { targets: [defs.setters.get(name)], at: [] };
+  if (name === 'pgfkeys' || name === 'pgfqkeys') return pgfAssign(toks, i, defs);
+  if (name.includes(':')) return explAssign(toks, i);
+  if (tok.assign) return { targets: [name], at: [i] };
+  return null;
+}
+
+// xparse's argument specification, as far as arguments can be found at a
+// use (m, o, O{…}, s); null for any other.
+function xparseSpec(inner) {
+  const out = [];
+  for (let k = 0; k < inner.length; k++) {
+    const t = inner[k];
+    if (t.t === 'text') {
+      for (const ch of t.s) {
+        if (/[\s+!]/.test(ch)) continue;
+        if (ch === 'm' || ch === 's') out.push({ k: ch });
+        else if (ch === 'o') out.push({ k: 'o', d: [] });
+        else if (ch === 'O') out.push({ k: 'o', d: undefined });
+        else return null;
+      }
+    } else if (t.t === '{' && out.at(-1)?.k === 'o' && out.at(-1).d === undefined) {
+      const [d, after] = braced(inner, k);
+      if (!d) return null;
+      out.at(-1).d = d;
+      k = after - 1;
+    } else return null;
+  }
+  return out.some((a) => a.d === undefined && a.k === 'o') ? null : out;
+}
+
+// The arguments of a use of a command at toks[i] (null where they cannot be
+// told apart).
+function callArgs(toks, i, spec) {
+  if (!spec) return null;
+  const args = [];
+  let j = i + 1;
+  for (const a of spec) {
+    j = nextAt(toks, j);
+    if (a.k === 's') {
+      if (toks[j]?.t === 'text' && toks[j].s.trim() === '*') j++;
+      else if (toks[j]?.t === 'text' && toks[j].s.trimStart().startsWith('*')) return null;
+      args.push([]);
+    } else if (a.k === 'o') {
+      if (toks[j]?.t === '[') {
+        const [inner, after] = bracketed(toks, j);
+        if (!inner) return null;
+        args.push(inner);
+        j = after;
+      } else args.push(a.d);
+    } else if (toks[j]?.t === '{') {
+      const [inner, after] = braced(toks, j);
+      if (!inner) return null;
+      args.push(inner);
+      j = after;
+    } else if (toks[j]?.t === 'cs') {
+      args.push([toks[j]]);
+      j++;
+    } else return null;
+  }
+  return args;
+}
+
 /** The tokens of executed TeX source: control sequences (with whether "="
  * follows), environment opens and closes, braces, brackets, math shifts and
  * runs of other text. In expl3 syntax `_` and `:` are letters. */
@@ -489,11 +798,21 @@ function texTokens(src) {
 }
 
 /** The commands and environments the preamble defines, with their code as
- * tokens (null where the definition is a package's: \newtcolorbox …). */
+ * tokens (null where the definition is a package's: \newtcolorbox …) and how
+ * their arguments are given; the variables it makes (`created`, \newif's
+ * setters, pgfkeys families and the keys that only store); and the names its
+ * own code outside those definitions uses (`exposed`: settings and hooks that
+ * may run in a table), other than variables it assigns there and then. */
 export function preambleDefinitions(preamble, literalEnvs = null) {
   const toks = texTokens(executedText(preamble, literalEnvs));
   const commands = new Map();
   const environments = new Map();
+  const specs = new Map();
+  const defs = {
+    commands, environments, specs, created: new Map(), setters: new Map(),
+    pgf: { families: new Set(), stores: new Map(), unsafe: new Set() },
+    exposed: new Set(), exposedOpaque: null, summaries: new Map(), tableChecks: new Map(), reach: null,
+  };
   const skip = (i) => {
     while (i < toks.length && toks[i].t === 'text' && /^[\s*]*$/.test(toks[i].s)) i++;
     return i;
@@ -534,22 +853,41 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
     const [inner, after] = group(i);
     return [inner ? inner.filter((t) => t.t === 'text').map((t) => t.s).join('').trim() : null, after];
   };
+  const assigned = new Set();
+  let depth = 0;
   for (let i = 0; i < toks.length; i++) {
     const tok = toks[i];
+    if (tok.t === '{') depth++;
+    else if (tok.t === '}') depth = Math.max(0, depth - 1);
     if (tok.t !== 'cs') continue;
     const n = tok.name;
     let name;
     let j;
-    if (/^(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)$/.test(n)) {
+    if (/^(?:newcommand|renewcommand|providecommand|DeclareRobustCommand|newrobustcmd|renewrobustcmd|providerobustcmd)$/.test(n)) {
       [name, j] = target(i + 1);
-      const [body, after] = group(optional(optional(j)));
-      if (name) commands.set(name, body);
+      let k = skip(j);
+      let count = 0;
+      let first = null;
+      if (toks[k]?.t === '[') {
+        const [inner, after] = bracketed(toks, k);
+        count = Number.parseInt(plain(inner) ?? '0', 10) || 0;
+        k = skip(after);
+        if (toks[k]?.t === '[') [first, k] = bracketed(toks, k);
+      }
+      const [body, after] = group(k);
+      if (name) {
+        commands.set(name, body);
+        specs.set(name, Array.from({ length: count }, (_, x) => (x === 0 && first ? { k: 'o', d: first } : { k: 'm' })));
+      }
       i = after - 1;
     } else if (/^(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand$/.test(n)) {
       [name, j] = target(i + 1);
-      const [, specEnd] = group(j);
+      const [spec, specEnd] = group(j);
       const [body, after] = group(specEnd);
-      if (name) commands.set(name, body);
+      if (name) {
+        commands.set(name, body);
+        specs.set(name, spec ? xparseSpec(spec) : null);
+      }
       i = after - 1;
     } else if (/^[gex]?def$/.test(n)) {
       if (toks[i + 1]?.t !== 'cs') continue;
@@ -561,9 +899,14 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
         name = toks.slice(j, close).filter((t) => t.t === 'text').map((t) => t.s).join('').trim();
         j = close + 1;
       }
+      const from = j;
       while (j < toks.length && toks[j].t !== '{') j++;
       const [body, after] = group(j);
-      if (name) commands.set(name, body);
+      const params = plain(toks.slice(from, j))?.replace(/\s+/g, '') ?? '';
+      if (name) {
+        commands.set(name, body);
+        specs.set(name, /^(?:#\d)*$/.test(params) ? Array.from({ length: params.length / 2 }, () => ({ k: 'm' })) : null);
+      }
       i = after - 1;
     } else if (n === 'let' || n === 'NewCommandCopy' || n === 'RenewCommandCopy') {
       [name, j] = target(i + 1);
@@ -593,25 +936,77 @@ export function preambleDefinitions(preamble, literalEnvs = null) {
     } else if (/^(?:newtcolorbox|renewtcolorbox|(?:Declare|New|Renew|Provide)TColorBox|newtcbtheorem|NewTcbTheorem|newmdenv|renewmdenv|newtheorem|lstnewenvironment|newfloat|DeclareFloatingEnvironment|newlist|newminted)$/.test(n)) {
       [name] = envName(optional(i + 1));
       if (name) environments.set(name, null);
-    } else if (/^(?:DeclareMathOperator|DeclareSIUnit|newlength|newsavebox|DeclarePairedDelimiter|newrobustcmd|renewrobustcmd|providerobustcmd)$/.test(n)) {
-      [name] = target(i + 1);
+    } else if (/^(?:DeclareMathOperator|DeclareSIUnit|DeclarePairedDelimiter)$/.test(n)) {
+      [name, j] = target(i + 1);
       if (name) commands.set(name, null);
+      i = j - 1;
     } else if (n === 'newcounter') {
       [name] = envName(i + 1);
       if (name) commands.set(`the${name}`, null);
+    } else if (REGISTERS.test(n)) {
+      const [made, , after] = nameAt(toks, i + 1);
+      if (!made) continue;
+      defs.created.set(made, 'register');
+      if (n === 'newlength' || n === 'newsavebox') commands.set(made, null);
+      i = after - 1;
+    } else if (n === 'newif') {
+      const k = nextAt(toks, i + 1);
+      if (toks[k]?.t !== 'cs' || !/^if./.test(toks[k].name)) continue;
+      const made = toks[k].name;
+      defs.created.set(made, 'if');
+      defs.setters.set(`${made.slice(2)}true`, made);
+      defs.setters.set(`${made.slice(2)}false`, made);
+      i = k;
+    } else if (EXPL_NEW.test(n)) {
+      if (n.endsWith('N')) {
+        const k = nextAt(toks, i + 1);
+        if (toks[k]?.t !== 'cs') continue;
+        defs.created.set(toks[k].name, 'expl3');
+        i = k;
+      } else {
+        const [inner, after] = braced(toks, i + 1);
+        if (plain(inner)) defs.created.set(plain(inner), 'expl3');
+        i = after - 1;
+      }
+    } else if ((n === 'pgfkeys' || n === 'pgfqkeys') && depth === 0) {
+      let family = '/';
+      let k = i + 1;
+      if (n === 'pgfqkeys') {
+        const [path, after] = braced(toks, k);
+        family = plain(path);
+        k = after;
+      }
+      const [inner, after] = braced(toks, k);
+      if (inner && family) declareKeys(keyItems(inner), family, defs);
+      else for (const t of inner ?? []) if (t.t === 'cs') defs.exposed.add(t.name);
+      i = after - 1;
+    } else {
+      // (an assignment made here and then is not a setting that runs later)
+      if (depth === 0) for (const at of assignAt(toks, i, defs)?.at ?? []) assigned.add(at);
+      if (n === 'csname' || n === 'ifcsname') {
+        const close = toks.findIndex((t, k) => k > i && t.t === 'cs' && t.name === 'endcsname');
+        const made = close > 0 ? plain(toks.slice(i + 1, close)) : null;
+        if (made) defs.exposed.add(made);
+        else defs.exposedOpaque ??= `\\${n}`;
+      }
+      if (!assigned.has(i)) defs.exposed.add(n);
     }
   }
-  return { commands, environments, summaries: new Map(), tableChecks: new Map() };
+  return defs;
 }
 
 /** What code does to the state after it: `sets` names a definition or
  * setting that lasts past any group it stands in (or one in a group the code
  * leaves open), `local` one that lasts to the end of the group the code is
- * used in, `leaks` a switch (\small …) left the same way. */
+ * used in, `leaks` a switch (\small …) left the same way; `targets` the
+ * preamble's variables it names or assigns (inside groups too), `params` the
+ * key lists it takes from its arguments (#n) into a pgfkeys family. */
 function scanBody(toks, defs, stack = []) {
   let sets = null;
   let local = null;
   let leaks = null;
+  const targets = new Set();
+  const params = [];
   let groups = 0;
   let math = 0;
   let expl = 0;
@@ -623,7 +1018,8 @@ function scanBody(toks, defs, stack = []) {
     if (at === 'sets') sets ??= what;
     else if (depth() === 0) (at === 'leaks' ? (leaks ??= what) : (local ??= what));
   };
-  for (const tok of toks) {
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
     if (sets) break;
     // (the braces after a command are its arguments: a group only where
     // the command sets them in one, \textbf{…}; brackets are its options)
@@ -669,6 +1065,7 @@ function scanBody(toks, defs, stack = []) {
       if (env) {
         const s = summarize(`env:${tok.name}`, env, defs, stack);
         if (s.sets) note(`${tok.name}: ${s.sets}`, 'sets');
+        for (const t of s.targets) targets.add(t);
       }
       continue;
     }
@@ -699,6 +1096,15 @@ function scanBody(toks, defs, stack = []) {
       if (depth() === 0) expl = Math.max(0, expl - 1);
       continue;
     }
+    // (a variable the preamble made is a target wherever it is named; an
+    // assignment to such variables only is not a setting)
+    if (preambleVariable(name, defs)) targets.add(name);
+    const assignment = assignAt(toks, i, defs);
+    if (assignment && assignment.targets.every((t) => preambleVariable(t, defs))) {
+      for (const t of assignment.targets) targets.add(t);
+      params.push(...(assignment.params ?? []));
+      continue;
+    }
     if (defs.commands.has(name)) {
       const code = defs.commands.get(name);
       if (!code) {
@@ -709,6 +1115,21 @@ function scanBody(toks, defs, stack = []) {
       if (s.sets) note(`\\${name}: ${s.sets}`, 'sets');
       else if (s.local) note(`\\${name}: ${s.local}`, 'local');
       else if (s.leaks) note(`\\${name}: ${s.leaks}`, 'leaks');
+      for (const t of s.targets) targets.add(t);
+      if (s.params.length) {
+        // (the keys it passes to pgfkeys are those of this use)
+        const args = callArgs(toks, i, defs.specs.get(name));
+        for (const p of s.params) {
+          const arg = args && p.n <= args.length ? args[p.n - 1] : null;
+          const keys = arg ? keysFor(keyItems(arg), p.family, defs) : null;
+          if (!keys) {
+            note(`\\${name}: keys of #${p.n}`, 'local');
+            continue;
+          }
+          for (const t of keys.targets) targets.add(t);
+          params.push(...keys.params);
+        }
+      }
       continue;
     }
     if (SWITCHES.has(name)) {
@@ -728,30 +1149,106 @@ function scanBody(toks, defs, stack = []) {
     else if (!math && PARAMS.has(name) && /[-+0-9.\\]/.test(tok.next)) note(`\\${name} (set)`, 'local');
   }
   if (!sets && expl) local ??= 'expl3 or @ letters left on';
-  return { sets, local, leaks };
+  return { sets, local, leaks, targets, params };
 }
 
 function summarize(key, code, defs, stack) {
   const memo = defs.summaries.get(key);
   if (memo) return memo;
-  if (stack.includes(key)) return { sets: `\\${key} uses itself`, local: null, leaks: null };
+  if (stack.includes(key)) return { sets: `\\${key} uses itself`, local: null, leaks: null, targets: new Set(), params: [] };
   const s = scanBody(code, defs, [...stack, key]);
   defs.summaries.set(key, s);
   return s;
 }
 
-/** Null when `text`, in the body before a tabularray table, provably leaves
- * nothing the table could depend on; else what it sets (for diagnostics). */
-export function bodyRisk(text, defs, literalEnvs = null) {
+/** What `text`, in the body before a tabularray table, leaves for the table:
+ * `risk` is null when it provably defines and sets nothing the table could
+ * depend on, other than the preamble's own variables in `targets` (whether
+ * the table reads those is readsTargets'), else what it sets. */
+export function bodyState(text, defs, literalEnvs = null) {
   const s = scanBody(texTokens(executedText(text, literalEnvs)), defs);
-  return s.sets ?? s.local ?? s.leaks ?? null;
+  return {
+    risk: s.sets ?? s.local ?? s.leaks ?? (s.params.length ? `keys of #${s.params[0].n}` : null),
+    targets: s.targets,
+  };
 }
 
-/** Null when every command and environment `text` (a table's source) names
- * is LaTeX's or a common package's, or the preamble's with code that is so in
- * turn; else the first one that is not. */
+export function bodyRisk(text, defs, literalEnvs = null) {
+  return bodyState(text, defs, literalEnvs).risk;
+}
+
+/** Of `text`, a table's source: `risk` is null when every command and
+ * environment it names is LaTeX's or a common package's, or the preamble's
+ * with code that is so in turn (else the first that is not); then `names`
+ * holds every name it and the preamble's code it uses mention, and `opaque`
+ * what among them may name more than that (a command whose code is not read,
+ * \csname with a built name, pgfkeys). */
+export function tableState(text, defs, literalEnvs = null) {
+  const toks = texTokens(executedText(text, literalEnvs));
+  const risk = checkTable(toks, defs, []);
+  const out = { risk, names: new Set(), opaque: null };
+  if (!risk) reach(toks, defs, new Set(), out);
+  return out;
+}
+
 export function tableRisk(text, defs, literalEnvs = null) {
   return checkTable(texTokens(executedText(text, literalEnvs)), defs, []);
+}
+
+function reach(toks, defs, seen, out) {
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
+    if (tok.t === 'begin' || tok.t === 'end') {
+      const key = `env:${tok.name}`;
+      if (!defs.environments.has(tok.name) || seen.has(key)) continue;
+      seen.add(key);
+      const code = defs.environments.get(tok.name);
+      if (code) reach(code, defs, seen, out);
+      else out.opaque ??= `environment ${tok.name}`;
+      continue;
+    }
+    if (tok.t !== 'cs') continue;
+    const name = tok.name;
+    out.names.add(name);
+    if (name === 'csname' || name === 'ifcsname') {
+      const close = toks.findIndex((t, k) => k > i && t.t === 'cs' && t.name === 'endcsname');
+      const made = close > 0 ? plain(toks.slice(i + 1, close)) : null;
+      if (made) out.names.add(made);
+      else out.opaque ??= `\\${name}`;
+    } else if (CONSTRUCTS.has(name) || /:[A-Za-z]*c/.test(name)) {
+      const made = plain(braced(toks, i + 1)[0]);
+      if (made) out.names.add(made);
+      else out.opaque ??= `\\${name}`;
+    }
+    if (PGF_KEYS.has(name)) out.opaque ??= `\\${name}`;
+    if (defs.commands.has(name) && !seen.has(name)) {
+      seen.add(name);
+      const code = defs.commands.get(name);
+      if (code) reach(code, defs, seen, out);
+      else if (!defs.created.has(name)) out.opaque ??= `\\${name}`;
+    }
+  }
+}
+
+/** Null when nothing that runs in the table can read any of `targets` (the
+ * preamble's variables the body before it named or assigned): `table`
+ * (tableState) does not name them and uses no code that is not read, and the
+ * preamble's own settings and hooks do not name them; else which one may be
+ * read, and where. */
+export function readsTargets(targets, table, defs) {
+  if (!targets.size) return null;
+  if (!defs.reach) {
+    defs.reach = { names: new Set(), opaque: defs.exposedOpaque };
+    reach([...defs.exposed].map((name) => ({ t: 'cs', name })), defs, new Set(), defs.reach);
+  }
+  const [first] = targets;
+  if (table.opaque) return `\\${first}: the table uses ${table.opaque}`;
+  if (defs.reach.opaque) return `\\${first}: the preamble's settings use ${defs.reach.opaque}`;
+  for (const t of targets) {
+    if (table.names.has(t)) return `\\${t}: the table names it`;
+    if (defs.reach.names.has(t)) return `\\${t}: the preamble's settings name it`;
+  }
+  return null;
 }
 
 function checkTable(toks, defs, stack) {
