@@ -199,6 +199,24 @@ PARA-X \filler{x}{3} XMID \suppressfloats[t] \filler{y}{2} XEND
 \end{figure}
 
 PARA-C \filler{c}{4} ENDMARK`), ['FIGS2', 'XEND', 'PARA-C', 'ENDMARK']],
+  // ---- #147: amsart's \@makecaption reads the float type \@xfloat leaves
+  // in \@tempcnta: \abovecaptionskip above a figure's caption, none above a
+  // table's
+  ['amsart figure and table captions', doc('amsart', '', String.raw`PARA-A \filler{a}{3}
+
+\begin{figure}[h]
+\centering
+\rule{5cm}{2cm}
+\caption{FIGA1 caption}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{TABA1 caption}
+\begin{tabular}{cc}CELLA & b\\ c & d\end{tabular}
+\end{table}
+
+PARA-B \filler{b}{3} ENDMARK`), ['FIGA1', 'TABA1', 'CELLA', 'PARA-B', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

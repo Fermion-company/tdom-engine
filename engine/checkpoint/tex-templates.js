@@ -346,7 +346,25 @@ export function buildDriverSource({
   L.push('\\let\\TDOM@xfloat\\@xfloat\\let\\TDOM@endfloat\\end@float\\let\\TDOM@infloat\\@secondoftwo');
   L.push('\\def\\@xfloat#1[#2]{\\gdef\\TDOMfp{#2}\\ifx\\TDOMfp\\TDOMHplacement' +
     '\\expandafter\\TDOM@xfloat\\else\\expandafter\\TDOM@capfloat\\fi{#1}[#2]}');
-  L.push('\\def\\TDOM@capfloat#1[#2]{\\def\\@captype{#1}\\ifhmode\\@bsphack\\fi' +
+  // \@xfloat leaves the float's placement bits and type in \@tempcnta
+  // (bits + 32 × \ftype@<type>) and \@fps set when the body starts, and
+  // classes read them there: amsart's \@makecaption puts \abovecaptionskip
+  // above a figure's caption (\@tempcnta < 64) and \belowcaptionskip under a
+  // table's. Without them a figure's caption came 12pt too high
+  // (tex64-internal #147). The same computation as LaTeX's \@xfloat, minus
+  // its warning, error and \count\@currbox (the box here is not an insert).
+  L.push('\\def\\TDOM@fpscount#1{\\def\\@fps{#1}\\@onelevel@sanitize\\@fps\\def\\reserved@b{!}' +
+    '\\ifx\\reserved@b\\@fps\\edef\\@fps{\\@fps\\csname fps@\\@captype\\endcsname}\\else' +
+    '\\ifx\\@fps\\@empty\\edef\\@fps{\\@fps\\csname fps@\\@captype\\endcsname}\\fi\\fi' +
+    '\\@tempcnta\\sixt@@n\\expandafter\\@tfor\\expandafter\\reserved@a\\expandafter:\\expandafter=\\@fps\\do{' +
+    '\\if\\reserved@a h\\ifodd\\@tempcnta\\else\\advance\\@tempcnta\\@ne\\fi' +
+    '\\else\\if\\reserved@a t\\@setfpsbit\\tw@\\else\\if\\reserved@a b\\@setfpsbit4' +
+    '\\else\\if\\reserved@a p\\@setfpsbit8\\else\\if\\reserved@a !' +
+    '\\ifnum\\@tempcnta>15 \\advance\\@tempcnta-\\sixt@@n\\relax\\fi' +
+    '\\else\\@setfpsbit8\\fi\\fi\\fi\\fi\\fi}' +
+    '\\ifcsname ftype@\\@captype\\endcsname\\@tempcntb\\csname ftype@\\@captype\\endcsname' +
+    '\\multiply\\@tempcntb\\@xxxii\\advance\\@tempcnta\\@tempcntb\\fi}');
+  L.push('\\def\\TDOM@capfloat#1[#2]{\\def\\@captype{#1}\\TDOM@fpscount{#2}\\ifhmode\\@bsphack\\fi' +
     '\\let\\@currbox\\TDOMfloatbox\\let\\TDOM@infloat\\@firstoftwo' +
     '\\global\\setbox\\TDOMfloatbox\\vbox\\bgroup\\let\\@endfloatbox\\TDOM@endfloatbox' +
     '\\hsize\\columnwidth\\@parboxrestore\\@floatboxreset}');
