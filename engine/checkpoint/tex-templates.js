@@ -841,6 +841,30 @@ export function buildIsoCompileSource({
       'elseif not (n.id == WHl or n.id == PEl or n.id == MAl or n.id == INl) then return nil end ' +
       'n = n.next end ' +
       'return out end ' +
+      // The floats LaTeX's lists still hold when the block ends: on
+      // \\@deferlist (multicol's \\end@dblfloat puts a figure* straight
+      // there; the next page's \\@startcolumn places it), and on \\@toplist,
+      // \\@botlist (the remainder's page took them: multicol's
+      // \\process@deferreds after the last page it shipped). In print they
+      // come out after the run is over. Each is kept (placement from its
+      // \\count: bits + 32 × type) and shipped as a page of its own after the
+      // remainder (iso-result.js).
+      'function tdom_iso_keepfloat(bn, cnt, kind, figt, tabt) ' +
+      'local b = tex.box[bn] if not b then return end ' +
+      'cnt = tonumber(cnt) or 0 local ft = math.floor(cnt / 32) local bits = cnt - ft * 32 ' +
+      'local function on(k) return math.fmod(math.floor(bits / k), 2) == 1 end ' +
+      'local pl = "" ' +
+      'if on(1) then pl = pl .. "h" end if on(2) then pl = pl .. "t" end ' +
+      'if on(4) then pl = pl .. "b" end if on(8) then pl = pl .. "p" end ' +
+      'if not on(16) then pl = pl .. "!" end ' +
+      'local ty = (ft == tonumber(figt)) and "figure" or (ft == tonumber(tabt)) and "table" or ("float" .. ft) ' +
+      'tdom_iso.nfl = (tdom_iso.nfl or 0) + 1 tdom_iso.fl = tdom_iso.fl or {} ' +
+      'tdom_iso.fl[tdom_iso.nfl] = { box = node.copy_list(b), pl = pl, ty = ty, kind = kind } end ' +
+      'function tdom_iso_load_float(i) local f = tdom_iso.fl and tdom_iso.fl[i] if not f or not f.box then return end ' +
+      'local b = f.box f.box = nil local IN = tex.sp("1in") ' +
+      'tex.box[255] = b tex.hoffset = (f.padl or 0) - IN tex.voffset = -IN ' +
+      'tex.pagewidth = math.max((b.width or 0) + (f.padl or 0) + (f.padr or 0), 65536) ' +
+      'tex.pageheight = math.max((b.height or 0) + (b.depth or 0), 65536) end ' +
       'function tdom_iso_ship(bn) ' +
       'tdom_iso.ships = tdom_iso.ships + 1 ' +
       'local b = bn and tex.box[bn] ' +
@@ -1027,6 +1051,15 @@ export function buildIsoCompileSource({
       "\\directlua{tdom_iso_counter('tdom@twocolumn',0)}\\fi\\makeatother"
   );
   L.push("\\directlua{tdom_iso_counter('tdom@columnwidth',\\number\\dimexpr\\columnwidth\\relax)}");
+  if (realOutput) {
+    L.push('\\makeatletter');
+    L.push('\\edef\\TDOM@isoft{\\ifcsname ftype@figure\\endcsname\\csname ftype@figure\\endcsname\\else 0\\fi,' +
+      '\\ifcsname ftype@table\\endcsname\\csname ftype@table\\endcsname\\else 0\\fi}');
+    for (const [list, kind] of [['@deferlist', 'd'], ['@toplist', 't'], ['@botlist', 'b']]) {
+      L.push(`{\\def\\@elt#1{\\directlua{tdom_iso_keepfloat(\\number#1,\\number\\count#1,"${kind}",\\TDOM@isoft)}}\\${list}}`);
+    }
+    L.push('\\makeatother');
+  }
   // harvest: strip pre-body machinery + inserts, record per-item dims
   // (real break opportunities for the page builder), vpack and ship.
   // Same inline-Lua constraint: no '%'/'#' characters (LaTeX catcodes).
@@ -1117,6 +1150,12 @@ export function buildIsoCompileSource({
       'local pw = (tex.pagewidth and tex.pagewidth > 0) and tex.pagewidth or (tex.dimen.paperwidth or 0) ' +
       'local padl = math.max(0, ml) ' +
       'local padr = math.max(0, pw - padl - (b.width or 0)) ' +
+      'local fls = {} ' +
+      'for i = 1, (tdom_iso.nfl or 0) do local fk = tdom_iso.fl[i] local fb = fk.box ' +
+      'fk.padl = padl fk.padr = math.max(0, pw - padl - (fb.width or 0)) ' +
+      'table.insert(fls, \'{"n":\' .. i .. \',"w":\' .. bp(fb.width) .. \',"h":\' .. bp(fb.height) .. \',"d":\' .. bp(fb.depth) .. ' +
+      '\',"pl":\' .. jq(fk.pl) .. \',"ty":\' .. jq(fk.ty) .. \',"kind":\' .. jq(fk.kind) .. ' +
+      '\',"padl":\' .. bp(fk.padl) .. \',"padr":\' .. bp(fk.padr) .. \'}\') end ' +
       'local f = io.open("state.json", "w") ' +
       'local labs = {} ' +
       'for _, kv in ipairs(tdom_iso.labels) do ' +
@@ -1153,6 +1192,7 @@ export function buildIsoCompileSource({
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
       '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. (tdom_iso.p1restore and \',"p1restore":1\' or "") .. ' +
       '(tdom_iso.p1float and \',"p1float":1\' or "") .. ' +
+      '\',"floats":[\' .. table.concat(fls, ",") .. \']\' .. ' +
       '\',"lead":[\' .. table.concat(tdom_iso.lead or {}, ",") .. \']\' .. ' +
       '\',"labels":[\' .. table.concat(labs, ",") .. \'],"toclines":[\' .. table.concat(tls, ",") .. ' +
       '\'],"events":[\' .. table.concat(evs, ",") .. \'],"shipitems":[\' .. table.concat(sis, ",") .. ' +
@@ -1166,6 +1206,10 @@ export function buildIsoCompileSource({
       'tex.pageheight = math.max((b.height or 0) + (b.depth or 0), 65536)}'
   );
   L.push('\\shipout\\box255');
+  if (realOutput) {
+    L.push('\\newcount\\TDOMisofl\\loop\\ifnum\\TDOMisofl<\\directlua{tex.write(tostring(tdom_iso.nfl or 0))}\\relax' +
+      '\\advance\\TDOMisofl 1 \\directlua{tdom_iso_load_float(\\the\\TDOMisofl)}\\shipout\\box255 \\repeat');
+  }
   L.push('\\csname @@end\\endcsname');
   return L.join('\n') + '\n';
 }

@@ -64,7 +64,10 @@ export async function readIsoCompileResult(
     }
   }
   const pageCache = process.env.TDOM_ISO_PAGE_CACHE === '0' ? null : (engine.isoPageCache ??= new IsoPageCache());
-  const svgPaths = await renderIsoPages(jobdir, pdf, ships + 1, undefined, pageCache);
+  // (the floats the run left in LaTeX's lists ship after the remainder, a
+  // page each: tex-templates.js tdom_iso_keepfloat)
+  const isoFloats = Array.isArray(st.floats) ? st.floats : [];
+  const svgPaths = await renderIsoPages(jobdir, pdf, ships + 1 + isoFloats.length, undefined, pageCache);
   const chunks = [];
   const items = [];
   // fires absorbed BEFORE the first ship are real page breaks whose
@@ -161,6 +164,41 @@ export async function readIsoCompileResult(
     items.push({ k: 'box', h, d: 0, chunk: key, coff: 0, full: 1 });
     items.push({ k: 'eject', v: -10000 });
   }
+  // The floats the run left in LaTeX's lists (multicol's figure*): before
+  // they vanished with the run (tex64-internal #147). Each is drawn from
+  // its own page. One left on \@deferlist is anchored where the remainder
+  // starts, as a deferred float: multicol's \end@dblfloat puts it there
+  // with no output routine and no anchor penalty, and the next page's
+  // \@startcolumn places it (pagebuilder.js). One the remainder's page took
+  // for its top or foot (\@toplist, \@botlist) goes there as it is
+  // (`force`), anchored after the remainder's first box: the room the
+  // block had on that page (pagebuilder.js roomAt, continuationRooms) is
+  // read before it, as the run gave it that room itself.
+  const floats = [];
+  const forced = [];
+  for (let i = 0; i < isoFloats.length; i++) {
+    const f = isoFloats[i];
+    const key = `${block.id}#${f.n}`;
+    const padl = f.padl > 0 ? f.padl : 0;
+    const padr = f.padr > 0 ? f.padr : 0;
+    chunks.push({
+      key,
+      svg: cropSvg(readFileSync(svgPaths[ships + 1 + i], 'utf8'), padl + f.w + padr, f.h + f.d),
+      wBp: padl + f.w + padr,
+      logicalWBp: f.w,
+      xBp: -padl,
+      hBp: f.h + f.d,
+      editPage: ships + 2 + i,
+    });
+    const force = f.kind === 't' || f.kind === 'b' ? f.kind : null;
+    floats.push({
+      n: f.n, placement: f.pl, type: f.ty, w: f.w, h: f.h, d: f.d, gfx: true,
+      items: [{ k: 'box', h: f.h, d: f.d, w: f.w, runs: [] }],
+      ...(force ? { force } : { defer: 1 }),
+    });
+    if (force) forced.push({ k: 'fm', n: f.n });
+    else items.push({ k: 'fm', n: f.n });
+  }
   // remainder galley = the LAST pdf page (our manual shipout); its items
   // carry chunk-local offsets so page breaks inside it clip correctly
   const svgPath = svgPaths[ships];
@@ -184,12 +222,14 @@ export async function readIsoCompileResult(
       if (it.k === 'box') {
         items.push({ ...it, chunk: remainderKey, coff });
         coff += (it.h ?? 0) + (it.d ?? 0);
+        items.push(...forced.splice(0));
       } else {
         items.push(it);
         if (it.k === 'glue' || it.k === 'kern') coff += it.a ?? 0;
       }
     }
   }
+  items.push(...forced);
   // the \vsize and \@colroom a longtable leaves the page it ends on with
   // (tex-templates.js ltend): the page builder breaks the rest of that page
   // for them (pagebuilder.js 'vsize'). A pair of zeros is a measurement too:
@@ -272,5 +312,6 @@ export async function readIsoCompileResult(
     compiledShort: short,
     state,
     chunks,
+    floats,
   };
 }

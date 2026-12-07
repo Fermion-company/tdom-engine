@@ -880,6 +880,30 @@ class PageBuilder {
   /** \@addtocurcol — the float was just declared at the current position. */
   #handleFloat(e) {
     const f = e.f;
+    if (f.defer) {
+      // multicol's \end@dblfloat: \@cons\@deferlist\@currbox, with no
+      // output routine and no anchor penalty; the next \@startcolumn places it
+      this.deferlist.push(f);
+      return;
+    }
+    if (f.force) {
+      // the top or foot of this page, where an isolated compile's LaTeX put
+      // it (iso-result.js): \@flupdates, with no placement test
+      const top = f.force === 't';
+      const list = top ? this.toplist : this.botlist;
+      const room = this.#floatHt(f) + (list.length ? this.floatsep.w : this.textfloatsep.w);
+      if (top) {
+        this.topnum--;
+        this.toproom -= room;
+      } else {
+        this.botnum--;
+        this.botroom -= room;
+      }
+      this.colnum--;
+      this.colroom -= room;
+      list.push(f);
+      return;
+    }
     // (the float's \@specialoutput ends with \global\vsize\@colroom)
     this.vsizeOff = 0;
     let inserted = false;

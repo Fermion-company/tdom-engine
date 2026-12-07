@@ -276,6 +276,36 @@ PARA-B \filler{b}{80} BOXEND
 \end{tcolorbox}
 
 PARA-C \filler{c}{4} ENDMARK`), ['AEND', 'FIGK1', 'PARA-C', 'ENDMARK']],
+  // multicol puts a figure* on \@deferlist: the next page's top takes it,
+  // after the columns (the isolated compile of the multicols keeps it)
+  ['a figure* in multicols', doc('article', '\\usepackage{multicol}', String.raw`PARA-A \filler{a}{4} AEND
+
+\begin{multicols}{2}
+PARA-B \filler{b}{10} BEND
+\begin{figure*}[t]
+\centering
+\rule{5cm}{3cm}
+\caption{FIGM1 caption}
+\end{figure*}
+PARA-D \filler{d}{10} DEND
+\end{multicols}
+
+PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
+  // ... and when the columns go on to the next page, its top takes the
+  // figure* above them
+  ['a figure* in multicols that cross a page', doc('article', '\\usepackage{multicol}', String.raw`PARA-A \filler{a}{4} AEND
+
+\begin{multicols}{2}
+PARA-B \filler{b}{34} BEND
+\begin{figure*}[t]
+\centering
+\rule{5cm}{3cm}
+\caption{FIGM1 caption}
+\end{figure*}
+PARA-D \filler{d}{4} DEND
+\end{multicols}
+
+PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
 ];
 
 for (const [name, source, markers] of cases) {

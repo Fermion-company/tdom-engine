@@ -72,6 +72,10 @@ export function buildStream(block, chunks) {
       h: f.h ?? 0,
       d: f.d ?? 0,
       gfx: f.gfx,
+      // (an isolated compile's float left on \@deferlist, or on the top or
+      // foot of its last page: iso-result.js)
+      ...(f.defer ? { defer: 1 } : {}),
+      ...(f.force ? { force: f.force } : {}),
       blockId: block.id,
       units,
     };

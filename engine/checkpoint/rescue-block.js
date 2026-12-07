@@ -74,7 +74,7 @@ export async function rescueBlock(engine, idx, why, callbacks) {
 export function isoGalley(iso) {
   return {
     items: iso.items,
-    floats: [],
+    floats: iso.floats ?? [],
     w: iso.w,
     h: iso.h,
     d: iso.d,
