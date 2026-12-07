@@ -694,7 +694,7 @@ export class CanonicalRenderer {
       const restored = {
         ...prior, id, pdf, synctex, rev, inputEpoch: this.inputEpoch, srcHash: this.#sourceHash(source),
         readers: 0, retired: false, filesDeleted: false, editGlyphs: undefined, rebound: (prior.rebound ?? 0) + 1,
-        reverseSyncPdf: undefined, reverseSyncFile: undefined,
+        reverseSyncPdf: undefined, reverseSyncFile: undefined, copySheets: undefined,
       };
       this.#registerGeneration(restored);
       return restored;
@@ -2454,8 +2454,10 @@ export class CanonicalRenderer {
       const again = await ask(pages);
       // (marked: the copy has no record of a word a form draws and answers
       // with whatever holds the point, so the click handler takes the answer
-      // only where the word printed there is on the line it lands on, server.js
-      // /synctex; a running letterhead's word got \newpage: Astra r11)
+      // only where the word printed there is on the line it lands on and the
+      // copy records that line at the word, server.js /synctex and
+      // copyLinesAtWords; a running letterhead's word got \newpage: Astra r11,
+      // and a body line naming it too: Astra r12)
       return again && this.#projectSourceFile(again.file) ? { ...again, viaCopy: true } : hit;
     } catch {
       return null;
@@ -2491,6 +2493,71 @@ export class CanonicalRenderer {
       return pdf;
     })().catch(() => cur.pdf);
     return cur.reverseSyncPdf;
+  }
+
+  /**
+   * For each printed word (a pdftotext box in displayed coordinates, and
+   * `next`, the box printed after it on its line), the source lines the
+   * SyncTeX copy without form sheets (reverseSync's `viaCopy` answers)
+   * records at it: the glue before the word and the glue up to `next` (each
+   * made where TeX read that space) and math on its baseline. A glyph run's
+   * record (`x`) only repeats the line of the record before it (the glue, a
+   * font kern made at the paragraph's end), so it names no line; it shows the
+   * word is typeset on the page. Empty for a word inside which no glyph run
+   * ends: what a form draws has no record in the copy, and the records around
+   * it are those of whatever placed the form (a running head's are the output
+   * routine's, on the line the page broke at). Null when the copy or the page
+   * cannot be read, or the page is turned.
+   */
+  async copyLinesAtWords({ id, page, words } = {}) {
+    if (!Number.isInteger(page) || page < 1 || !Array.isArray(words) || !words.length ||
+        !words.every(({ word } = {}) => word && [word.left, word.top, word.right, word.bottom].every(Number.isFinite) &&
+          word.right > word.left && word.bottom > word.top)) return null;
+    const cur = this.#acquireGeneration(id);
+    if (!cur) return null;
+    try {
+      if (!cur.synctex || await this.#reverseSyncPdf(cur) === cur.pdf || !cur.reverseSyncFile) return null;
+      const paper = cur.papers?.[page - 1] ?? null;
+      if (Number(paper?.rotation) % 360) return null;
+      const transform = await this.#syncContentTransform(cur, page);
+      if (transform == null) return null;
+      cur.copySheets ??= new Map();
+      if (!cur.copySheets.has(page)) {
+        cur.copySheets.set(page, readSyncTeXSourcePage(cur.reverseSyncFile, page, { cwd: this.docDir }).catch(() => null));
+        while (cur.copySheets.size > 4) cur.copySheets.delete(cur.copySheets.keys().next().value);
+      }
+      const sheet = await cur.copySheets.get(page);
+      if (!sheet || cur.filesDeleted) return null;
+      // (records are TeX's position after the node: a glyph run's ends at its
+      // last glyph's right edge, a glue's at the start of what follows it)
+      const tolerance = 0.5, scale = 72 / 72.27 / 65536;
+      const spans = words.map(({ word, next }) => ({
+        // (a baseline lies in the lower half of the word's box)
+        ...word, lower: word.top + (word.bottom - word.top) / 2,
+        end: Number.isFinite(next?.left) && next.left > word.right ? next.left : word.right,
+        printed: false, found: new Map(),
+      }));
+      for (const row of sheet.lines) {
+        const record = /^([xg$])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+)$/.exec(row);
+        if (!record) continue;
+        const [, kind, tag, line, h, v] = record;
+        const at = syncTeXResultToDisplayed({ x: (Number(h) + sheet.originX) * scale, y: (Number(v) + sheet.originY) * scale },
+          paper, transform);
+        for (const span of spans) {
+          if (!(at.y >= span.lower && at.y <= span.bottom + tolerance)) continue;
+          const inside = at.x > span.left + tolerance && at.x <= span.right + tolerance;
+          if (kind === 'x' && inside) span.printed = true;
+          if (kind === 'x' || at.x < span.left - tolerance || at.x > (kind === 'g' ? span.end : span.right) + tolerance) continue;
+          const file = sheet.inputs.get(Number(tag));
+          if (file) span.found.set(`${tag}:${line}`, { file: this.#logicalInputPath(cur, file), line: Number(line) });
+        }
+      }
+      return spans.map(span => span.printed ? [...span.found.values()] : []);
+    } catch {
+      return null;
+    } finally {
+      this.#releaseGeneration(cur);
+    }
   }
 
   /** Map a source position into the latest canonical PDF.  Direct editing

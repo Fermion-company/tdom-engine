@@ -2680,6 +2680,33 @@ async function wordsAtPaperPoint({ renderer, page, x, y, id }) {
     prevPoint: center(line[at - 1]), nextPoint: center(line[at + 1]),
   };
 }
+// The printed word at a point on the canonical paper, first, then every
+// other word printed on the page with the same text, each with the word
+// printed after it on its line (as wordsAtPaperPoint finds them), as boxes.
+async function printedWordsAlike({ renderer, page, x, y, id }) {
+  const boxes = (await renderer.pageTextBoxes(id).catch(() => null))?.[page - 1];
+  if (!Array.isArray(boxes)) return null;
+  const word = boxes.find((box) => x >= box.left - 1 && x <= box.right + 1 && y >= box.top - 1 && y <= box.bottom + 1);
+  if (!word) return null;
+  const mid = (box) => (box.top + box.bottom) / 2;
+  const withNext = (item) => {
+    const height = Math.max(1, item.bottom - item.top);
+    const line = boxes.filter((box) => Math.abs(mid(box) - mid(item)) < height / 2).sort((a, b) => a.left - b.left);
+    return { word: item, next: line[line.indexOf(item) + 1] ?? null };
+  };
+  const text = syncWord(word.text);
+  return [word, ...boxes.filter((box) => box !== word && syncWord(box.text) === text)].map(withNext);
+}
+// How many times a source line, as syncSourceWords reads it, holds a word
+// (a Japanese run: as a part of the line's text).
+function syncWordCount(line, word) {
+  const words = syncSourceWords(line);
+  if (!/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(word)) return words.filter((item) => item === word).length;
+  const text = words.join('');
+  let count = 0;
+  for (let at = text.indexOf(word); word && at >= 0; at = text.indexOf(word, at + word.length)) count++;
+  return count;
+}
 async function refineSyncHitByWords({ renderer, page, id, hit, context, resolveFile, sourceLine = activeSourceLine }) {
   const word = syncWord(context?.word);
   if (!word) return null;
@@ -3698,6 +3725,23 @@ const server = http.createServer(async (req, res) => {
             { word, prev, next });
           printed = value >= 2 || value === 1 && (/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}]/u.test(word) ||
             !prev && !next && word.length >= 4);
+        }
+        // The words alone do not say the line printed them: a running head
+        // drawn by a form, naming what a body line also names, got that body
+        // line (Astra r12). The copy must record the line at the clicked word
+        // (canonical.js copyLinesAtWords), and at no more of the page's words
+        // of that text than the line holds: SyncTeX gives what the output
+        // routine sets (a head typed in \fancyhead) the line the page broke
+        // at, and when that line names the head's words too, the two are not
+        // told apart.
+        if (printed) {
+          const alike = await printedWordsAlike(point);
+          const found = alike && await renderer.copyLinesAtWords({ id, page, words: alike });
+          if (invalidPaper()) return unavailable();
+          const target = refined?.file ?? file, line = refined?.line ?? hit.line;
+          const names = lines => lines.some(item => resolveFile(item.file) === target && item.line === line);
+          printed = !!found && names(found[0]) &&
+            found.filter(names).length <= syncWordCount(sourceLine(target, line), word);
         }
         if (!printed) return json(res, { error: 'source location is outside the project' }, 404);
       }

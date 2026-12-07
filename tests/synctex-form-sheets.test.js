@@ -195,6 +195,73 @@ ProbeLaterA the team returned to take another sample.
 \end{document}
 `;
 
+// Astra r12: the running head's letterhead and a body line both name the
+// laboratory. Refined by the words alone, the copy's answer for a word of the
+// head was that body line. The copy has no record of what the form draws (no
+// glyph run ends inside those words; the records around them are the output
+// routine's), while each body word has its own line's records beside it.
+const REPEATED = String.raw`\documentclass{article}
+\usepackage[most]{tcolorbox}
+\input{letterhead}
+\usepackage{fancyhdr}
+\fancyhf{}
+\fancyhead[L]{\PrintLetterhead}
+\pagestyle{fancy}
+\begin{document}
+ProbeFirstA samples arrived at the regional laboratory on Monday.\\
+ProbeFirstB inspectors recorded a second reading at the intake.\\
+Northbridge Regional Water Laboratory signed the report before dispatch.
+\newpage
+ProbeLaterA the team returned to take another sample.
+\end{document}
+`;
+// The head typed in \fancyhead instead, and the page broken on the line that
+// names it too: SyncTeX gives the head's words that line (the output routine
+// runs while TeX reads it), so the copy records it at both. Neither is taken;
+// the other body lines still are.
+const TYPED_SAME_LINE = REPEATED.replace('\\PrintLetterhead', 'Northbridge Regional Water Laboratory')
+  .replace('dispatch.\n\\newpage', 'dispatch.\\newpage');
+const HEAD_WORDS = ['Northbridge', 'Regional', 'Water', 'Laboratory'];
+const REPEATED_BODY = [['ProbeFirstA', 9], ['Monday.', 9], ['ProbeFirstB', 10], ['intake.', 10],
+  ...HEAD_WORDS.map(word => [word, 11]), ['dispatch.', 11]];
+
+// A word's box and the box printed after it on its line, the first (head) or
+// last (body) of the page's boxes with that text.
+function wordOnPaper(words, text, which) {
+  const named = words.filter(box => box.text === text).sort((a, b) => a.top - b.top);
+  const word = which === 'head' ? named[0] : named.at(-1);
+  assert.ok(word, `${text} is printed`);
+  const mid = box => (box.top + box.bottom) / 2;
+  const line = words.filter(box => Math.abs(mid(box) - mid(word)) < (word.bottom - word.top) / 2)
+    .sort((a, b) => a.left - b.left);
+  return { word, next: line[line.indexOf(word) + 1] ?? null };
+}
+
+test('the copy records a line only at the words it typeset', toolsOpts, async (t) => {
+  const docDir = dirFor(t, 'tdom-form-sheets-doc-');
+  const workDir = dirFor(t, 'tdom-form-sheets-canon-');
+  writeFileSync(path.join(docDir, 'letterhead.tex'), LETTERHEAD);
+  writeFileSync(path.join(docDir, 'main.tex'), REPEATED);
+  const c = new CanonicalRenderer({ workDir, docDir, debounceMs: 0 });
+  try {
+    const generation = await c.ensure(REPEATED, 1);
+    const id = generation.id;
+    const [words] = await c.pageTextBoxes(id, 1);
+    const head = wordOnPaper(words, 'Northbridge', 'head').word;
+    const hit = await c.reverseSync({ page: 1, x: (head.left + head.right) / 2, y: (head.top + head.bottom) / 2, id });
+    assert.equal(hit?.viaCopy, true, 'page 1 is answered from the copy');
+    const linesAt = async (text, which) => (await c.copyLinesAtWords({ id, page: 1, words: [wordOnPaper(words, text, which)] }))?.[0];
+    for (const text of HEAD_WORDS) assert.deepEqual(await linesAt(text, 'head'), [], `the head's ${text}`);
+    for (const [text, line] of REPEATED_BODY) {
+      const lines = await linesAt(text, 'body');
+      assert.ok(lines?.some(item => path.basename(item.file) === 'canon.tex' && item.line === line),
+        `${text}: ${JSON.stringify(lines)}`);
+    }
+  } finally {
+    c.dispose();
+  }
+});
+
 async function until(read, description) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
@@ -276,6 +343,45 @@ test('a click is answered from the copy only where the word printed there is on 
         assert.equal(reply.status, 200, `${word}: ${JSON.stringify(reply.data)}`);
         assert.equal(path.basename(reply.data.file), 'main.tex', word);
         assert.equal(reply.data.line, line, word);
+      }
+    }
+  });
+});
+
+test('a word of the running head is not answered with a body line that names it too', { ...toolsOpts, timeout: 240_000 }, async (t) => {
+  const project = dirFor(t, 'tdom-form-sheets-project-');
+  writeFileSync(path.join(project, 'letterhead.tex'), LETTERHEAD);
+  await withServer(t, async (request) => {
+    let previous = null;
+    for (const [name, text, body] of [
+      ['repeated.tex', REPEATED, REPEATED_BODY],
+      ['typed.tex', TYPED_SAME_LINE, REPEATED_BODY.filter(([word]) => !HEAD_WORDS.includes(word))],
+    ]) {
+      const filePath = path.join(project, name);
+      writeFileSync(filePath, text);
+      const opened = await request('/open', { filePath, projectRoot: project, text });
+      assert.equal(opened.status, 200);
+      const canonical = await until(async () => {
+        const { data } = await request('/status');
+        assert.ok(!data.canonical?.error, data.canonical?.error);
+        return data.canonical?.id && data.canonical.id !== previous && data.canonical.rev === data.srcRev &&
+          !data.busy && data.canonical;
+      }, `${name} did not compile`);
+      previous = canonical.id;
+      const { data } = await request('/canonical/boxes?c=' + canonical.id);
+      for (const displayed of [true, false]) {
+        const click = ({ word: box }) => request('/synctex', { page: 1, x: (box.left + box.right) / 2,
+          y: (box.top + box.bottom) / 2, id: canonical.id, ...(displayed && { displayedSourceRev: canonical.rev }) });
+        for (const word of HEAD_WORDS) {
+          assert.deepEqual(await click(wordOnPaper(data.pages[0], word, 'head')),
+            { status: 404, data: { error: 'source location is outside the project' } }, `${name}: the head's ${word}`);
+        }
+        for (const [word, line] of body) {
+          const reply = await click(wordOnPaper(data.pages[0], word, 'body'));
+          assert.equal(reply.status, 200, `${name}: ${word}: ${JSON.stringify(reply.data)}`);
+          assert.equal(path.basename(reply.data.file), name, word);
+          assert.equal(reply.data.line, line, `${name}: ${word}`);
+        }
       }
     }
   });
