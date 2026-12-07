@@ -165,8 +165,12 @@ export function buildStream(block, chunks) {
         ((flags & 3) === 0 || (flags & 4) !== 0) && hasRuns;
       let gfxChunk = null;
       if (it.chunk) {
-        gfxChunk = { blockId: it.chunk, yOff: it.coff ?? 0, w: chunks.get(it.chunk)?.logicalWBp ?? chunks.get(it.chunk)?.wBp ?? galley.w };
+        const ic = chunks.get(it.chunk);
+        gfxChunk = { blockId: it.chunk, yOff: it.coff ?? 0, w: ic?.logicalWBp ?? ic?.wBp ?? galley.w };
         if (it.full) gfxChunk.full = 1; // real shipped page: owns folio/hf
+        // a picture of an earlier text the exact compile could not replace
+        // (rescue-block.js outdateFailedPictures)
+        if (ic && ic.forGalley !== galleyHash) gfxChunk.stale = 1;
       } else if (wantExact && bc && !useCurrentSafeLine) {
         // held: an earlier generation's lines and pixels (display only: its
         // glyph geometry is not the current source's, #103)

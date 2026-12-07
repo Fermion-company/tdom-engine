@@ -96,7 +96,7 @@ import { isPathInside } from '../project-inputs.js';
 import { instrumentEditRegions } from '../edit-regions.js';
 import { chainWorkDue, scheduleBackground as scheduleBackgroundHelper } from './background-scheduler.js';
 import { typesetBlock as typesetBlockHelper } from './typeset-dispatch.js';
-import { rescueBlock as rescueBlockHelper, isoGalley } from './rescue-block.js';
+import { rescueBlock as rescueBlockHelper, isoGalley, outdateFailedPictures } from './rescue-block.js';
 import { trailingGlueSpec } from './util/galley.js';
 import { runChainPass as runChainPassHelper, chainAfterPass as chainAfterPassHelper, runWitnessPass } from './chain-pass.js';
 import { runUpdateTypesetPhase } from './update-typeset-phase.js';
@@ -3339,6 +3339,11 @@ export class CheckpointEngine {
               // collateral (a sane text re-rescued at a mid-breakage page
               // offset) un-freezes by itself when its inputs revert.
               this.diagnostics.push(`async rescue ${bid}: ${err?.message ?? err}`);
+              // pictures of an earlier text that nothing will now replace
+              // wait for the exact paper (rescue-block.js)
+              await this.#locked(async () => {
+                if (outdateFailedPictures(this.blocks.find((b) => b.id === bid), this.chunks, err?.message)) this.#asyncRepaginate();
+              }).catch((e) => this.diagnostics.push(`async rescue ${bid}: ${e?.message ?? e}`));
             }
           });
           // One turn of the event loop per entry. A re-keyed or pre-empted

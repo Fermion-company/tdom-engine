@@ -3,6 +3,11 @@ import { cropSvg, cropSvgAt } from './util/svg.js';
 import { renderIsoPages } from './iso-pages.js';
 import { IsoPageCache } from './iso-page-cache.js';
 
+// A split the rooms did not take (below). LuaLaTeX's own paper exists then,
+// unlike a broken text's: rescue-block.js outdateFailedPictures reads it.
+const NOT_SPLIT_FOR_ROOMS = 'was not split for its rooms';
+export const splitForRoomsRejected = (message) => typeof message === 'string' && message.includes(NOT_SPLIT_FOR_ROOMS);
+
 export async function readIsoCompileResult(
   engine,
   { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, pageTop = false, strut, entryOff, rooms = [], short = null, seeded = false, labelSnap, isoCompileCold }
@@ -57,7 +62,7 @@ export async function readIsoCompileResult(
     }
     if (tall) {
       if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
-      const msg = `isolated rescue of ${block.id} was not split for its rooms (${tall})`;
+      const msg = `isolated rescue of ${block.id} ${NOT_SPLIT_FOR_ROOMS} (${tall})`;
       if (engine.isoFailCache.size > 200) engine.isoFailCache.clear();
       engine.isoFailCache.set(negKey, msg);
       throw new Error(msg);

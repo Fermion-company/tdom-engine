@@ -1,3 +1,5 @@
+import { splitForRoomsRejected } from './iso-result.js';
+
 export async function rescueBlock(engine, idx, why, callbacks) {
   const {
     rescueCacheKey, isoCacheGet, isoBaseGet, bootIsoCompile, jobBlock, stateJobBody, pumpRescues, brokenBlockGalley,
@@ -93,4 +95,37 @@ export function isoGalley(iso) {
     tdomPageShort: iso.compiledShort ?? null,
     tdomIsoChunks: iso.chunks,
   };
+}
+
+/**
+ * The exact compile of a block's current text failed because its split did
+ * not fit the rooms the page gives it (iso-result.js; `failure` is the pump's
+ * error message), and the pictures it shows were made from an earlier text:
+ * a stale-first copy keeps them (tdomPaintSourceHash), and nothing replaces
+ * them before the exact paper. Their chunks no longer stand for the galley,
+ * so every line drawn from them is stale (stream.js) and its page waits for
+ * the exact paper instead of showing the old text as the current one (a
+ * multicols figure* caption edited while its re-split was rejected kept its
+ * old caption: tex64-internal #147). Pictures of the same text (only the
+ * rooms moved) stay, and so do the last good pictures of a broken text (a
+ * freeze: LuaLaTeX makes no paper of it, docs/10). Returns whether a chunk
+ * changed.
+ */
+export function outdateFailedPictures(block, chunks, failure) {
+  if (!splitForRoomsRejected(failure)) return false;
+  const g = block?.galley;
+  if (!g?.gfx || g.tdomPaintSourceHash == null || g.tdomPaintSourceHash === block.hash) return false;
+  const keys = new Set([block.id]);
+  for (const it of g.items ?? []) if (it.chunk) keys.add(it.chunk);
+  for (const f of g.floats ?? []) keys.add(`${block.id}#${f.n}`);
+  let changed = false;
+  for (const key of keys) {
+    const c = chunks.get(key);
+    if (!c || c.forGalley !== block.galleyHash) continue;
+    // a new record (chunks.set bumps the units' chunk revision), the same
+    // version: the picture is not fetched again
+    chunks.set(key, { ...c, forGalley: `${c.forGalley}:failed` });
+    changed = true;
+  }
+  return changed;
 }

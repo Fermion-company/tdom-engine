@@ -8,7 +8,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { texReady, provisionalPaper, exactLines, paperDifferences, pictureDifferences, waitDifferences, rescueDifferences, dumpLines } from './helpers/paper-compare.js';
+import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
+import { drain } from '../tools/harness.mjs';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
@@ -400,3 +403,64 @@ for (const [name, source, markers] of cases) {
     }
   });
 }
+
+// ---- #147 (audit 18): the exact compile of an edited multicols figure*
+// fails (its re-split does not fit the rooms the page gives it): the picture
+// of the old caption is not drawn as the current text, its page waits for
+// the exact paper (rescue-block.js outdateFailedPictures)
+test('an edited figure* whose exact compile fails shows no old caption as current', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const source = said19('article', 'multicol', String.raw`Beforemark ${said(33)}Firstend.
+
+\begin{figure}[!t]
+\centering
+\rule{4cm}{90mm}
+\caption{Ruby}
+\end{figure}
+
+\begin{multicols}{2}
+Colstart ${said(3)}
+\begin{figure*}[t]
+\centering
+\rule{42mm}{23mm}
+\caption{Copper measurements}
+\end{figure*}
+Coltail ${said(70)}Colend.
+\end{multicols}
+
+Aftermark ${said(3)}Lastend.`);
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-floats-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'engine') });
+  engine.canonical.schedule = () => {};
+  try {
+    await engine.open(source);
+    await drain(engine, 120_000);
+    const at = source.indexOf('Copper');
+    await engine.edit(at, at + 'Copper'.length, 'Nickel');
+    await drain(engine, 120_000);
+    const block = engine.blocks.find((b) => b.text.includes('\\begin{multicols}'));
+    assert.ok(block, 'the multicols block');
+    const ofBlock = (key) => key === block.id || key.startsWith(`${block.id}#`) || key.startsWith(`${block.id}@`);
+    const pictures = [];
+    const old = [];
+    for (const dl of engine.getDisplayLists()) {
+      for (const c of dl.commands) {
+        if (c.op !== 'chunk' || !ofBlock(c.chunk ?? '')) continue;
+        pictures.push(c.chunk);
+        if (c.st) continue;
+        // the words of the picture drawn as current (its page of the
+        // isolated compile's PDF)
+        const meta = engine.chunks.get(c.chunk);
+        const page = String(meta?.editPage ?? 1);
+        const words = meta?.editPdf
+          ? spawnSync('pdftotext', ['-f', page, '-l', page, '-', '-'], { input: meta.editPdf }).stdout.toString()
+          : '';
+        if (/Copper/.test(words)) old.push(`page ${dl.page}: ${c.chunk}`);
+      }
+    }
+    assert.ok(pictures.length, 'the multicols is drawn from its pictures');
+    assert.deepEqual(old, [], 'a picture of the old caption drawn as the current text');
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
