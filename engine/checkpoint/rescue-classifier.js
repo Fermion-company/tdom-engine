@@ -3,6 +3,7 @@ import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { isPathInside, resolveProjectInput } from '../project-inputs.js';
 import { stripComments } from './safety.js';
+import { inlineLiteral } from '../edit-regions.js';
 
 // Environments that drive TeX's page builder themselves (own \output,
 // column balancing against \vsize) or that MUST break across real pages
@@ -272,13 +273,109 @@ export function needsRescue(text, {
   return { needs: breakableRe ? breakableRe.test(live) : false, ...state };
 }
 
-const TABULARRAY_LONG_RE = /\\begin\s*\{(?:longtblr|longtabs)\}/;
+const TABULARRAY_LONG_RE = /\\begin\s*\{(?:longtblr|longtabs)\}/g;
+
+// Environments whose body TeX reads as characters (segmenter.js keeps the
+// same list for the document bounds), and the names the preamble gives such
+// environments (engine.literalEnvs: lstnewenvironment, newminted …).
+const LITERAL_TABLE_ENVS = new Set([
+  'verbatim', 'verbatim*', 'Verbatim', 'Verbatim*', 'BVerbatim', 'BVerbatim*',
+  'LVerbatim', 'LVerbatim*', 'SaveVerbatim', 'VerbatimOut', 'lstlisting', 'minted',
+  'filecontents', 'filecontents*', 'comment', 'tcblisting',
+]);
+
+// `text` with what TeX does not execute left out: comments, the bodies of
+// literal environments and inline code (\verb, \lstinline, \mintinline,
+// \detokenize{…}, \string). A manual that shows a table's source in a
+// verbatim block opened no table, and the block was split in an isolated
+// compile that also lost the \small the body had set (tex64-internal #148,
+// Astra 22).
+function executedText(text, literalEnvs = null) {
+  const src = String(text ?? '');
+  let out = '';
+  let kept = 0;
+  const skip = (from, to) => {
+    out += src.slice(kept, from) + ' ';
+    kept = to;
+  };
+  const tokens = /%|\\(?:[A-Za-z@]+|[\s\S])/g;
+  const argument = /\s*\{([^{}\\%]*)\}/y;
+  for (let token; (token = tokens.exec(src));) {
+    if (token[0] === '%') {
+      const newline = src.indexOf('\n', tokens.lastIndex);
+      const end = newline < 0 ? src.length : newline;
+      skip(token.index, end);
+      tokens.lastIndex = end;
+      continue;
+    }
+    const name = token[0].slice(1);
+    if (name === 'begin') {
+      argument.lastIndex = tokens.lastIndex;
+      const env = argument.exec(src)?.[1]?.trim();
+      if (env && (LITERAL_TABLE_ENVS.has(env) || literalEnvs?.has?.(env))) {
+        const close = src.indexOf(`\\end{${env}}`, argument.lastIndex);
+        const end = close < 0 ? src.length : close + env.length + 6;
+        skip(token.index, end);
+        tokens.lastIndex = end;
+      }
+      continue;
+    }
+    const literal = inlineLiteral(src, { name, end: tokens.lastIndex }, src.length);
+    if (literal) {
+      skip(token.index, literal.after);
+      tokens.lastIndex = Math.max(tokens.lastIndex, literal.after);
+    }
+  }
+  return out + src.slice(kept);
+}
+
+// Declarations that last to the end of their group: in the body, what is set
+// after them looks the way they say, and an isolated compile (the preamble
+// and the counters) has none of them. tabularray's own settings, the font and
+// its size, spacing, colour, and lengths or macros set again.
+const BODY_STATE_RE = new RegExp('^(?:' + [
+  '(?:Set|Def|New|Renew)Tblr[A-Za-z]*', 'UseTblrLibrary',
+  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
+  'fontsize', 'selectfont', 'linespread', 'setstretch', 'singlespacing', 'onehalfspacing', 'doublespacing',
+  '(?:rm|sf|tt|gt|mc)family', '(?:bf|md)series', '(?:it|sl|sc|up)shape', 'normalfont', 'color',
+  'setlength', 'addtolength', 'renewcommand', '[egx]?def', 'let', 'global',
+].join('|') + ')$');
+
+/** True when `text` sets such a declaration outside every group and
+ * environment of its own, so that it holds for the blocks after it. */
+export function setsBodyState(text, literalEnvs = null) {
+  const src = executedText(text, literalEnvs);
+  let depth = 0;
+  const tokens = /\\(?:[A-Za-z@]+|[\s\S])|[{}]/g;
+  for (let token; (token = tokens.exec(src));) {
+    const t = token[0];
+    if (t === '{') depth++;
+    else if (t === '}') depth = Math.max(0, depth - 1);
+    else {
+      const name = t.slice(1);
+      if (name === 'begin' || name === 'bgroup' || name === 'begingroup') depth++;
+      else if (name === 'end' || name === 'egroup' || name === 'endgroup') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && BODY_STATE_RE.test(name)) return true;
+    }
+  }
+  return false;
+}
 
 /** True when the block opens one of tabularray's long tables, itself or
- * through a local wrapper (structural-aliases.js records the sink). */
-export function opensTabularrayLongTable(text, structuralSinks = []) {
-  return structuralSinks.some((sink) => sink === 'longtblr' || sink === 'longtabs') ||
-    TABULARRAY_LONG_RE.test(stripComments(text));
+ * through a local wrapper (structural-aliases.js records the sink; the
+ * segmenter takes it only from lines TeX executes). */
+export function opensTabularrayLongTable(text, structuralSinks = [], literalEnvs = null) {
+  return tabularrayLongTables(text, structuralSinks, literalEnvs) > 0;
+}
+
+/** How many of tabularray's long tables the block opens (at least one when
+ * a wrapper opens it). */
+export function tabularrayLongTables(text, structuralSinks = [], literalEnvs = null) {
+  const direct = String(text ?? '').includes('\\begin')
+    ? [...executedText(text, literalEnvs).matchAll(TABULARRAY_LONG_RE)].length
+    : 0;
+  const wrapped = structuralSinks.some((sink) => sink === 'longtblr' || sink === 'longtabs');
+  return Math.max(direct, wrapped ? 1 : 0);
 }
 
 /** True when `text` opens a breakable box a project package declares. */

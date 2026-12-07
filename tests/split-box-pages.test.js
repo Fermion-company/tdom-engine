@@ -9,7 +9,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
-import { texReady, provisionalPaper, provisionalLines, exactLines, paperDifferences, dumpLines } from './helpers/paper-compare.js';
+import { texReady, provisionalPaper, provisionalLines, exactLines, paperDifferences, dumpLines, markerHits } from './helpers/paper-compare.js';
 
 const FILLER = String.raw`\newcount\k
 \newcommand\filler[2]{\k=0 \loop\advance\k by 1 #1\the\k\ The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. \ifnum\k<#2 \repeat}`;
@@ -510,4 +510,135 @@ test('a short longtable under a heading is where LuaLaTeX puts it from the first
     else process.env.TDOM_ISO_REAL_FORK = was;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// tex64-internal #148 (Astra 22): the gauge register of the audit, a jlreq
+// page with a long table whose units the body appends (\SetTblrInner before
+// it, or in the preamble), the inspectors' note on the line after the table.
+const register = ({ intro, setup = 'body', literal = false }) => {
+  const settings = '\\SetTblrInner[longtblr]{rowsep=4pt,cell{2-Z}{2}={appto={~cm}}}';
+  const rows = Array.from({ length: 12 }, (_, i) => `Site${String.fromCharCode(65 + i)}X & ${123 + 3 * i}\\\\`).join('\n');
+  const table = `\\begin{longtblr}[caption={Survey results}]{colspec={lX},rowhead=1,hlines}\nStation & Gauge reading\\\\\n${rows}\n\\end{longtblr}`;
+  // (the manual: the source of a 24-row table, shown after a \\small)
+  const example = Array.from({ length: 24 }, (_, i) => `Site${String.fromCharCode(65 + i)}X & ${123 + 3 * i} cm \\\\`).join('\n');
+  const body = literal
+    ? `${intro}\n\\small\n\nThe example below shows the source of one entry for each gauge.\n\\begin{verbatim}\n` +
+      `\\begin{longtblr}{colspec={ll},rowhead=1}\nStation & Gauge reading \\\\\n${example}\n\\end{longtblr}\n\\end{verbatim}\n\n` +
+      'The inspectors returned on Friday.\n\nAll readings were entered in the register before the next monitoring visit.'
+    : `${intro}\n${setup === 'body' ? settings : ''}\n\n${table}\nThe inspectors returned to the district office on Friday. All photographs and gauge readings were entered in the final register. A copy of the inspection record will accompany the maintenance order. The district surveyor will check the signed register before the next monitoring visit.`;
+  return String.raw`\documentclass{jlreq}
+\usepackage[paperwidth=148mm,paperheight=210mm,left=18mm,right=18mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{tabularray}
+` + (setup === 'preamble' ? settings + '\n' : '') + `\\begin{document}\n\\section{Inspection report}\n${body}\n\n\\end{document}\n`;
+};
+const shortIntro = 'The inspection covered twelve monitoring sites along the eastern ridge.';
+const longIntro = `${shortIntro} ${'The field team followed the same route as in the spring survey, and water levels were read from fixed gauges before any samples were taken. '.repeat(5)}`;
+// (TeX's box sits about 15bp above print in a jlreq long table: on the
+// \vsize=\maxdimen page tabularray puts \hbox{}\kern-\topskip where print has
+// its presep, in ca21f57 as here. Pages and counts are compared, not heights.)
+const samePages = (pages, exact, markers) => markers.flatMap((m) => {
+  const a = markerHits(pages, m).map((h) => h.page);
+  const b = markerHits(exact, m).map((h) => h.page);
+  return a.join() === b.join() ? [] : [`${m}: provisional pages ${a.join(',') || 'none'}, LuaLaTeX ${b.join(',') || 'none'}`];
+});
+// (a split block's pictures are its pages: `b2@p1`, then `b2`)
+const isTablePicture = (engine, c) => c.op === 'chunk' && engine.blocks.some((b) => /longtblr/.test(b.text) &&
+  (c.src === b.id || String(c.src).startsWith(`${b.id}@`)));
+const tablePictures = (engine) => engine.getDisplayLists().flatMap((dl) => dl.commands
+  .filter((c) => isTablePicture(engine, c))
+  .map((c) => `p${dl.page}:${c.src}`));
+// (words the split table's pictures show: each of the marker's lines on
+// LuaLaTeX's paper lies inside one of them on the same page)
+const pictureMisses = (engine, exact, markers) => markers.flatMap((m) => {
+  const hits = markerHits(exact, m);
+  if (!hits.length) return [`${m}: not on LuaLaTeX's paper`];
+  return hits.filter((hit) => !engine.getDisplayLists().find((dl) => dl.page === hit.page)?.commands
+    .some((c) => isTablePicture(engine, c) && hit.y >= c.y - 3 && hit.y <= c.y + c.h + 6))
+    .map((hit) => `${m}: LuaLaTeX p${hit.page}@${hit.y}, no picture of the table there`);
+});
+
+async function registerStages(stages, check) {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-register-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  let source = stages[0][1];
+  try {
+    await engine.open(source);
+    await drain(engine, 120_000);
+    for (const [stage, next] of stages) {
+      if (next !== source) {
+        let l = 0;
+        while (l < source.length && source[l] === next[l]) l++;
+        let r = 0;
+        while (r < Math.min(source.length, next.length) - l && source.at(-1 - r) === next.at(-1 - r)) r++;
+        await engine.edit(l, source.length - r, next.slice(l, next.length - r));
+        source = next;
+        await drain(engine, 120_000);
+      }
+      const exact = exactLines(path.join(root, `exact-${stage}`), source);
+      check(stage, engine, provisionalLines(engine), exact);
+    }
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A table that fits where it stands, its note crossing to the next page:
+// measured as one height with the note, the table was split in isolation
+// without the units the body appended, and the page that LuaLaTeX ends the
+// note on was lost (dev 0418bcc: no unit, one page). TeX's box is kept.
+test('a tabularray table that fits keeps the units the body appended when its note crosses the page (#148, Astra 22)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  await registerStages([['open', register({ intro: shortIntro })]], (stage, engine, pages, exact) => {
+    assert.equal(pages.length, exact.length, `${stage}: pages\n${dumpLines(pages)}`);
+    assert.equal(markerHits(pages, 'cm').length, 12, `${stage}: the twelve units\n${dumpLines(pages)}`);
+    assert.equal(markerHits(exact, 'cm').length, 12);
+    assert.deepEqual(samePages(pages, exact, ['SiteAX', 'SiteLX', 'Friday', 'visit']), [], dumpLines(pages));
+    assert.deepEqual(tablePictures(engine), [], 'TeX\'s own box, no isolated picture');
+  });
+});
+
+// A table split in isolation stayed split once an edit above it let it fit:
+// the decision was kept for its text. Where it fits again, the walk sets
+// TeX's box again; lengthened, it is split again. (Settings in the preamble,
+// which the isolated compile has; after a \SetTblrInner in the body the table
+// keeps TeX's box throughout, as in ca21f57.)
+test('a tabularray table split in isolation goes back to TeX\'s box when an edit above it lets it fit (#148, Astra 22)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const long = register({ intro: longIntro, setup: 'preamble' });
+  const short = register({ intro: shortIntro, setup: 'preamble' });
+  await registerStages([['open', long], ['short', short], ['long', long], ['short2', short]], (stage, engine, pages, exact) => {
+    assert.equal(pages.length, exact.length, `${stage}: pages\n${dumpLines(pages)}`);
+    const pictures = tablePictures(engine);
+    if (stage.startsWith('short')) {
+      assert.deepEqual(pictures, [], `${stage}: TeX's own box again`);
+      assert.equal(markerHits(pages, 'cm').length, 12, `${stage}: with its units`);
+      assert.deepEqual(samePages(pages, exact, ['Friday', 'visit']), [], `${stage}\n${dumpLines(pages)}`);
+    } else {
+      // (the note is in the table's block: its lines are in the pictures)
+      assert.ok(pictures.length >= 2, `${stage}: split across the page in isolation (${pictures.join(' ')})`);
+      assert.deepEqual(pictureMisses(engine, exact, ['SiteAX', 'SiteLX', 'Friday', 'visit']), [], `${stage}: ${pictures.join(' ')}`);
+    }
+  });
+  // the audit's own document: the \SetTblrInner in the body
+  await registerStages([['open', register({ intro: longIntro })], ['above', register({ intro: shortIntro })]], (stage, engine, pages, exact) => {
+    assert.equal(markerHits(pages, 'cm').length, 12, `${stage}: the twelve units\n${dumpLines(pages)}`);
+    assert.deepEqual(tablePictures(engine), [], `${stage}: TeX's own box, which has the body's settings`);
+    if (stage === 'above') {
+      assert.equal(pages.length, exact.length, dumpLines(pages));
+      assert.deepEqual(samePages(pages, exact, ['SiteAX', 'SiteLX', 'visit']), [], dumpLines(pages));
+    }
+  });
+});
+
+// A manual showing a table's source in a verbatim block: the literal opener
+// split the block in isolation, stations 12-16 moved to page 2 and the text
+// after the example sat 113bp low (the isolated compile also lost the body's
+// \small). Only what TeX executes opens a table.
+test('a table\'s source shown in a verbatim block is set where LuaLaTeX sets it (#148, Astra 22)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const intro = `${longIntro}${longIntro}`;
+  await registerStages([['open', register({ intro, literal: true })]], (stage, engine, pages, exact) => {
+    assert.ok(markerHits(exact, '156cm').length === 1, 'the example is printed');
+    assert.deepEqual(paperDifferences(pages, exact, ['147cm', '156cm', 'Friday', 'visit']), [], dumpLines(pages));
+    assert.deepEqual(tablePictures(engine), []);
+  });
 });

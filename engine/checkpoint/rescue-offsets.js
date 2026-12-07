@@ -1,5 +1,5 @@
 import { fnv1a } from '../hash.js';
-import { opensPackageBreakable, opensTabularrayLongTable } from './rescue-classifier.js';
+import { opensPackageBreakable, opensTabularrayLongTable, setsBodyState, tabularrayLongTables } from './rescue-classifier.js';
 import { opensOnFreshPage } from './util/galley.js';
 import { continuationRooms } from './pagebuilder.js';
 
@@ -15,12 +15,83 @@ const sameRooms = (a, b) => {
 // as it happens; only splits that keep moving their own floats run out of
 // tries. Counted per source of the block, as before: tex64-internal #129, audit.)
 const ROOM_RESCUES = 3;
+// (a table split in isolation that fits again goes back to TeX's own box;
+// one whose two states keep moving each other stops after a few changes)
+const CONTEXT_FLIPS = 3;
+
+/**
+ * Whether one of the block's tabularray tables runs past the foot of the page
+ * it lands on, the block set from `want` down as the page builder sets it.
+ * On the \vsize=\maxdimen page each table is one box (the `tables` tallest
+ * boxes of the block). A line of the text after the table that does not fit
+ * moves to the next page in print as here: TeX's box, with what the body set
+ * before the table, is right there. Measured as the whole block, a table
+ * that fitted with its note crossing the page was split in isolation without
+ * the units the body's \SetTblrInner appended (tex64-internal #148, Astra 22).
+ */
+export function tableCrossesPage(items, want, th, topskip = 0, tables = 1) {
+  const size = (it) => (it.h ?? 0) + (it.d ?? 0);
+  const boxes = [];
+  items.forEach((it, i) => { if (it.k === 'box' || it.k === 'rule') boxes.push(i); });
+  const tall = new Set(boxes.sort((a, b) => size(items[b]) - size(items[a])).slice(0, Math.max(1, tables)));
+  let pos = want;
+  let top = want <= 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.k === 'glue' || it.k === 'kern') {
+      if (!top) pos += it.a ?? 0;
+      continue;
+    }
+    if (it.k === 'pen') {
+      if ((it.v ?? 0) <= -10000) top = true;
+      continue;
+    }
+    if (it.k !== 'box' && it.k !== 'rule') continue;
+    const h = it.h ?? 0;
+    if (top) pos = Math.max(topskip - h, 0);
+    top = false;
+    if (pos + h > th + 0.5) {
+      if (tall.has(i)) return true;
+      pos = Math.max(topskip - h, 0); // the builder breaks before it
+    }
+    pos += h + (it.d ?? 0);
+  }
+  return false;
+}
+
+/**
+ * Whether a block before block `c` sets something that lasts into the body
+ * (rescue-classifier.js setsBodyState): a tabularray setting, a font size …
+ * An isolated compile of a table after it would not have it, so such a table
+ * keeps TeX's own box, as in ca21f57, even where that box runs past the foot
+ * of the page. A \small before a table split in isolation set its rows at
+ * the normal size (tex64-internal #148, Astra 22). Once per block text.
+ */
+function bodyStateBefore(engine, c) {
+  let memo = engine.bodyStateMemo;
+  if (!memo || memo.literalEnvs !== engine.literalEnvs || memo.size > 4096) {
+    memo = engine.bodyStateMemo = new Map();
+    memo.literalEnvs = engine.literalEnvs;
+  }
+  for (let i = 0; i < c; i++) {
+    const text = engine.blocks[i].text;
+    let set = memo.get(text);
+    if (set === undefined) {
+      set = setsBodyState(text, engine.literalEnvs);
+      memo.set(text, set);
+    }
+    if (set) return true;
+  }
+  return false;
+}
 
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
   if (engine.mode !== 'structured') return;
   const prov = paginateNow();
   const entry = prov.blockEntry ?? new Map();
   const th = engine.geometry?.textheight ?? 0;
+  const ts = engine.geometry?.topskip;
+  const topskip = typeof ts === 'object' ? ts?.w ?? 0 : ts ?? 0;
   let queued = false;
   // (asked for every block with every keystroke: the height comes first,
   // and a block that fits where it stands costs nothing more. 1.3 ms on
@@ -36,22 +107,65 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
       // tabularray's long tables likewise: TeX's own box has what the body
       // set before the table, which an isolated compile has not, so only a
       // table that does not fit goes there (rescue-classifier.js, #148).
+      // A table that was split in isolation and fits again where it now
+      // stands (an edit above it shortened the page) goes back to that box:
+      // the decision is the table's room, not its text (Astra 22).
       const items = block.galley?.items;
       if (!items || th <= 0 || !entry.has(block.id)) continue;
       const want = Math.round(entry.get(block.id) * 4) / 4;
       const boxH = (block.galley.h ?? 0) + (block.galley.d ?? 0);
-      if (boxH <= th - want + 0.5 || items.some((it) => it.k === 'eject')) continue;
-      const table = opensTabularrayLongTable(block.text, block.structuralSinks);
+      const over = boxH > th - want + 0.5 && !items.some((it) => it.k === 'eject');
+      const tables = over ? tabularrayLongTables(block.text, block.structuralSinks, engine.literalEnvs) : 0;
+      if (!over || (tables > 0 && (!tableCrossesPage(items, want, th, topskip, tables) || bodyStateBefore(engine, c)))) {
+        // (a table's isolated compile, queued and not yet in, is not wanted
+        // now; and TeX's box stands here, so the changes start counting again)
+        if (block.contextFlips) block.contextFlips = null;
+        if (block.contextRescue != null && block.contextNative != null) {
+          const sig = fnv1a(block.text);
+          if (block.contextRescue === sig && block.contextNative.sig === sig) {
+            block.contextRescue = null;
+            engine.rescueQueue.delete(block.id);
+          }
+        }
+        continue;
+      }
+      const table = tables > 0;
       if (!table && !opensPackageBreakable(block.text, engine._packageBreakableRe)) continue;
       const sig = fnv1a(block.text);
       if (block.contextRescue === sig) continue;
       block.contextRescue = sig;
+      block.contextNativeOwed = null;
+      // (what TeX's own box needs, to see where the table fits again)
+      block.contextNative = table
+        ? { sig, tables, items: items.map(({ k, h, d, a, v }) => ({ k, h, d, a, v })) }
+        : null;
       block.pageOffset = want;
       block.pageTop = want === 0 && !table;
       engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
       engine.contextRescues = (engine.contextRescues ?? 0) + 1;
       queued = true;
       continue;
+    }
+    // a tabularray table split in isolation that fits again where it now
+    // stands goes back to TeX's own box: the walk typesets it in the chain
+    // (engine-v3.js #asyncRescueOne, contextNativeOwed). Opened shortened,
+    // the same table was right; edited to that, it stayed split without
+    // the units the body appended (tex64-internal #148, Astra 22).
+    const native = block.contextNative;
+    if (native && th > 0 && entry.has(block.id) && native.sig === fnv1a(block.text)) {
+      const at = Math.round(entry.get(block.id) * 4) / 4;
+      const flips = block.contextFlips?.sig === native.sig ? block.contextFlips.n : 0;
+      if (flips < CONTEXT_FLIPS &&
+          (!tableCrossesPage(native.items, at, th, topskip, native.tables) || bodyStateBefore(engine, c))) {
+        block.contextFlips = { sig: native.sig, n: flips + 1 };
+        block.contextRescue = null;
+        block.contextNative = null;
+        block.contextNativeOwed = native.sig;
+        block.pageOffset = at;
+        engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
+        queued = true;
+        continue;
+      }
     }
     // 0.25bp quantum shared with the rescue key and the iso strut: a
     // want/have pair inside one quantum compiles to the same galley by
@@ -75,7 +189,7 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     // picture, cut at the empty box, lost the caption above it.
     const split = !!block.galley?.tdomSplit;
     const top = split && want === 0 && !opensOnFreshPage(block) && entry.has(block.id) &&
-      !opensTabularrayLongTable(block.text, block.structuralSinks);
+      !opensTabularrayLongTable(block.text, block.structuralSinks, engine.literalEnvs);
     const topMoved = split && top !== !!block.galley.tdomPageTop;
     const items = block.galley?.items ?? [];
     // a split one: the room the floats leave it on the pages it continues

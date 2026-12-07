@@ -43,6 +43,8 @@ PDF export は canonical layer から出る。checkpoint 表示 state は編集�
 
 `engine-v3.js` の `OUTPUT_HIJACK_RE` に一致する block は、通常の構造化 chunk ではなく exact chunk として扱われる。現行対象は、`multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` である。tabularray の `longtblr`・`longtabs` は最初から対象にはしない。isolated compile は preamble しか持たず、本文で表の前に置いた `\SetTblrInner` などが表に効かないためで、TeX が本文の中で組んだ表の box がその位置からページに収まらないときだけ、project package の breakable box と同じく、その位置で isolated compile に回して分割する（`rescue-offsets.js`）。収まる表は TeX の box のまま出し、box が無い表のページは正確な紙面を待つ（#148、Astra 第 14 回）。
 
+収まるかどうかは表の box そのもので測る（Astra 第 22 回）。block には表の後ろに続けて書いた段落も入るので、block の items を page builder と同じく上から置き、表の box（block が開く表の数だけ、背の高い順の box）がページの下を越えるときだけ分割する。表の後ろの行がページを越えるだけなら、その行は印刷と同じく次のページへ送られ、TeX の box が正しい。表を開くかどうかは TeX が実行する部分だけで見る：コメント、`verbatim`・`lstlisting`・`minted` などの literal 環境（preamble が宣言した名前も）、`\verb`・`\lstinline`・`\mintinline`・`\detokenize` の中の `\begin{longtblr}` は表ではない。表より前の block が group の外で本文の状態を変えている（tabularray の設定、`\small` などの文字の大きさや書体、`\setlength`・`\renewcommand` など）ときは、ページを越える表でも分割せず、ca21f57 と同じく TeX の box のまま出す。isolated compile にはその状態が無いからである。分割した表は、そのとき TeX の box の寸法を覚えておき（`block.contextNative`）、上の編集などで表が置かれる位置が変わってその box が収まるようになったら、async rescue の walk で表を chain の中で組み直して TeX の box に戻す（`contextNativeOwed`、`engine-v3.js` の `#asyncRescueOne`）。分割の判断は表の文字列ではなく、表の置かれる場所で決まる。
+
 これは文書全体を opaque にする処理ではない。局所 block を exact に寄せ、周辺 block は可能なら checkpoint path に残す。
 
 ## 6.5 visual fidelity gate

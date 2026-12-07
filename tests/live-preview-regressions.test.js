@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fnv1a } from '../engine/hash.js';
-import { needsRescue, projectPackageText } from '../engine/checkpoint/rescue-classifier.js';
+import { needsRescue, projectPackageText, opensTabularrayLongTable, setsBodyState } from '../engine/checkpoint/rescue-classifier.js';
 import { PreambleInputs } from '../engine/checkpoint/preamble-inputs.js';
 import { queueMovedOffsets } from '../engine/checkpoint/rescue-offsets.js';
 import { classifyStructuralAliases } from '../engine/checkpoint/structural-aliases.js';
@@ -411,6 +411,181 @@ test('tabularray long tables are split in isolation only where their own box doe
     ['wrapped', 'wrapped@0'],
   ], 'a table past the foot of its page, never as the top of a page; one that fits or waits keeps TeX\'s box');
   assert.equal(blocks.at(-1).pageTop, false, 'a split table at the top of a page is set below the box');
+});
+
+// (Astra 22) A table block's height is the table and the text after it in
+// the same block. A table that fits where it stands, its note crossing to the
+// next page, kept TeX's box in ca21f57 (with the units the body's
+// \SetTblrInner appended); measured as one height with its note, it was split
+// in isolation without them, on one page. The table itself is measured where
+// the page builder sets it: lines that do not fit move to the next page, as
+// in print.
+const tableNoteItems = (lines = 4) => [
+  { k: 'glue', a: 14.88 }, { k: 'box', h: 0, d: 0 }, { k: 'kern', a: -9.96 },
+  { k: 'pen', v: 10000 }, { k: 'box', h: 0, d: 0 }, { k: 'box', h: 0, d: 0 },
+  { k: 'box', h: 346.15, d: 0 }, { k: 'glue', a: 17.93 },
+  ...Array.from({ length: lines }, (_, i) => [...(i ? [{ k: 'glue', a: 7.85 }] : []), { k: 'box', h: 7.13, d: 2.05 }]).flat(),
+];
+const itemsHeight = (items) => items.reduce((sum, it) => sum + (it.k === 'box' ? it.h + it.d : it.a ?? 0), 0);
+
+test('a tabularray table that fits where it stands keeps TeX\'s box when only the text after it crosses the page (#148, Astra 22)', () => {
+  const table = '\\begin{longtblr}[caption={Survey results}]{colspec={lX}}a & b\\\\\n\\end{longtblr}\nThe inspectors returned.';
+  const items = tableNoteItems();
+  const two = (tall) => [{ k: 'box', h: 120, d: 0 }, { k: 'glue', a: 12 }, { k: 'box', h: tall, d: 0 },
+    { k: 'glue', a: 12 }, { k: 'box', h: 7, d: 2 }];
+  const blocks = [
+    // the table ends at 413.8 of 481.9; the fourth line of its note does not fit
+    { id: 'note', text: table, galley: { h: itemsHeight(items), d: 0, items } },
+    // 80 bp lower the table itself runs past the foot
+    { id: 'lower', text: table, galley: { h: itemsHeight(items), d: 0, items } },
+    // a paragraph in the same block crosses first: the table opens the next
+    // page, where it is taller than the page
+    { id: 'after', text: `${'Lead text. '.repeat(3)}${table}`, galley: { h: 900, d: 0, items: [
+      ...Array.from({ length: 6 }, () => [{ k: 'box', h: 7, d: 2 }, { k: 'glue', a: 3 }]).flat(), { k: 'box', h: 500, d: 0 }] } },
+    // two tables: the shorter, first one crosses the page (a line would
+    // move to the next page, where the second one fits)
+    { id: 'two', text: `${table}\n${table}`, galley: { h: 400, d: 0, items: two(260) } },
+    // the same text with the first table short enough
+    { id: 'twoFits', text: `${table}\n${table} `, galley: { h: 400, d: 0, items: [{ k: 'box', h: 40, d: 0 }, ...two(260).slice(1)] } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['note', 62.75], ['lower', 142.75], ['after', 430], ['two', 400], ['twoFits', 150]]) }),
+    rescueCacheKey: (block) => `${block.id}@${block.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  assert.deepEqual([...engine.rescueQueue.keys()], ['lower', 'after', 'two'],
+    'only a table whose own box runs past the foot of its page is split in isolation');
+  assert.equal(blocks[0].contextRescue, undefined);
+  assert.deepEqual(blocks[1].contextNative.items.filter((it) => it.k === 'box').map((it) => it.h),
+    items.filter((it) => it.k === 'box').map((it) => it.h), 'the measure of TeX\'s box is kept');
+});
+
+// (Astra 22) A table split in isolation stayed split once it fitted again:
+// the decision was kept for the table's text. Opened shortened, the same
+// table kept TeX's box (with the units the body appended). The table's own
+// room decides: where it fits again, the walk sets TeX's box again.
+test('a tabularray table split in isolation goes back to TeX\'s box once it fits again (#148, Astra 22)', () => {
+  const text = '\\begin{longtblr}{colspec={ll}}a & b\\\\\n\\end{longtblr}\nThe note.';
+  const items = tableNoteItems();
+  const native = { h: itemsHeight(items), d: 0, items };
+  const iso = { h: 420, d: 0, items: [{ k: 'box', h: 420 }], tdomPageOff: 142.75, tdomSplit: true };
+  const block = { id: 'table', text, galley: native };
+  const engine = { mode: 'structured', blocks: [block], geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map() };
+  let entry = 142.75;
+  const run = () => queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['table', entry]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  run();
+  assert.deepEqual([...engine.rescueQueue.entries()], [['table', 'table@142.75']]);
+  // its isolated compile lands
+  engine.rescueQueue.clear();
+  Object.assign(block, { rescued: true, galley: iso });
+  run();
+  assert.equal(engine.rescueQueue.size, 0, 'split where it does not fit, it stays so');
+  // the text above it is shortened: the table now fits from 62.75
+  entry = 62.75;
+  run();
+  assert.deepEqual([...engine.rescueQueue.entries()], [['table', 'table@62.75']], 'the walk sets the table again');
+  assert.equal(block.contextRescue, null, 'it is no longer split in isolation');
+  assert.equal(block.contextNativeOwed, fnv1a(text), 'TeX\'s own box is owed (engine-v3.js #asyncRescueOne)');
+  assert.equal(block.contextNative, null);
+  // the walk set TeX's box: it fits and stays
+  engine.rescueQueue.clear();
+  Object.assign(block, { rescued: false, galley: native, contextNativeOwed: null });
+  run();
+  assert.equal(engine.rescueQueue.size, 0);
+  // lengthened again: split again, and back, as often as the text moves
+  for (let round = 0; round < 4; round++) {
+    entry = 142.75;
+    run();
+    assert.deepEqual([...engine.rescueQueue.keys()], ['table'], `round ${round}: split again`);
+    engine.rescueQueue.clear();
+    Object.assign(block, { rescued: true, galley: iso });
+    entry = 62.75;
+    run();
+    assert.equal(block.contextNativeOwed, fnv1a(text), `round ${round}: and back`);
+    engine.rescueQueue.clear();
+    Object.assign(block, { rescued: false, galley: native, contextNativeOwed: null });
+    run();
+  }
+  // queued and not yet in when it fits again: the compile is not wanted
+  entry = 142.75;
+  run();
+  assert.equal(engine.rescueQueue.size, 1);
+  entry = 62.75;
+  run();
+  assert.equal(engine.rescueQueue.size, 0);
+  assert.equal(block.contextRescue, null);
+});
+
+// (Astra 22) A table after a body declaration (a font size, tabularray's
+// settings …): its isolated compile has the preamble, not the declaration.
+// Such a table keeps TeX's box as in ca21f57, even where it runs past the
+// foot of the page.
+test('a tabularray table after a declaration in the body keeps TeX\'s box (#148, Astra 22)', () => {
+  assert.equal(setsBodyState('Text.\n\\SetTblrInner[longtblr]{rowsep=4pt}'), true);
+  assert.equal(setsBodyState('Text.\n\\small'), true);
+  assert.equal(setsBodyState('Text with {\\small a group} and \\begin{center}\\footnotesize x\\end{center}.'), false);
+  assert.equal(setsBodyState('\\begin{verbatim}\n\\small\n\\end{verbatim}\n% \\small'), false);
+  assert.equal(setsBodyState('{\\sffamily\\bfseries\\fontsize{24}{28}\\selectfont Wrapped Systems Handbook}\\par'), false);
+  assert.equal(setsBodyState('\\newcommand\\Note{\\small}'), false, 'a definition sets nothing until it is used');
+  const table = '\\begin{longtblr}{colspec={ll}}a & b\\\\\n\\end{longtblr}';
+  const blocks = [
+    { id: 'lead', text: 'Lead paragraph.\n\\small', galley: { h: 20, d: 0, items: [{ k: 'box', h: 20 }] } },
+    { id: 'table', text: table, galley: { h: 900, d: 0, items: [{ k: 'box', h: 900 }] } },
+  ];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600 }, rescueQueue: new Map() };
+  const run = () => queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['lead', 0], ['table', 40]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  run();
+  assert.equal(engine.rescueQueue.size, 0, 'TeX\'s box, as in ca21f57');
+  blocks[0].text = '{Lead paragraph.\\small}';
+  run();
+  assert.deepEqual([...engine.rescueQueue.keys()], ['table'], 'a group\'s declaration ends with it');
+  // split already, the declaration typed above it: back to TeX's box
+  engine.rescueQueue.clear();
+  Object.assign(blocks[1], { rescued: true, galley: { h: 560, d: 0, items: [{ k: 'box', h: 560 }], tdomPageOff: 40, tdomSplit: true } });
+  blocks[0].text = 'Lead paragraph.\n\\footnotesize';
+  run();
+  assert.equal(blocks[1].contextNativeOwed, fnv1a(table));
+});
+
+// (Astra 22) A manual showing a table's source in a verbatim block opened no
+// table; split in isolation, its example moved to the next page and lost the
+// \small the body had set. Only what TeX executes opens a table.
+test('a table\'s source shown as literal text opens no table (#148, Astra 22)', () => {
+  const opener = '\\begin{longtblr}{colspec={ll}}\na & b\\\\\n\\end{longtblr}';
+  for (const text of [
+    `Example:\n\\begin{verbatim}\n${opener}\n\\end{verbatim}`,
+    `\\begin{lstlisting}[basicstyle=\\small]\n${opener}\n\\end{lstlisting}`,
+    `\\begin{minted}{latex}\n${opener}\n\\end{minted}`,
+    `\\begin{Verbatim}[fontsize=\\small]\n${opener}\n\\end{Verbatim}`,
+    `Text.\n% ${opener.replace(/\n/g, '\n% ')}`,
+    'The opener \\verb|\\begin{longtblr}| starts a table.',
+    'The opener \\lstinline{\\begin{longtblr}} starts a table.',
+    'The opener \\texttt{\\detokenize{\\begin{longtblr}}} starts a table.',
+  ]) assert.equal(opensTabularrayLongTable(text), false, text);
+  const user = `\\begin{code}\n${opener}\n\\end{code}`;
+  assert.equal(opensTabularrayLongTable(user, [], new Set(['code'])), false, 'a literal environment the preamble declares');
+  assert.equal(opensTabularrayLongTable(user), true, 'not declared literal: an ordinary environment');
+  assert.equal(opensTabularrayLongTable(`\\begin{verbatim}\nx\n\\end{verbatim}\n${opener}`), true, 'a table after the listing');
+  assert.equal(opensTabularrayLongTable('100\\% sure.\n' + opener), true);
+  assert.equal(opensTabularrayLongTable('A gridrun.', ['longtblr']), true, 'behind a wrapper');
+  const text = `Example:\n\\begin{verbatim}\n${opener}\n\\end{verbatim}`;
+  const blocks = [{ id: 'manual', text, galley: { h: 900, d: 0, items: [{ k: 'box', h: 900 }] } }];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 600 }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['manual', 40]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  assert.equal(engine.rescueQueue.size, 0);
 });
 
 test('an environment made by \\newmdenv is an mdframed box, behind a wrapper too (#148)', () => {

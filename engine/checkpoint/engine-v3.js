@@ -3395,11 +3395,15 @@ export class CheckpointEngine {
     const rescueStartedAt = performance.now();
     let rescueCompileMs = 0;
     let rescueCached = true;
+    // a tabularray table split in isolation that fits again (rescue-offsets.js):
+    // the walk below typesets it in the chain, as TeX's own box; there is
+    // nothing to compile or adopt in isolation (tex64-internal #148, Astra 22)
+    const owesNative = (b) => b.contextNativeOwed != null && b.contextNativeOwed === fnv1a(b.text);
     // a cold preview compiling these very inputs caches its result: wait for
     // it instead of paying the same compile twice
     const previewing = this.coldRescuePreviews?.get(bid);
     if (previewing?.key === key) await previewing.galley;
-    if (this.#isoCacheGet(key) === undefined) {
+    if (!owesNative(block) && this.#isoCacheGet(key) === undefined) {
       rescueCached = false;
       // the disk index of the inputs the key names (read before the compile
       // waits for its turn, like the key itself)
@@ -3444,7 +3448,8 @@ export class CheckpointEngine {
       }
       const before = block.galleyHash + '|' + block.stateVec;
       const beforeChunksRev = this.chunks.rev;
-      if (this.#adoptRescueInPlace(block, key)) {
+      const native = owesNative(block);
+      if (!native && this.#adoptRescueInPlace(block, key)) {
         timing.inPlace = true;
         timing.adopted = 1;
         for (const l of block.galley?.labels ?? []) {
@@ -3511,6 +3516,7 @@ export class CheckpointEngine {
       // retypesetChain swallows a killed job into an early break — treat
       // any abort-flagged pass as pre-empted so the queue entry retries
       if (n < 0 || this.bgAbort) return 'aborted';
+      if (native) block.contextNativeOwed = null;
       const adopted = [block];
       for (const rider of riders) {
         const other = this.blocks[rider.index];
