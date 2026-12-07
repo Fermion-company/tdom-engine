@@ -63,6 +63,11 @@ export function buildStream(block, chunks) {
       suppress || (wantExact && !fc && !!f.gfx)
     );
     if (wait) for (const u of units) u.cn = 1;
+    // A picture made on an odd page (a fixed-turn sidewaysfigure, a float an
+    // isolated compile left: its pages set \evensidemargin to the odd one)
+    // stands at \oddsidemargin; display-list.js waits for the exact paper
+    // on an even page of a twoside document instead of drawing it there.
+    if (f.side || f.defer || f.force) for (const u of units) u.oddSide = 1;
     return {
       id: chunkKey,
       n: f.n,

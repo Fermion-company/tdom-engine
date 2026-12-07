@@ -328,6 +328,44 @@ PARA-C \filler{c}{6} ENDMARK`), ['AEND', '#FIGM1', 'PARA-C', 'ENDMARK']],
 \end{sidewaysfigure}
 
 Aftermark ${said(2)}Lastend.`), ['Firstend', '@Copper', '@Windmark', 'Lastend']],
+  // pictures made at the odd page's margin: on an even page of a twoside
+  // document LaTeX sets them at \evensidemargin, and that page waits for
+  // LuaLaTeX's paper (a fixed-turn sidewaysfigure; the figure* and table*
+  // of multicols); on an odd page they are drawn
+  ['a fixed-turn sidewaysfigure on an even page of a twoside document', said19('[twoside]article', '[figuresright]rotating', String.raw`Beforemark ${said(8)}Firstend.
+
+\begin{sidewaysfigure}
+\centering
+\rule{42mm}{23mm}
+\caption{Copper measurements}
+\end{sidewaysfigure}
+
+\begin{sidewaystable}
+\centering
+\caption{Gaugemark}
+\begin{tabular}{lr}Windmark & 32\\Rainmark & 54\end{tabular}
+\end{sidewaystable}
+
+Aftermark ${said(12)}Lastend.`), ['Firstend', '!Copper', '#Gaugemark', 'Lastend']],
+  ['a figure* in multicols on an even page of a twoside document', said19('[twoside]article', 'multicol', String.raw`Beforemark ${said(3)}Firstend.
+
+\begin{multicols}{2}
+Colstart ${said(6)}
+\begin{figure*}[t]
+\centering
+\rule{42mm}{23mm}
+\caption{Copper measurements}
+\end{figure*}
+Colmiddle ${said(3)}
+\begin{table*}[t]
+\centering
+\begin{tabular}{lr}Windmark & 32\\Rainmark & 54\end{tabular}
+\caption{Gaugemark}
+\end{table*}
+Coltail ${said(6)}Colend.
+\end{multicols}
+
+Aftermark ${said(16)}Lastend.`), ['Firstend', '@Colend', 'Lastend', '!Copper', '!Gaugemark']],
 ];
 
 for (const [name, source, markers] of cases) {

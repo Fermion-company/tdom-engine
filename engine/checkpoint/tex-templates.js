@@ -377,8 +377,11 @@ export function buildDriverSource({
   // rotating's sidewaysfigure and sidewaystable turn their box by the parity
   // of the page the last run's aux gave them (\rot@pageref) when the document
   // is twoside: the resident has no such page, so the float waits for the
-  // exact paper there (stream.js makeFloat). One-sided, the turn is fixed.
-  L.push('\\gdef\\TDOM@fwait{}\\def\\TDOM@rotwait{\\if@rot@twoside\\gdef\\TDOM@fwait{1}\\fi}');
+  // exact paper there (stream.js makeFloat). One-sided, the turn is fixed,
+  // and the float is marked `s`: its picture stands at \oddsidemargin
+  // (display-list.js waits for the exact paper on an even page of a twoside
+  // document, figuresright & co).
+  L.push('\\gdef\\TDOM@fwait{}\\def\\TDOM@rotwait{\\if@rot@twoside\\gdef\\TDOM@fwait{1}\\else\\gdef\\TDOM@fwait{s}\\fi}');
   L.push('\\ifdefined\\rot@pageref\\let\\TDOM@rotpageref\\rot@pageref' +
     '\\def\\rot@pageref{\\TDOM@rotwait\\TDOM@rotpageref}\\fi');
   // (a two-column page's starred float keeps LaTeX's own \@xfloat: that

@@ -732,6 +732,12 @@ function tdom_geo()
     columnsep = dim('columnsep'),
     textheight = dim('textheight'),
     oddsidemargin = dim('oddsidemargin'),
+    -- \evensidemargin - \oddsidemargin: the preview lays every page at the
+    -- odd margin; display-list.js reads this for the pictures it does not
+    -- draw on an even page. (A field of its own: the readers of an absent
+    -- `evensidemargin`, canonical-anchor.js and canonical-arrival.js, take
+    -- the odd one, and keep doing so.)
+    evenshift = dim('evensidemargin') - dim('oddsidemargin'),
     topmargin = dim('topmargin'),
     headheight = dim('headheight'),
     headsep = dim('headsep'),
@@ -2163,6 +2169,9 @@ function tdom_float(n, placement, ftype, wait)
     -- (drawn from the exact paper only: a twoside sidewaysfigure, whose turn
     -- follows its page's parity, tex-templates.js \TDOM@rotwait)
     wait = wait == '1' or nil,
+    -- (a sidewaysfigure turned one fixed way: its picture is made at the odd
+    -- page's margin, display-list.js)
+    side = wait == 's' or nil,
     items = items,
   }
   if RENDER_MODE then

@@ -169,6 +169,13 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
   const geo = geometry;
   const L = 72 + (geo.oddsidemargin ?? 0);
   const T = 72 + (geo.topmargin ?? 0) + (geo.headheight ?? 0) + (geo.headsep ?? 0);
+  // An even \c@page of a twoside document whose sides differ: LaTeX sets it
+  // at \evensidemargin, the preview (every page) at \oddsidemargin. The
+  // pictures of the floats the exact paper alone showed before #147
+  // (stream.js `oddSide`: a fixed-turn sidewaysfigure, a float an isolated
+  // compile left) wait for it there instead of standing that far off.
+  const folio = Number.isInteger(page.folio) ? page.folio : page.number;
+  const evenSide = !!Number(geo.twoside) && folio % 2 === 0 && Math.abs(Number(geo.evenshift) || 0) > 0.01;
   const commands = [];
   const bodyOverhang = [];
   for (const src of page.pendingExact ?? []) {
@@ -249,7 +256,8 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
     const u = entry.u;
     const baseline = T + entry.y;
     addBodyOverhang(bodyOverhang, u, L, baseline, T, T + geo.textheight);
-    if (u.ln.gfxChunk) {
+    const oddSideOnEven = evenSide && !!u.oddSide;
+    if (u.ln.gfxChunk && !oddSideOnEven) {
       const c = u.ln.gfxChunk;
       if (c.full) ownsPage = true;
       const unitTop = baseline - u.ln.boxH;
@@ -298,7 +306,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       continue;
     }
     flushGfx();
-    if (u.cn || u.ln.pendingExact) {
+    if (u.cn || oddSideOnEven || u.ln.pendingExact) {
       // canonical-only band (margin-bearing blocks): blank in the
       // provisional layer, the canonical page supplies the pixels —
       // advertised so the referee counts real lines here as covered
@@ -306,7 +314,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
         // Suppressed glyphs must retain a paint requirement. Without this
         // marker an atomic viewer could publish the otherwise complete page
         // while a formula, graphic, float or footnote was entirely absent.
-        op: u.cn ? 'canon' : 'pending-exact',
+        op: u.cn || oddSideOnEven ? 'canon' : 'pending-exact',
         x: r2(L),
         y: r2(baseline - u.ln.boxH),
         w: r2(geo.textwidth),
