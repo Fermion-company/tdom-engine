@@ -22,9 +22,26 @@
 // leaves open (a box a macro opens on purpose), and the failure ends with
 // the next version it accepts.
 //
+// That job runs once while the letters fail: the checkpoint it left after
+// the block is kept aside when the next letter's job replaces it, and put
+// back when that letter fails too, from the same input with the same job
+// (peer-message.js, engine-v3 #heldBeforeName). A version whose own job
+// took longer than NAME_REPLAY_MS is not remembered: its block fails as
+// any other does. When the block accepts a version again, the blocks after
+// it were typeset in the remembered version's state, which can differ from
+// the new one's where the exit state does not look (a macro the version
+// defines): the walk does not stop at that block, and leaves the blocks
+// after the one it stops at to the rebuild (update-typeset-phase.js,
+// releasesHeld).
+//
 // One block at a time (engine.groupBase): the one being typed into.
 
+import { keptGalley } from './broken-galley.js';
 import { exitStateVec, galleyIdentityHash } from './galley-adoption.js';
+
+/** The longest the remembered version's own JOB may have taken (its block
+ * accepted, typeset-dispatch.js) for a failing letter to type it again. */
+export const NAME_REPLAY_MS = 16;
 
 const isLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 
@@ -107,6 +124,27 @@ function chunksOf(engine, id, hash) {
   return out;
 }
 
+/** Lets the checkpoint the remembered version's job left go, unless the
+ * chain still holds it. */
+function dropReplay(engine, base) {
+  const kept = base?.replay;
+  if (!kept) return;
+  base.replay = null;
+  for (const peer of engine.checkpoints.values()) if (peer === kept.output) return;
+  kept.output.send('DIE\n');
+  if (kept.output.pid) (engine.dyingPids ??= new Set()).add(kept.output.pid);
+}
+
+function remember(engine, base) {
+  if (engine.groupBase && engine.groupBase !== base) dropReplay(engine, engine.groupBase);
+  engine.groupBase = base;
+}
+
+/** No version remembered any more (a document opened, open-state.js). */
+export function forgetVersion(engine) {
+  remember(engine, null);
+}
+
 /**
  * A version of the block that its native JOB accepted (typeset-dispatch.js),
  * before it is adopted: `block.galley` is still the one it replaces.
@@ -117,14 +155,14 @@ export function noteAcceptedVersion(engine, block, galley) {
   const mine = base?.blockId === block.id;
   // another block edited: the name is left (and what the remembered version
   // was typeset after may have changed)
-  if (base && !mine && block.sourceChanged) engine.groupBase = null;
+  if (base && !mine && block.sourceChanged) remember(engine, null);
   if (mine) {
     // (another letter of the same name, accepted too)
     if (tookEnd(base, block.text, galley)) {
       base.over = galley;
       return;
     }
-    engine.groupBase = null;
+    remember(engine, null);
   }
   // only an edit of this block (a block typed again unedited, whose state
   // came from an edit before it, is not typing a name)
@@ -132,13 +170,14 @@ export function noteAcceptedVersion(engine, block, galley) {
   // the version it replaces (a failed block holds a copy of it: tdomKeptOf)
   const held = block.galley;
   const was = held?.tdomKeptOf ?? held;
-  if (!balanced(was)) return;
+  // (and one quick enough to type again on a letter: its own job's time)
+  if (!balanced(was) || !(was.tdomJobMs <= (engine.nameReplayMs ?? NAME_REPLAY_MS))) return;
   const site = nameSite(was.tdomSourceText, block.text);
   const candidate = site && { text: was.tdomSourceText, at: site.at };
   if (!candidate || !tookEnd(candidate, block.text, galley)) return;
   // (its chunks now, before the version after it is painted over them;
   // a copy keeps the hash of the galley it stands for)
-  engine.groupBase = {
+  remember(engine, {
     blockId: block.id,
     galley: was,
     text: was.tdomSourceText,
@@ -146,7 +185,58 @@ export function noteAcceptedVersion(engine, block, galley) {
     hash: block.galleyHash,
     chunks: chunksOf(engine, block.id, block.galleyHash),
     over: galley,
-  };
+    // the last job that typed it again: { input, key, output, parked }
+    replay: null,
+  });
+}
+
+/** The galley a failing block holds for the remembered version. */
+export function heldGalley(base, deferred) {
+  return { ...keptGalley(base.galley, deferred), tdomNameReplayed: true };
+}
+
+/** Whether a block that held a remembered version (`before`) now has a
+ * version of its own again (`galley`). */
+export function releasesHeld(before, galley) {
+  return !!before?.tdomNameReplayed && !!galley && !galley.tdomNameReplayed;
+}
+
+/**
+ * The checkpoint after the block that the remembered version's last job
+ * left, when the version would be typed again from the same input with the
+ * same job: still at `idx + 1` (no job of the block ran: its source is not
+ * complete), or kept aside when the next letter's job replaced it (parked)
+ * and put back. False when it has to be typed again.
+ */
+export function reuseReplay(engine, idx, base, input, key) {
+  const kept = base.replay;
+  const there = engine.checkpoints.get(idx + 1);
+  if (!kept || kept.input !== input || kept.key !== key || kept.output.sock?.destroyed ||
+      (kept.parked ? there : there !== kept.output)) {
+    dropReplay(engine, base);
+    return false;
+  }
+  kept.parked = false;
+  // (made from the input as a job's checkpoint is, not carried over an edit)
+  delete kept.output.vstale;
+  engine.checkpoints.set(idx + 1, kept.output);
+  return true;
+}
+
+/** The checkpoint after the block that the job typing the remembered
+ * version again left (engine-v3 #heldBeforeName). */
+export function noteReplay(engine, idx, base, input, key) {
+  base.replay = { input, key, output: engine.checkpoints.get(idx + 1), parked: false };
+}
+
+/** Whether the checkpoint a job's own one replaces at its boundary is the
+ * one the remembered version's job left: kept aside, not ended
+ * (peer-message.js CKPT). */
+export function parksReplay(engine, peer) {
+  const kept = engine.groupBase?.replay;
+  if (!kept || kept.output !== peer) return false;
+  kept.parked = true;
+  return true;
 }
 
 /**
@@ -159,11 +249,14 @@ export function heldBeforeName(engine, idx) {
   if (!block || !base || base.blockId !== block.id) return null;
   // the version that took the `\end`, or the balanced one held already
   const held = block.galley?.tdomKeptOf ?? block.galley;
-  if (held !== base.over && held !== base.galley) return null;
-  // (the text LuaLaTeX accepted, failing now for another reason: kept)
-  if (block.text === base.over.tdomSourceText) return null;
   const site = nameSite(base.text, block.text);
-  if (!site || site.at !== base.at) return null;
+  // (the text LuaLaTeX accepted, failing now for another reason: kept)
+  if ((held !== base.over && held !== base.galley) || block.text === base.over.tdomSourceText ||
+      !site || site.at !== base.at) {
+    // (a failure of another kind: what the last typing again left goes)
+    dropReplay(engine, base);
+    return null;
+  }
   return base;
 }
 

@@ -6,14 +6,20 @@
 // not that one, and the blocks after it come back at once instead of when
 // the whole command is typed. Nothing else is replaced: a command that opens
 // a group on purpose, a block that was not edited, and every version
-// LuaLaTeX accepts (Astra audit 15).
+// LuaLaTeX accepts (Astra audit 15). The version is typed again once while
+// the letters fail, only when its own job is quick, and the blocks after it
+// are typeset again when the block accepts a version of its own (Astra
+// audit 20).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
-import { heldBeforeName, nameSite, noteAcceptedVersion, restoreBaseChunks } from '../engine/checkpoint/name-run.js';
+import {
+  NAME_REPLAY_MS, forgetVersion, heldBeforeName, nameSite, noteAcceptedVersion, noteReplay, parksReplay,
+  releasesHeld, restoreBaseChunks, reuseReplay,
+} from '../engine/checkpoint/name-run.js';
 import { drain } from '../tools/harness.mjs';
 import { texReady, provisionalLines, markerHits } from './helpers/paper-compare.js';
 
@@ -52,7 +58,7 @@ test('a failing block holds the balanced version only while the name is typed', 
   const engine = { blocks: [block], chunks, groupBase: null };
   const version = (text, delta, env = null) => {
     block.text = text;
-    const g = { state: { page: 1 }, labels: [], tdomGroupDelta: delta, tdomOpenEnv: env };
+    const g = { state: { page: 1 }, labels: [], tdomGroupDelta: delta, tdomOpenEnv: env, tdomJobMs: 2 };
     noteAcceptedVersion(engine, block, g);
     return g;
   };
@@ -99,7 +105,7 @@ test('a failing block holds the balanced version only while the name is typed', 
 test('only a name that took the `\\end` of the environment it left open is remembered', () => {
   const engine = { blocks: [], chunks: new Map(), groupBase: null };
   const accept = (was, text, galley, sourceChanged = true) => {
-    const block = { id: 'b3', text, galley: { state: {}, labels: [], tdomGroupDelta: 0, tdomSourceText: was },
+    const block = { id: 'b3', text, galley: { state: {}, labels: [], tdomGroupDelta: 0, tdomSourceText: was, tdomJobMs: 2 },
       galleyHash: 'h0', sourceChanged };
     engine.blocks = [block];
     noteAcceptedVersion(engine, block, { state: {}, labels: [], ...galley });
@@ -122,10 +128,72 @@ test('only a name that took the `\\end` of the environment it left open is remem
   assert.equal(accept(pre + post, pre + post, { tdomGroupDelta: 1, tdomOpenEnv: 'center' }, false), null);
   // a block that opened the box before the edit too
   const block = { id: 'b3', text: '\\bmp\nMINIA text \\emph.', galleyHash: 'h0', sourceChanged: true,
-    galley: { state: {}, labels: [], tdomGroupDelta: 1, tdomSourceText: '\\bmp\nMINIA text.' } };
+    galley: { state: {}, labels: [], tdomGroupDelta: 1, tdomSourceText: '\\bmp\nMINIA text.', tdomJobMs: 2 } };
   engine.blocks = [block];
   noteAcceptedVersion(engine, block, { state: {}, labels: [], tdomGroupDelta: 1, tdomOpenEnv: 'minipage' });
   assert.equal(engine.groupBase, null);
+  // a version whose own job took longer than a letter may (Astra audit 20,
+  // finding 2: a plot of 72 points drawn again on each letter)
+  const slow = { id: 'b3', text: pre + '\\include' + post, galleyHash: 'h0', sourceChanged: true,
+    galley: { state: {}, labels: [], tdomGroupDelta: 0, tdomSourceText: pre + post, tdomJobMs: NAME_REPLAY_MS + 1 } };
+  engine.blocks = [slow];
+  noteAcceptedVersion(engine, slow, { state: {}, labels: [], tdomGroupDelta: 1, tdomOpenEnv: 'center' });
+  assert.equal(engine.groupBase, null);
+  slow.galley.tdomJobMs = undefined;
+  noteAcceptedVersion(engine, slow, { state: {}, labels: [], tdomGroupDelta: 1, tdomOpenEnv: 'center' });
+  assert.equal(engine.groupBase, null);
+});
+
+// The checkpoint the job typing the version again left after the block: put
+// back for the next failing letter (same input, same job), ended otherwise.
+test('the version is typed again once while the letters fail', () => {
+  const peer = (pid) => ({ pid, sent: [], sock: { destroyed: false }, send(line) { this.sent.push(line); } });
+  const input = peer(1);
+  const base = { blockId: 'b2', replay: null };
+  const engine = { checkpoints: new Map([[1, input]]), groupBase: base, dyingPids: new Set() };
+  const typed = (pid) => {
+    const output = peer(pid);
+    engine.checkpoints.set(2, output);
+    noteReplay(engine, 1, base, input, 'job');
+    assert.equal(base.replay.output, output);
+    return output;
+  };
+  // the next letter's job replaces it at its boundary, fails, and is ended
+  const output = typed(2);
+  assert.equal(parksReplay(engine, output), true);
+  engine.checkpoints.delete(2);
+  assert.equal(reuseReplay(engine, 1, base, input, 'job'), true);
+  assert.equal(engine.checkpoints.get(2), output);
+  // no job of the block ran (its source is not complete): still in place
+  assert.equal(reuseReplay(engine, 1, base, input, 'job'), true);
+  assert.deepEqual(output.sent, []);
+  // ended by the chain (the checkpoint cap): typed again
+  engine.checkpoints.delete(2);
+  assert.equal(reuseReplay(engine, 1, base, input, 'job'), false);
+  assert.equal(base.replay, null);
+  // another job (a label value moved) or another input: typed again, and
+  // the one kept aside is ended
+  for (const [pid, from, key] of [[3, input, 'job with another label'], [4, peer(9), 'job']]) {
+    const kept = typed(pid);
+    parksReplay(engine, kept);
+    engine.checkpoints.delete(2);
+    assert.equal(reuseReplay(engine, 1, base, from, key), false);
+    assert.deepEqual(kept.sent, ['DIE\n']);
+    assert.ok(engine.dyingPids.has(pid));
+  }
+  // a document opened: the one kept aside goes too
+  const last = typed(5);
+  parksReplay(engine, last);
+  engine.checkpoints.delete(2);
+  forgetVersion(engine);
+  assert.equal(engine.groupBase, null);
+  assert.deepEqual(last.sent, ['DIE\n']);
+  // only a checkpoint of the remembered version is kept aside
+  assert.equal(parksReplay(engine, input), false);
+  // the block holds the version until it accepts one of its own
+  assert.equal(releasesHeld({ tdomNameReplayed: true }, { tdomNameReplayed: true, tdomStale: true }), false);
+  assert.equal(releasesHeld({ tdomNameReplayed: true }, {}), true);
+  assert.equal(releasesHeld({}, {}), false);
 });
 
 const filler = String.raw`\newcount\k
@@ -234,6 +302,8 @@ for (const [name, box, anchor] of [
     const last = s.states.at(-1);
     assert.equal(last.pages, 3, JSON.stringify(s.states));
     assert.equal(last.ENDMARK, '3', JSON.stringify(s.states));
+    // typed again once for the failing letters of the name (Astra audit 20)
+    assert.equal(s.engine.nameReplays, 1, JSON.stringify(s.states));
   });
 }
 
@@ -333,6 +403,130 @@ Return the original to the archives.\finishform
   await s.edit('archives.', 'office.', { settle: true });
   const wrong = s.states.slice(1).filter((st) => st.base || st['Decision:Approved'] === '' || st['Decision:Unreviewed'] !== '');
   assert.deepEqual(wrong, [], JSON.stringify(s.states));
+});
+
+// Astra audit 20, finding 1: the version the block accepts at the end
+// records something else (a macro, a conditional) than the held one did, and
+// its boxes and exit state are the same: the later block that prints it is
+// typeset again on that key, not left with the held version's word.
+const attachment = String.raw`\documentclass{article}
+\newcommand{\attachment}{None}
+\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}
+\newcommand{\includephoto}{\gdef\attachment{Site photograph}}
+\begin{document}
+\section*{Field inspection}
+Specify the attachment for the archive copy.
+
+\begin{center}
+Station record 17
+\includeplot
+\end{center}
+
+Requested attachment: \attachment.
+
+Forward this form to the survey office.
+\end{document}
+`;
+const filed = String.raw`\documentclass{article}
+\newif\ifphotofiled
+\newcommand{\includephoto}{\global\photofiledtrue}
+\begin{document}
+\section*{Station record}
+The regional office retains the original images.
+
+\begin{center}
+Site photograph
+
+\end{center}
+
+Photographic evidence: \ifphotofiled Filed\else Missing\fi.
+
+Archive the station record.
+\end{document}
+`;
+const outstanding = String.raw`\documentclass{article}
+\usepackage{graphicx}
+\newcommand{\evidencestatus}{Complete}
+\newcommand{\missingphoto}{\gdef\evidencestatus{Photo outstanding}}
+\begin{document}
+\section*{Field inspection}
+The archive contains the originals.
+
+\begin{center}
+Survey photograph
+\missingphoto
+\end{center}
+
+Evidence status: \evidencestatus.
+
+Return the signed report to the office.
+\end{document}
+`;
+for (const [name, source, right, wrong, steps] of [
+  ['a name shortened and typed again', attachment, 'attachment:Sitephotograph', 'attachment:Hourlyplot', async (s) => {
+    for (const name of ['\\includeplot', '\\includeplo', '\\includepl', '\\includep']) {
+      await s.edit(name, name.slice(0, -1), { after: '17\n' });
+    }
+    await s.edit('\\include', '\\includephoto', { letters: true, step: 'typed' });
+  }],
+  ['a name pasted into an empty line', filed, 'evidence:Filed', 'evidence:Missing', async (s) => {
+    await s.edit('', '\\include', { after: 'Site photograph\n', settle: true });
+    await s.edit('\\include', '\\includephoto', { letters: true, step: 'typed' });
+  }],
+  ['a failing name deleted', outstanding, 'status:Complete', 'status:Photooutstanding', async (s) => {
+    await s.edit('\\missingphoto', '\\include', { settle: true });
+    await s.edit('\\include', '\\includeg', { settle: true });
+    await s.edit('\\includeg', '', { step: 'deleted' });
+  }],
+]) {
+  test(`the block after a held version reads what the accepted one records (${name})`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const s = await session(t, source, [right, wrong]);
+    await steps(s);
+    // (on the key that ends it, before any pass after it)
+    const done = s.states.at(-1);
+    await drain(s.engine, 120_000);
+    s.look('settled');
+    await s.edit('.\n\\end{document}', ', revised.\n\\end{document}', { settle: true, step: 'footer' });
+    assert.ok(s.states.some((st) => st.base), JSON.stringify(s.states));
+    const after = [done, ...s.states.slice(-3)].filter((st) => st[right] === '' || st[wrong] !== '');
+    assert.deepEqual(after, [], JSON.stringify(s.states));
+  });
+}
+
+// Astra audit 20, finding 2: a version whose own job draws 72 points is not
+// typed again on each failing letter; the block fails as any other does.
+test('a version that takes long to typeset is not typed again for the letters', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const source = String.raw`\documentclass{article}
+\usepackage{tikz}
+\newcommand{\includeplot}{%
+  \begin{tikzpicture}[x=0.11cm,y=0.65cm]
+    \draw[->] (0,0) -- (75,0) node[right]{Hour};
+    \draw[->] (0,0) -- (0,4.5) node[above]{Water level (m)};
+    \foreach \hour in {1,...,72}{
+      \fill[blue] (\hour,{2.3+sin(30*\hour)+0.2*cos(15*\hour)}) circle[radius=1pt];
+    }
+  \end{tikzpicture}}
+\begin{document}
+\section*{River survey}
+The figure combines the hourly trace and the station photograph.
+
+\begin{center}
+Photograph
+\includeplot
+\end{center}
+
+The water level was measured hourly over three days. ENDMARK
+\end{document}
+`;
+  const s = await session(t, source, ['ENDMARK']);
+  for (const name of ['\\includeplot', '\\includeplo', '\\includepl', '\\includep']) {
+    await s.edit(name, name.slice(0, -1), { after: 'Photograph\n' });
+  }
+  await s.edit('\\include', '\\includegraphics', { letters: true, step: 'typed' });
+  await s.edit('\\includegraphics', '\\includegraphics[width=4cm]{example-image}', { settle: true });
+  assert.deepEqual(s.states.filter((st) => st.base), [], JSON.stringify(s.states));
+  assert.equal(s.engine.nameReplays ?? 0, 0);
+  assert.equal(s.states.at(-1).ENDMARK, '1', JSON.stringify(s.states));
 });
 
 // A block that opens a box on purpose (a macro's minipage, closed by a later

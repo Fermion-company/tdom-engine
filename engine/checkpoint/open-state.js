@@ -2,6 +2,7 @@ import { clearShipPacing } from './ship-pacing.js';
 import { makeChunkMap } from './constructor-state.js';
 import { LabelTable } from './label-table.js';
 import { releaseFurniture } from './canonical-arrival.js';
+import { forgetVersion } from './name-run.js';
 
 export function resetOpenState(engine, text, file) {
   engine.shipDocumentEpoch = (engine.shipDocumentEpoch ?? 0) + 1;
@@ -61,7 +62,7 @@ export function resetOpenState(engine, text, file) {
   // every /open stacked the previous document's SVG chunks, poison marks
   // and file watchers into the process for its whole lifetime
   engine.chunks = makeChunkMap();
-  engine.groupBase = null; // (name-run.js)
+  forgetVersion(engine); // (name-run.js)
   engine.hfBandTop = 0; // (no band in the new map: canonical-arrival.js pruneFurniture)
   engine.unsafeBodyBlocks = new Map();
   engine.preGate = null;

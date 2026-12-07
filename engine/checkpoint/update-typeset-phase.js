@@ -6,6 +6,7 @@ import { flushVanishedLabels, labelReferenceCandidates, pushLabelDependencies } 
 import { push2, resolvedInGalley, vecLocalsEqual } from './util/galley.js';
 import { canDeferPlainVerification, sameClearpageContinuation } from './plain-preview.js';
 import { chunkTargets } from './chunk-targets.js';
+import { releasesHeld } from './name-run.js';
 
 export async function runUpdateTypesetPhase(engine, {
   oldBlocks,
@@ -52,6 +53,14 @@ export async function runUpdateTypesetPhase(engine, {
   // Definition-bearing edits (docs/10 §I2b) forfeit suffix trust: scan the
   // changed window's old AND new text before deciding anything.
   const defEdit = hasDefinitionEdit(oldBlocks, engine.blocks, diff.bounds, defRe);
+  // A block that held the version from before a command name accepted one
+  // of its own again (name-run.js): the blocks after it were typeset in the
+  // state of the held version, and the new one can differ from it where the
+  // exit state does not look (a macro it defines). The walk does not stop
+  // at that block when it reproduced the held galley and exit state, and
+  // the rebuild takes the blocks after the one it stops at, as after a
+  // definition edit.
+  let released = false;
 
   // Bounded foreground walk (docs/10 §I1): typeset the edited region plus
   // its verification blocks, then STOP with a verdict — never walk the
@@ -266,6 +275,7 @@ export async function runUpdateTypesetPhase(engine, {
       ? plainPreviewAdmission.witness : null;
     const t0 = performance.now();
     const galley = await typesetBlock(i, i < firstDirty ? replayToken : null);
+    if (!released && releasesHeld(before.galley, galley)) released = true;
     recordingMs += galley.furnitureMs ?? 0;
     forkMs += performance.now() - t0;
     typesetCount++;
@@ -323,7 +333,7 @@ export async function runUpdateTypesetPhase(engine, {
     // kept before it (diffBlocks' boundaryMap), instead of re-typesetting
     // every block in between (tex64-internal #96).
     if (i <= lastDisplay) {
-      if (wasClean && !changed && !defEdit && !changedLabels.size && !preview) {
+      if (wasClean && !changed && !defEdit && !released && !changedLabels.size && !preview) {
         let next = i;
         while (next < engine.blocks.length && !dirtySource.has(engine.blocks[next].id) &&
           engine.blocks[next].galley && !displayReplay.has(next)) next++;
@@ -339,7 +349,7 @@ export async function runUpdateTypesetPhase(engine, {
       continue;
     }
     if (!wasClean) {
-      if (!defEdit && changed && i > lastNoGalley && i < engine.blocks.length &&
+      if (!defEdit && !released && changed && i > lastNoGalley && i < engine.blocks.length &&
           dirtyBlocks.length === 1 && dirtyBlocks[0] === block.id && !changedLabels.size &&
           canDeferPlainVerification(plainPreviewAdmission, plainBefore, block)) {
         verdict = 'verify';
@@ -348,7 +358,7 @@ export async function runUpdateTypesetPhase(engine, {
       // an EDITED block that reproduced its galley AND exit state exactly
       // (stale-first rescue reuse, comment-only change) moved nothing:
       // converge without paying a verification job
-      if (!changed && before.hadGalley && i > lastNoGalley) {
+      if (!changed && before.hadGalley && i > lastNoGalley && !released) {
         verdict = 'clean';
         break;
       }
@@ -366,7 +376,7 @@ export async function runUpdateTypesetPhase(engine, {
       continue;
     }
     const prose = engine.blocks[i - 2];
-    if (!defEdit && !changedLabels.size && plainPreviewAdmission?.prose && prose?.id === plainPreviewAdmission.blockId &&
+    if (!defEdit && !released && !changedLabels.size && plainPreviewAdmission?.prose && prose?.id === plainPreviewAdmission.blockId &&
         before.state === block.stateVec && i > lastNoGalley && i < engine.blocks.length &&
         sameClearpageContinuation(before.galley, galley, plainPreviewAdmission.galley, prose.galley)) {
       verdict = 'verify';
@@ -389,7 +399,7 @@ export async function runUpdateTypesetPhase(engine, {
     verdict = 'counters';
     break;
   }
-  if (defEdit && verdict) verdict = 'leak';
+  if ((defEdit || released) && verdict) verdict = 'leak';
   const fgStop = i;
   const walkMs = Math.round(performance.now() - walkStartedAt);
 

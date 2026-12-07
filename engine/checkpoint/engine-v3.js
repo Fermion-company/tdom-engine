@@ -80,8 +80,8 @@ import { applyFidelity, sourceRequiresCanonicalOnly } from './fidelity-gate.js';
 import { indexBlock, unindexBlock } from './block-index.js';
 import { rescueCacheKey, rescueBaseKey, isoCacheGet, isoCacheSet } from './rescue-cache.js';
 import { IsoDiskCache } from './iso-disk-cache.js';
-import { brokenBlockGalley as brokenBlockGalleyHelper, keptGalley } from './broken-galley.js';
-import { heldBeforeName, restoreBaseChunks, sameVersion } from './name-run.js';
+import { brokenBlockGalley as brokenBlockGalleyHelper } from './broken-galley.js';
+import { heldBeforeName, heldGalley, noteReplay, restoreBaseChunks, reuseReplay, sameVersion } from './name-run.js';
 import { sourceClosure } from './closure.js';
 import { mayCaptureNativeBlock, mayNeedRender, releaseRenderHold } from './render-hold.js';
 import { collectFrozenBlockIds, collectFrozenBlocks } from './frozen-blocks.js';
@@ -1164,6 +1164,8 @@ export class CheckpointEngine {
         // earlier consumer in the same incremental pass.
         galley.refs = [...new Set([...(galley.refs ?? []), ...Object.keys(refSnapshot)])];
       }
+      // (what this version of the block takes to typeset: name-run.js)
+      if (!override) galley.tdomJobMs = performance.now() - jobStarted - jobOverhead;
       this.#recordTypesetCost(block, performance.now() - jobStarted - jobOverhead);
       if (calibrate) this.calibrateInitialHeap = false;
       if (!advance) this.#retireOffGrid(idx);
@@ -1422,27 +1424,50 @@ export class CheckpointEngine {
    * typed again as its own job from the block's input, so that the blocks
    * after it are typeset in the state TeX made for it. Null when there is
    * none, or when the job does not give that version back: the block then
-   * keeps its last galley as any failed block does. */
+   * keeps its last galley as any failed block does. Typed again once while
+   * the letters fail: the same job from the same input puts back the
+   * checkpoint the last one left (name-run.js reuseReplay). */
   async #heldBeforeName(idx, deferred) {
     const base = heldBeforeName(this, idx);
     if (!base) return null;
     const block = this.blocks[idx];
+    const override = { id: block.id + '@base', text: base.text, refs: base.galley.refs ?? [] };
+    const input = this.checkpoints.get(idx);
+    // (the job as #jobBlock sends it: its body and the furniture it watches)
+    const key = `${!this.opening && !this.hfLiteralRoot && this.hfWatchVersion}\n` + buildJobBlockBody({
+      block,
+      idx,
+      blocks: this.blocks,
+      ck: input,
+      override,
+      labelTable: this.labelTable,
+      hrefTable: this.hrefTable,
+      geometry: this.geometry,
+      volatilePrelude: (i) => this.#volatilePrelude(i),
+      defsPrelude: this.#defsPreludeFor(block),
+    }).body.toString('utf8');
+    if (reuseReplay(this, idx, base, input, key)) {
+      restoreBaseChunks(this, base);
+      return heldGalley(base, deferred);
+    }
     let galley;
     try {
-      galley = await this.#jobBlock(idx, { id: block.id + '@base', text: base.text, refs: base.galley.refs ?? [] });
+      galley = await this.#jobBlock(idx, override);
     } catch (err) {
       if (err?.tdomAborted || (this.bgAbort && this.bgActive) || err?.tdomInfra) throw err;
       this.diagnostics.push(`${block.id}: the version before the command name failed (${err?.message ?? err})`);
       return null;
     }
+    this.nameReplays = (this.nameReplays ?? 0) + 1;
     // (its fonts as adoption keys them: the hash is over stable keys)
     this.#normalizeGalleyFonts(galley);
     if (!sameVersion(this, block, base, galley)) {
       this.diagnostics.push(`${block.id}: the version before the command name came out otherwise — keeping the last galley`);
       return null;
     }
+    noteReplay(this, idx, base, input, key);
     restoreBaseChunks(this, base);
-    return keptGalley(base.galley, deferred);
+    return heldGalley(base, deferred);
   }
 
   #needsRescue(text, structuralSinks = []) {

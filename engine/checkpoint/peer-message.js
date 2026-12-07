@@ -1,3 +1,5 @@
+import { parksReplay } from './name-run.js';
+
 export function handlePeerMessage(engine, peer, msg) {
   switch (msg.kind) {
     case 'HELLO':
@@ -45,8 +47,10 @@ export function handlePeerMessage(engine, peer, msg) {
         // explicitly before overwriting the Map entry; otherwise every
         // keystroke leaks one resident lualatex process even though the
         // advertised checkpoint count stays constant.
+        // (The one after a block that holds a version from before a
+        // command name is kept aside for the next letter: name-run.js.)
         const replaced = engine.checkpoints.get(msg.idx);
-        if (replaced && replaced !== peer) {
+        if (replaced && replaced !== peer && !parksReplay(engine, replaced)) {
           replaced.send('DIE\n');
           if (replaced.pid) {
             engine.dyingPids ??= new Set();
