@@ -29,6 +29,7 @@ export async function isoCompile(
       text,
       workDir: engine.workDir,
       labelTable: engine.labelTable,
+      hrefTable: engine.hrefTable,
       geometry: engine.geometry,
       needsRescue,
       breakableRe: () => engine._breakableRe,

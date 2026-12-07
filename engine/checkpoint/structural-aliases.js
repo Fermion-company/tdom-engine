@@ -12,6 +12,8 @@ const STRUCTURAL_ENVIRONMENTS = new Set([
   'multicols*',
   'paracol',
   'longtable',
+  'longtblr',
+  'longtabs',
   'landscape',
   'mdframed',
   'framed',
@@ -452,6 +454,24 @@ export function collectDefinitions(source) {
       addDefinition(defs, target.key, [body.value], i, body.end);
       spans.push([i, body.end]);
       i = body.end;
+      continue;
+    }
+
+    // mdframed's \newmdenv[options]{name} defines an environment that is
+    // an mdframed box: its uses, and wrappers around it, carry the mdframed
+    // sink to the rescue classifier like \begin{mdframed} itself. Unseen,
+    // the box was typeset on the dormant page as one unbroken frame taller
+    // than the page (tex64-internal #148).
+    if (name === 'newmdenv' || name === 'renewmdenv') {
+      at = skipOptionalGroups(masked, at, 1);
+      const envName = readBalanced(masked, at);
+      if (!envName || !/^[A-Za-z@]+\*?$/.test(envName.value.trim())) {
+        i = command.end;
+        continue;
+      }
+      addDefinition(defs, `env:${envName.value.trim()}`, ['\\begin{mdframed}', '\\end{mdframed}'], i, envName.end, 'environment');
+      spans.push([i, envName.end]);
+      i = envName.end;
       continue;
     }
 

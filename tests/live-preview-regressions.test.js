@@ -10,6 +10,7 @@ import { fnv1a } from '../engine/hash.js';
 import { needsRescue, projectPackageText } from '../engine/checkpoint/rescue-classifier.js';
 import { PreambleInputs } from '../engine/checkpoint/preamble-inputs.js';
 import { queueMovedOffsets } from '../engine/checkpoint/rescue-offsets.js';
+import { classifyStructuralAliases } from '../engine/checkpoint/structural-aliases.js';
 
 const geometry = {
   oddsidemargin: 0,
@@ -336,4 +337,119 @@ test('a held replay waits for a long canonical compile of the same source, not a
   assert.equal(flushDeferredShipUpdate(engineWith(60_000, true), (t) => runs.push(t)), true,
     'a display demand never waits');
   assert.equal(runs.length, 3);
+});
+
+// tex64-internal #148: a document with tcolorbox, tabularray and mdframed
+// behind wrapper names, under hyperref, came out of its first provisional
+// layout with a long table as one box taller than the page, a page-spanning
+// frame unsplit, a rescued box empty and every block that opened its page
+// with a heading set 35pt low.
+const isoJob = (block, source, extra = {}) => prepareIsoCompileJob({
+  block,
+  idx: 0,
+  forceCold: true,
+  checkpoints: new Map(),
+  isoForkBroken: new Set(),
+  blocks: [block],
+  counters: [],
+  text: source,
+  workDir: '/tmp/tdom-live-preview-regression',
+  labelTable: new Map(),
+  geometry,
+  needsRescue: () => true,
+  breakableRe: () => null,
+  ...extra,
+});
+
+test('tabularray long tables are split by an isolated compile with the real output routine (#148)', () => {
+  const options = { preHash: 'preamble-1', breakableFor: 'preamble-1', breakableRe: null, source: () => '' };
+  for (const env of ['longtblr', 'longtabs']) {
+    const text = `\\begin{${env}}[caption={Matrix}]{colspec={ll}}a & b\\\\\n\\end{${env}}`;
+    assert.equal(needsRescue(text, options).needs, true, `${env} is rescued`);
+    const source = `\\documentclass{article}\\usepackage{tabularray}\\begin{document}${text}\\end{document}`;
+    assert.equal(isoJob({ id: 'b1', text, pageOffset: 120 }, source).splitMode, true, `${env} is split`);
+  }
+  // behind a wrapper the source does not show it: the alias sink says so
+  assert.equal(needsRescue('\\begin{gridrun}{T}{tab:x}a & b\\end{gridrun}',
+    { ...options, structuralSinks: ['longtblr'] }).needs, true);
+  const wrapped = { id: 'b1', text: '\\begin{gridrun}{T}{tab:x}a & b\\end{gridrun}', pageOffset: 120, structuralSinks: ['longtblr'] };
+  assert.equal(isoJob(wrapped, `\\documentclass{article}\\begin{document}${wrapped.text}\\end{document}`).splitMode, true);
+});
+
+test('an environment made by \\newmdenv is an mdframed box, behind a wrapper too (#148)', () => {
+  const preamble = String.raw`\usepackage{mdframed}
+\newmdenv[
+  linewidth=.6pt,
+  frametitlefont=\sffamily\bfseries
+]{archiveframe}
+\renewmdenv[linewidth=1pt]{noteframe}
+\NewDocumentEnvironment{archive}{m +b}
+  {\begin{archiveframe}[frametitle={#1 ARCHIVE}]#2\end{archiveframe}}
+  {}`;
+  for (const body of [String.raw`\begin{archiveframe}x\end{archiveframe}`, String.raw`\begin{archive}{T}x\end{archive}`,
+    String.raw`\begin{noteframe}x\end{noteframe}`]) {
+    const gate = classifyStructuralAliases(preamble, body);
+    assert.equal(gate.safe, true, body);
+    assert.deepEqual(gate.segmentEvents.map((event) => event.effects), [[{ kind: 'rescue', sinks: ['mdframed'] }]], body);
+  }
+});
+
+test('an isolated compile under hyperref defines the labels it is given in hyperref\'s five-group form (#148)', () => {
+  const block = { id: 'b1', text: 'See \\cref{sec:a} and \\ref{sec:a}.', pageOffset: 40 };
+  const source = `\\documentclass{article}\\usepackage{hyperref}\\usepackage{cleveref}\\begin{document}${block.text}\\end{document}`;
+  const { isoTex } = isoJob(block, source, {
+    labelTable: new Map([['sec:a', '1'], ['sec:a@cref', '[section][1][]1']]),
+    hrefTable: new Map([['sec:a', 'section.1']]),
+    geometry: { ...geometry, hyperref: 1 },
+  });
+  assert.ok(isoTex.includes('\\global\\@namedef{r@sec:a}{{1}{1}{}{section.1}{}}'), 'the plain label carries five groups');
+  assert.ok(isoTex.includes('\\global\\@namedef{r@sec:a@cref}{{[section][1][]1}{[1][1][]1}{}{}{}}'),
+    'its cleveref companion too');
+  const plain = isoJob(block, source.replace('\\usepackage{hyperref}\\usepackage{cleveref}', ''), {
+    labelTable: new Map([['sec:a', '1']]),
+  }).isoTex;
+  assert.ok(plain.includes('\\global\\@namedef{r@sec:a}{{1}{1}}'), 'two groups without hyperref');
+});
+
+test('a splitting block that opens its page is compiled without the box that holds an entry strut (#148)', () => {
+  const anchor = /\\hbox to0pt\{\}\n(?:\\vskip [^\n]*\n)?\\special\{tdom:isostart\}/;
+  const text = '\\section{Wrapped}\n\\begin{tcolorbox}[breakable]x\\end{tcolorbox}';
+  const source = `\\documentclass{article}\\usepackage[most]{tcolorbox}\\begin{document}${text}\\end{document}`;
+  const top = isoJob({ id: 'b1', text, pageOffset: 0 }, source);
+  assert.equal(top.splitMode, true);
+  assert.doesNotMatch(top.isoTex, anchor, 'TeX discards the heading\'s before-skip at the top of the page, as in print');
+  assert.match(top.isoTex, /"topskip"/, 'the harvest leaves out the page\'s \\topskip when nothing ships');
+  const below = isoJob({ id: 'b1', text, pageOffset: 140 }, source);
+  assert.match(below.isoTex, anchor, 'below other material the box holds the strut');
+  assert.doesNotMatch(below.isoTex, /"topskip"/);
+  // an index opens its own page: its \clearpage ships the empty box's page
+  const index = isoJob({ id: 'b1', text: '\\printindex', pageOffset: 0, structuralSinks: ['multicols'] },
+    '\\documentclass{article}\\usepackage{imakeidx}\\makeindex\\begin{document}\\printindex\\end{document}');
+  assert.match(index.isoTex, anchor);
+  // a block that is not split keeps the absorb path's box
+  const plain = isoJob({ id: 'b1', text: 'ordinary paragraph', pageOffset: 0 },
+    '\\documentclass{article}\\begin{document}ordinary paragraph\\end{document}', { needsRescue: () => false });
+  assert.equal(plain.splitMode, false);
+  assert.match(plain.isoTex, anchor);
+});
+
+test('a picture window covers a line a negative kern brings above the first line it shows (#148)', () => {
+  // the top of a long table's continued page: \topskip, an empty box, a kern
+  // back up and the table's rows, its continued caption first
+  const T = 72;
+  const unit = (li, y, h, yOff) => ({ y, u: { blockId: 'b1', li, h, d: 0, ln: { boxH: h, runs: [], gfxChunk: { blockId: 'b1', yOff, w: 400 } } } });
+  const page = { number: 2, draw: [unit(0, 10.96, 0, 10.96), unit(1, 430.73, 429.74, 0.996)] };
+  const display = buildDisplayList(page, {
+    geometry: { ...geometry, topmargin: 0 },
+    chunks: new Map([['b1', { wBp: 400, hBp: 448.67, v: 1 }]]),
+    hf: new Map(),
+    hfSig: null,
+    fonts: new Map(),
+    twinMetrics: {},
+  });
+  const windows = display.commands.filter((command) => command.op === 'chunk');
+  assert.equal(windows.length, 1);
+  assert.ok(windows[0].sy <= 0.996, `the window starts at the rows (sy ${windows[0].sy})`);
+  assert.ok(windows[0].y <= T + 0.996, `and at the top of the text (y ${windows[0].y})`);
+  assert.ok(windows[0].y + windows[0].h >= T + 430.73, 'down to the last row');
 });

@@ -262,6 +262,11 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       // (each line of the window, for a picture drawn against the page: page-art.js)
       const line = { li: u.li, top: unitTop, h: u.h ?? 0, d: u.d ?? 0, ink: unitInk, yOff: c.yOff };
       if (gfxOpen && gfxOpen.blockId === c.blockId && Math.abs(gfxOpen.top - chunkTop) < 0.05) {
+        // (a negative kern can bring a later line above the first: the top of
+        // a long table's continued page is \topskip, an empty box and a kern
+        // back up, and a window from the empty box cut the caption off the
+        // lines under it: tex64-internal #148)
+        gfxOpen.clip0 = Math.min(gfxOpen.clip0, clip0);
         gfxOpen.clip1 = Math.max(gfxOpen.clip1, clip1);
         gfxOpen.stale ||= !!c.stale;
         gfxOpen.held ||= !!c.held;

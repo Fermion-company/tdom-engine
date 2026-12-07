@@ -237,3 +237,64 @@ test('a float in the same block as a splitting box keeps its space (real-output 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// tex64-internal #148: what a document with tcolorbox, tabularray and
+// mdframed behind wrapper names, under hyperref, needed of the first
+// provisional layout. A splitting block that opens its page with a heading
+// (after \clearpage) is compiled without the box that holds an entry strut:
+// behind it TeX kept the heading's before-skip at the top of the page, the
+// block began 35pt low and every page it filled broke that much early. A
+// tabularray long table and an environment made by \newmdenv split like
+// longtable and mdframed (each was one box taller than the page). A box that
+// \cref's an earlier label under hyperref is compiled with the labels in
+// hyperref's five-group form (with two, the compile stopped and the box was
+// left out of the paper).
+const top = (env) => doc(env === 'multicols' ? '\\usepackage{multicol}' : tcb,
+  `PARA-A \\filler{a}{4} AEND\n\n\\clearpage\n\\section{Wrapped heading}\n` +
+  (env === 'multicols'
+    ? `\\begin{multicols}{2}\nPARA-B \\filler{b}{60} BOXEND\n\\end{multicols}`
+    : `\\begin{tcolorbox}[breakable,title=BOXTITLE]\nPARA-B \\filler{b}{50} BOXEND\n\\end{tcolorbox}`) +
+  `\n\nPARA-C \\filler{c}{4} ENDMARK`);
+const longtblr = doc('\\usepackage{tabularray}', `PARA-A \\filler{a}{8} AEND\n\n` +
+  `\\begin{longtblr}[caption={Replay matrix}]{colspec={lX[l]r},rowhead=1,hlines,vlines}\nID & Scenario & Cost\\\\\n` +
+  Array.from({ length: 70 }, (_, i) => `G${i + 1} & Scenario ${i + 1} & ${i + 1}\\\\`).join('\n') +
+  `\n\\end{longtblr}\n\nPARA-C \\filler{c}{4} ENDMARK`);
+const newmdenv = doc('\\usepackage{mdframed}\n\\newmdenv[linewidth=.6pt,skipabove=8pt,skipbelow=8pt]{archiveframe}',
+  `PARA-A \\filler{a}{8} AEND\n\n\\begin{archiveframe}\nPARA-B \\filler{b}{50} BOXEND\n\\end{archiveframe}\n\nPARA-C \\filler{c}{4} ENDMARK`);
+// (the PDF's information fields are filled in: pdftotext -bbox-layout of
+// poppler 26.04 stops on an empty one, and hyperref writes them empty)
+const crefBox = doc(`${tcb}\n\\usepackage[pdftitle={T},pdfauthor={A},pdfsubject={S},pdfkeywords={K}]{hyperref}\n\\usepackage{cleveref}`,
+  `\\section{First}\\label{sec:first}\nPARA-A \\filler{a}{8} AEND\n\n` +
+  `\\begin{tcolorbox}[breakable,title=BOXTITLE]\nAs \\cref{sec:first} says, PARA-B \\filler{b}{40} BOXEND\n\\end{tcolorbox}\n\nPARA-C \\filler{c}{4} ENDMARK`);
+const wrapped = [
+  ['a breakable box that opens its page under a heading', top('tcolorbox'), ['AEND', 'PARA-C', 'ENDMARK']],
+  ['two columns that open their page under a heading', top('multicols'), ['AEND', 'PARA-C', 'ENDMARK']],
+  ['a tabularray long table', longtblr, ['AEND', 'PARA-C', 'ENDMARK']],
+  ['a frame made by \\newmdenv', newmdenv, ['AEND', 'PARA-C', 'ENDMARK']],
+  ['a breakable box that \\cref\'s an earlier section under hyperref', crefBox, ['AEND', 'PARA-C', 'ENDMARK']],
+];
+
+for (const [name, source, markers] of wrapped) {
+  test(`split box as LuaLaTeX splits it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-'));
+    try {
+      const paper = await provisionalPaper(root, 'open', source);
+      const exact = exactLines(path.join(root, 'exact'), source);
+      assert.deepEqual(overflowing(paper), [], 'no part runs past the foot of the text');
+      assert.deepEqual(paperDifferences(paper.pages, exact, markers), [], dumpLines(paper.pages));
+      if (source === longtblr) {
+        // its continued pages open with the caption, at the top of the text
+        // (the picture's window began at the empty box under \topskip and
+        // cut the caption off: display-list.js)
+        const continued = exact.filter((p) => p.lines.some((l) => /\(Continued\)/.test(l.text)));
+        assert.ok(continued.length > 0, 'LuaLaTeX continues the table on another page');
+        for (const p of continued) {
+          const window = paper.pages[p.page - 1]?.other.find((c) => c.op === 'chunk');
+          assert.ok(window && window.y <= paper.textTop + 1, `page ${p.page}: picture from ${window?.y}, text from ${paper.textTop}`);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { documentBounds } from '../segmenter.js';
 import { buildIsoCompileSource } from './tex-templates.js';
-import { trailingGlueSpec, compileOffset, compileRooms } from './util/galley.js';
+import { trailingGlueSpec, compileOffset, compileRooms, opensOnFreshPage } from './util/galley.js';
 
 export function prepareIsoCompileJob({
   block,
@@ -16,6 +16,7 @@ export function prepareIsoCompileJob({
   text,
   workDir,
   labelTable,
+  hrefTable = null,
   geometry,
   needsRescue,
   breakableRe,
@@ -30,11 +31,11 @@ export function prepareIsoCompileJob({
   const includesPdf = /\\includepdf\b/.test(block.text);
   needsRescue(block.text, block.structuralSinks); // populate _breakableRe for this preamble
   const aliasSplitMode = (block.structuralSinks ?? []).some((sink) =>
-    ['multicols', 'multicols*', 'paracol', 'longtable', 'landscape', 'mdframed', 'framed', 'shaded', 'tcolorbox'].includes(sink)
+    ['multicols', 'multicols*', 'paracol', 'longtable', 'longtblr', 'longtabs', 'landscape', 'mdframed', 'framed', 'shaded', 'tcolorbox'].includes(sink)
   );
   const splitMode =
     !includesPdf &&
-    (aliasSplitMode || /\\begin\{(mdframed|framed|shaded|longtable|multicols\*?)\}|\\begin\{tcolorbox\}\[[^\]]*breakable/.test(
+    (aliasSplitMode || /\\begin\{(mdframed|framed|shaded|longtable|longtblr|longtabs|multicols\*?)\}|\\begin\{tcolorbox\}\[[^\]]*breakable/.test(
       block.text
     ) ||
       (breakableRe()?.test(block.text) ?? false) ||
@@ -109,6 +110,7 @@ export function prepareIsoCompileJob({
   const maxStrut = Math.max(0, (geometry?.textheight ?? Infinity) - 1);
   const strut = Math.min(Math.max(0, entryOff - topskipW), maxStrut);
   const rooms = compileRooms(block);
+  const pageTop = splitMode && entryOff === 0 && !opensOnFreshPage(block);
   const prevLsSp = idx > 0 ? prevVec[prevVec.length - 1] ?? 0 : 0;
   const prevLastskip =
     idx > 0 ? trailingGlueSpec(blocks[idx - 1].galley, prevLsSp) : trailingGlueSpec(null, 0);
@@ -116,6 +118,7 @@ export function prepareIsoCompileJob({
     ck0,
     preamble: text.slice(bounds.preamble.start, bounds.preamble.end),
     labelTable,
+    hrefTable,
     entry,
     counters,
     geometry,
@@ -125,6 +128,7 @@ export function prepareIsoCompileJob({
     prevLastskip,
     realOutput,
     strut,
+    pageTop,
     rooms,
     runner,
     defsPrelude,

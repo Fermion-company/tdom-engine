@@ -23,8 +23,12 @@ import { stripComments } from './safety.js';
 // \printindex reads an environment the source does not show: theindex is
 // \twocolumn in the standard classes and multicols in most others, pages
 // of it. On the dormant page it came out as one unbroken column set.
+// tabularray's long tables (longtblr, and longtabs of its booktabs library)
+// split against \pagegoal-\pagetotal and break with \newpage: on the
+// dormant page a 48-row table came out as one box taller than the page
+// (tex64-internal #148).
 const OUTPUT_HIJACK_RE =
-  /\\begin\{(multicols\*?|paracol|longtable|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
+  /\\begin\{(multicols\*?|paracol|longtable|longtblr|longtabs|landscape|mdframed|framed|shaded|wrapfigure|wraptable|sidewaysfigure|sidewaystable)\}|\\begin\{tcolorbox\}\[[^\]]*breakable|\\includepdf\b|\\printindex\b/;
 
 // Ordinary forced breaks are retained by the native output absorb, including
 // material before/after the break. Isolating them loses page context and can
@@ -38,6 +42,8 @@ const RESCUE_STRUCTURAL_SINKS = new Set([
   'multicols*',
   'paracol',
   'longtable',
+  'longtblr',
+  'longtabs',
   'landscape',
   'mdframed',
   'framed',

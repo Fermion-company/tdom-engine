@@ -539,6 +539,7 @@ export function buildIsoCompileSource({
   ck0,
   preamble,
   labelTable,
+  hrefTable = null,
   entry,
   counters,
   geometry,
@@ -548,6 +549,7 @@ export function buildIsoCompileSource({
   prevLastskip,
   realOutput,
   strut,
+  pageTop = false,
   rooms = [],
   runner = ck0 ? 'fork-absorb' : 'cold',
   defsPrelude = '',
@@ -608,9 +610,12 @@ export function buildIsoCompileSource({
     // a `#` or a brace in it means something else)
     L.push('\\AddToHook{shipout/before}{\\directlua{pcall(function() lfs.chdir(TDOM_JOBDIR) end)}}');
   }
+  // Under hyperref the five-group form, as checkpoint 0 writes them: with
+  // two groups a \cref in the rescued block stopped the compile
+  // (\@firstoffive), and the block stayed empty (tex64-internal #148).
   for (const [key, val] of labelTable) {
     if (key.startsWith('cite:')) L.push(`\\global\\@namedef{b@${key.slice(5)}}{${val}}`);
-    else L.push(`\\global\\@namedef{r@${key}}${labelDefBody(key, val)}`);
+    else L.push(`\\global\\@namedef{r@${key}}${labelDefBody(key, val, geometry?.hyperref === 1, hrefTable?.get(key))}`);
   }
   for (const [name, val] of Object.entries(entry)) {
     L.push(`\\ifcsname c@${name}\\endcsname\\setcounter{${name}}{${val}}\\fi`);
@@ -848,7 +853,13 @@ export function buildIsoCompileSource({
   // the cold program has the preamble only, not the driver's shims
   if (runner === 'cold') L.push('\\makeatletter', ...PAGE_STYLE_EVENT_SHIMS, ...MARK_EVENT_SHIMS, '\\makeatother');
   L.push('\\AddToHook{shipout/before}{\\directlua{tdom_iso_ship(\\ifdefined\\ShipoutBox\\number\\ShipoutBox\\else nil\\fi)}}');
-  L.push('\\hbox to0pt{}');
+  // The empty box holds the entry strut on the page. A splitting block that
+  // opens its page (no strut) is set without it, so TeX discards the glue it
+  // starts with (a heading's or a box's before-skip) at the top of the page,
+  // as it does in print: behind the box, a \\section that opened a page after
+  // \\clearpage began 35pt low on its first shipped page, and every page the
+  // block filled broke that much early (tex64-internal #148).
+  if (!pageTop) L.push('\\hbox to0pt{}');
   if (strut > 0.01) L.push(`\\vskip ${strut.toFixed(4)}bp`);
   L.push('\\special{tdom:isostart}\\directlua{tdom_iso.started = true}');
   L.push(`\\directlua{tex.nest[0].prevdepth=${Math.round(prevPd)}}`);
@@ -914,6 +925,21 @@ export function buildIsoCompileSource({
       'local nxt = head.next head.next = nil if nxt then nxt.prev = nil end node.free(head) head = nxt ' +
       'if ismark then break end end ' +
       'end ' +
+      // (with no empty box first, the \\topskip glue TeX put above the
+      // block's first box is the page's, not the block's: the box above
+      // carried it and was dropped with the machinery)
+      (pageTop
+        ? 'if tdom_iso.ships == 0 then ' +
+          'local TS = nil for k, v in pairs(node.subtypes("glue")) do if v == "topskip" then TS = k end end ' +
+          'local n = head ' +
+          'while n and n.id ~= HL and n.id ~= VL and n.id ~= node.id("rule") do ' +
+          'if n.id == GL and n.subtype == TS then ' +
+          'local p, q = n.prev, n.next ' +
+          'if p then p.next = q else head = q end if q then q.prev = p end ' +
+          'n.next = nil n.prev = nil node.free(n) break end ' +
+          'n = n.next end ' +
+          'end '
+        : '') +
       'local out, tail = nil, nil local n = head ' +
       'while n do local nxt = n.next n.next = nil n.prev = nil ' +
       // drop footnote inserts AND the \lastskip primer (attr 8124): the

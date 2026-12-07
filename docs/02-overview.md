@@ -61,7 +61,7 @@ canonical は aux fixed point を最大 3 pass で追う。`GET /pdf` は checkp
 | 種類 | 例 | 何が起きるか |
 | --- | --- | --- |
 | document-level unsafe | output routine を根本的に変える package、shipout hook、page builder を大域的に壊す body token | structured checkpoint 表示を避け、canonical/opaque 表示へ寄せる |
-| block-level rescue | `multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` | 該当 block を構造化せず exact chunk として扱う |
+| block-level rescue | `multicols`、`paracol`、`longtable`、`longtblr`・`longtabs`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` | 該当 block を構造化せず exact chunk として扱う |
 
 `pdfpages` の読み込み自体は document-level unsafe ではない。実際に `\includepdf` が現れる block は block-level rescue の対象になる。
 
