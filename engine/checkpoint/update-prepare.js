@@ -11,6 +11,7 @@ import { sourceClosure } from './closure.js';
 import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
+import { loseHeld } from './name-run.js';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -361,7 +362,13 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   engine.lastPreamble = preamble;
   timer.lap('boot');
 
-  const firstDirty = firstDirtyIndex(oldBlocks, engine.blocks, dirtySource, diff);
+  // A block that held the version before a command name and is no longer
+  // the same block: the version and the checkpoint after the block go, and
+  // the walk typesets again from the boundary before its place (name-run.js
+  // loseHeld, update-typeset-phase.js).
+  const lostFrom = loseHeld(engine, oldBlocks, diff, rebooted);
+  engine.nameLostFrom = lostFrom;
+  const firstDirty = Math.min(firstDirtyIndex(oldBlocks, engine.blocks, dirtySource, diff), lostFrom ?? Infinity);
   // Checkpoint-suffix preservation (docs/10 §I2): boundaries outside the
   // edited window survive the edit. Prefix boundaries are exact; suffix
   // boundaries move by the window's index delta and are marked

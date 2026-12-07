@@ -32,7 +32,14 @@
 // the new one's where the exit state does not look (a macro the version
 // defines): the walk does not stop at that block, and leaves the blocks
 // after the one it stops at to the rebuild (update-typeset-phase.js,
-// releasesHeld).
+// releasesHeld). So too when the block stops holding it for any other
+// reason: a failure of another kind keeps a copy that no longer holds it
+// (broken-galley.js keptGalley), and a block that holds it and is no longer
+// the same block between the same two boundaries (deleted, merged with a
+// neighbour, split, moved, the source replaced or the preamble rebooted)
+// loses the version, the checkpoint its job left after it, and the blocks
+// after its place are typeset again from the boundary before it
+// (loseHeld, update-prepare.js).
 //
 // One block at a time (engine.groupBase): the one being typed into.
 
@@ -196,9 +203,64 @@ export function heldGalley(base, deferred) {
 }
 
 /** Whether a block that held a remembered version (`before`) now has a
- * version of its own again (`galley`). */
+ * version of its own again, or a copy kept for a failure of another kind
+ * (`galley`). */
 export function releasesHeld(before, galley) {
   return !!before?.tdomNameReplayed && !!galley && !galley.tdomNameReplayed;
+}
+
+/** The boundary (new numbering) where old boundary `k`, or the nearest one
+ * before it that the edit kept, now is. */
+function boundaryBefore(map, k) {
+  for (let j = k; j >= 0; j--) {
+    const to = map.get(j);
+    if (to) return to.to;
+  }
+  return 0;
+}
+
+/**
+ * After diffBlocks, before the checkpoints are re-keyed (update-prepare.js):
+ * a block that held a remembered version and is not the same block between
+ * the same two boundaries any more (its id gone, or kept somewhere else, or
+ * with another block on one side) loses it. The version is forgotten with
+ * the checkpoint its job left after the block (also when the chain holds it:
+ * at a deleted block it would stand at the boundary before it), and the
+ * boundary before the block's place is returned (null when no block lost
+ * one): the walk typesets from there and does not stop on a reproduced
+ * galley (update-typeset-phase.js). A reboot forgets the version as well
+ * (every block is typeset again).
+ */
+export function loseHeld(engine, oldBlocks, diff, rebooted) {
+  const map = diff.bounds.boundaryMap;
+  let from = null;
+  // (a walk that stopped before an earlier one's boundary: still owed)
+  if (engine.nameLostFrom != null) {
+    from = map ? boundaryBefore(map, engine.nameLostFrom) : diff.bounds.prefixLen;
+    engine.nameLostFrom = null;
+  }
+  if (rebooted || (engine.groupBase && diff.removed.includes(engine.groupBase.blockId))) forgetVersion(engine);
+  if (rebooted || !map) return from;
+  // (a block before the window or after it keeps its two boundaries: only
+  // the blocks of the window are looked at, not the document)
+  const { prefixLen, oldSuffixStart, newSuffixStart } = diff.bounds;
+  for (let h = prefixLen; h < oldSuffixStart; h++) {
+    const block = oldBlocks[h];
+    if (!block?.galley?.tdomNameReplayed) continue;
+    let k = prefixLen;
+    while (k < newSuffixStart && engine.blocks[k].id !== block.id) k++;
+    if (k < newSuffixStart && map.get(h)?.to === k && map.get(h + 1)?.to === k + 1) continue;
+    if (engine.groupBase?.blockId === block.id) forgetVersion(engine);
+    const left = engine.checkpoints.get(h + 1);
+    if (left) {
+      engine.checkpoints.delete(h + 1);
+      left.send('DIE\n');
+      if (left.pid) (engine.dyingPids ??= new Set()).add(left.pid);
+    }
+    const to = boundaryBefore(map, h);
+    from = from == null ? to : Math.min(from, to);
+  }
+  return from;
 }
 
 /**

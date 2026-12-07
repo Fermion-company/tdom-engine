@@ -5,6 +5,9 @@ export function keptGalley(held, deferred) {
   delete kept.tdomColdPreview; // the held copy is no longer a preview (docs/10 §10.4b)
   delete kept.tdomEarlyRender; // nor rendered for its text
   delete kept.tdomRenderPrelude;
+  // nor holding the version before a command name: the @state job after it
+  // does not carry that version's state (name-run.js releasesHeld)
+  delete kept.tdomNameReplayed;
   if (deferred) {
     delete kept.tdomFrozen;
     kept.tdomDeferred = true;

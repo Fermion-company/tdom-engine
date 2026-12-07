@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolvedInGalley } from './util/galley.js';
 import { endWalkRetain } from './walk-preemption.js';
+import { releasesHeld } from './name-run.js';
 
 /**
  * The deferred chain pass. 'settle': re-typeset forward from the stop
@@ -212,6 +213,7 @@ export async function runChainPass(engine, callbacks) {
         const block = engine.blocks[j];
         // a cold preview is no witness of the block's own typeset (docs/10 §10.4b)
         const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash, state: block.stateVec, hadGalley: !!block.galley };
+        const held = block.galley;
         let galley;
         try {
           galley = await typesetBlock(j);
@@ -223,6 +225,10 @@ export async function runChainPass(engine, callbacks) {
           work.from = Math.min(work.from, j);
           return; // killed by an incoming edit — resume afterwards
         }
+        // a block that stops holding the version before a command name: the
+        // blocks after it were typeset in that version's state, which the
+        // exit state does not show (name-run.js releasesHeld)
+        if (releasesHeld(held, galley)) work.heldReleased = true;
         adoptGalley(block, galley);
         for (const l of galley.labels ?? []) {
           if (engine.labelTable.get(l.k) !== l.v) {
@@ -248,7 +254,7 @@ export async function runChainPass(engine, callbacks) {
         j++;
         work.from = Math.max(work.from, j);
         if (work.render && !(await finishRender())) return;
-        if (work.kind === 'settle' && before.hadGalley && !changed && j > lastNoGalley && j > staleFrom) {
+        if (work.kind === 'settle' && before.hadGalley && !changed && j > lastNoGalley && j > staleFrom && !work.heldReleased) {
           break; // exit state converged — the untouched suffix is exact
         }
       }

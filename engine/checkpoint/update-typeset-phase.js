@@ -59,8 +59,12 @@ export async function runUpdateTypesetPhase(engine, {
   // exit state does not look (a macro it defines). The walk does not stop
   // at that block when it reproduced the held galley and exit state, and
   // the rebuild takes the blocks after the one it stops at, as after a
-  // definition edit.
+  // definition edit. The same from the boundary before a block that held
+  // one and is no longer the same block (deleted, merged, split, moved:
+  // update-prepare.js, name-run.js loseHeld).
   let released = false;
+  const lostFrom = engine.nameLostFrom ?? null;
+  engine.nameLostFrom = null;
 
   // Bounded foreground walk (docs/10 §I1): typeset the edited region plus
   // its verification blocks, then STOP with a verdict — never walk the
@@ -275,7 +279,7 @@ export async function runUpdateTypesetPhase(engine, {
       ? plainPreviewAdmission.witness : null;
     const t0 = performance.now();
     const galley = await typesetBlock(i, i < firstDirty ? replayToken : null);
-    if (!released && releasesHeld(before.galley, galley)) released = true;
+    if (!released && (releasesHeld(before.galley, galley) || (lostFrom != null && i >= lostFrom))) released = true;
     recordingMs += galley.furnitureMs ?? 0;
     forkMs += performance.now() - t0;
     typesetCount++;
@@ -400,6 +404,8 @@ export async function runUpdateTypesetPhase(engine, {
     break;
   }
   if ((defEdit || released) && verdict) verdict = 'leak';
+  // (a walk that stopped before that boundary: the next one owes it)
+  if (lostFrom != null && !released && lostFrom < engine.blocks.length) engine.nameLostFrom = lostFrom;
   const fgStop = i;
   const walkMs = Math.round(performance.now() - walkStartedAt);
 

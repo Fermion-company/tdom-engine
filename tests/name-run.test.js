@@ -9,7 +9,8 @@
 // LuaLaTeX accepts (Astra audit 15). The version is typed again once while
 // the letters fail, only when its own job is quick, and the blocks after it
 // are typeset again when the block accepts a version of its own (Astra
-// audit 20).
+// audit 20), or stops being that block: deleted, merged, split, moved,
+// replaced (Astra audit 23).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,9 +18,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import {
-  NAME_REPLAY_MS, forgetVersion, heldBeforeName, nameSite, noteAcceptedVersion, noteReplay, parksReplay,
+  NAME_REPLAY_MS, forgetVersion, heldBeforeName, loseHeld, nameSite, noteAcceptedVersion, noteReplay, parksReplay,
   releasesHeld, restoreBaseChunks, reuseReplay,
 } from '../engine/checkpoint/name-run.js';
+import { keptGalley } from '../engine/checkpoint/broken-galley.js';
+import { preserveCheckpointSuffix } from '../engine/checkpoint/checkpoint-preservation.js';
+import { diffBlocks } from '../engine/segmenter.js';
 import { drain } from '../tools/harness.mjs';
 import { texReady, provisionalLines, markerHits } from './helpers/paper-compare.js';
 
@@ -194,6 +198,70 @@ test('the version is typed again once while the letters fail', () => {
   assert.equal(releasesHeld({ tdomNameReplayed: true }, { tdomNameReplayed: true, tdomStale: true }), false);
   assert.equal(releasesHeld({ tdomNameReplayed: true }, {}), true);
   assert.equal(releasesHeld({}, {}), false);
+  // a copy kept for a failure of another kind does not hold it any more
+  assert.equal(releasesHeld({ tdomNameReplayed: true }, keptGalley({ tdomNameReplayed: true, items: [] })), true);
+});
+
+// Astra audit 23: a block that holds the version and is not the same block
+// between the same two boundaries any more loses it, with the checkpoint its
+// job left after it; the walk starts at the boundary before its place.
+test('a block that held the version and is no longer the same block loses it', () => {
+  const peer = (pid) => ({ pid, sent: [], sock: { destroyed: false }, send(line) { this.sent.push(line); } });
+  const seg = (text) => ({ start: 0, end: text.length, text, hash: 'h:' + text });
+  const texts = ['intro', 'HELD', 'office', 'request', 'footer'];
+  const setup = () => {
+    const oldBlocks = texts.map((text, k) => ({ id: 'b' + k, text, hash: 'h:' + text, galley: { items: [] } }));
+    oldBlocks[1].galley.tdomNameReplayed = true;
+    const peers = texts.map((_, k) => peer(10 + k)).concat(peer(15));
+    const replay = { input: peers[1], key: 'job', output: peers[2], parked: false };
+    const engine = {
+      blocks: oldBlocks, checkpoints: new Map(peers.map((p, k) => [k, p])), dyingPids: new Set(),
+      groupBase: { blockId: 'b1', replay }, idSeq: 100,
+    };
+    return { engine, oldBlocks, peers };
+  };
+  const apply = (newTexts, rebooted = false) => {
+    const s = setup();
+    const diff = diffBlocks(s.oldBlocks, newTexts.map(seg), () => s.engine.idSeq++);
+    s.engine.blocks = diff.blocks;
+    const from = loseHeld(s.engine, s.oldBlocks, diff, rebooted);
+    const kept = preserveCheckpointSuffix({ checkpoints: s.engine.checkpoints, renderHold: new Map(), editHold: [],
+      pendingChain: null, bounds: diff.bounds, dyingPids: s.engine.dyingPids });
+    return { ...s, from, at: kept.checkpoints };
+  };
+  // typed into (another letter of the name), or a block elsewhere edited:
+  // the same block between the same boundaries
+  for (const texts2 of [['intro', 'HELD2', 'office', 'request', 'footer'], ['intro', 'HELD', 'office', 'request', 'footer, revised']]) {
+    const r = apply(texts2);
+    assert.equal(r.from, null);
+    assert.equal(r.engine.groupBase.blockId, 'b1');
+    assert.deepEqual(r.peers[2].sent, []);
+  }
+  // deleted: the boundary before it holds the input of the deleted block,
+  // not the checkpoint its job left (it held the version's state)
+  let r = apply(['intro', 'office', 'request', 'footer']);
+  assert.equal(r.from, 1);
+  assert.equal(r.engine.groupBase, null);
+  assert.deepEqual(r.peers[2].sent, ['DIE\n']);
+  assert.ok(r.engine.dyingPids.has(12));
+  assert.equal(r.at.get(1), r.peers[1]);
+  // merged with the block before or after it, split, moved, the source replaced
+  for (const [texts2, from] of [
+    [['intro HELD', 'office', 'request', 'footer'], 0],
+    [['intro', 'HELD office', 'request', 'footer'], 1],
+    [['intro', 'HE', 'LD', 'office', 'request', 'footer'], 1],
+    [['intro', 'office', 'request', 'HELD', 'footer'], 1],
+    [['pasted', 'text', 'over', 'all', 'of', 'it'], 0],
+  ]) {
+    r = apply(texts2);
+    assert.equal(r.from, from, JSON.stringify(texts2));
+    assert.equal(r.engine.groupBase, null, JSON.stringify(texts2));
+    assert.deepEqual(r.peers[2].sent, ['DIE\n'], JSON.stringify(texts2));
+    assert.ok(![...r.at.values()].includes(r.peers[2]), JSON.stringify(texts2));
+  }
+  // a reboot forgets it (the tree goes with it)
+  r = apply(texts, true);
+  assert.equal(r.engine.groupBase, null);
 });
 
 const filler = String.raw`\newcount\k
@@ -243,9 +311,12 @@ async function session(t, source, markers, chapter = null) {
    * letter at a time. */
   const edit = async (from, to, { after = '', letters = false, settle = false, step = to } = {}) => {
     const body = chapter == null ? live.indexOf('\\begin{document}') : 0;
-    const found = live.indexOf(after + from, body);
+    // (from null: the whole source, a select-all replace)
+    const whole = from === null;
+    const found = whole ? 0 : live.indexOf(after + from, body);
     assert.ok(found >= 0, `missing ${after + from}`);
     const at = found + after.length;
+    const length = whole ? live.length : from.length;
     const one = async (start, end, text) => {
       const before = live;
       live = live.slice(0, start) + text + live.slice(end);
@@ -256,7 +327,7 @@ async function session(t, source, markers, chapter = null) {
         await engine.refresh([child], { file: child, start, end, replacement: text, before, after: live });
       }
     };
-    if (letters && to.startsWith(from)) {
+    if (letters && !whole && to.startsWith(from)) {
       let k = at + from.length;
       for (const ch of to.slice(from.length)) {
         await one(k, k, ch);
@@ -264,7 +335,7 @@ async function session(t, source, markers, chapter = null) {
         look(step + ':' + ch);
       }
     } else {
-      await one(at, at + from.length, to);
+      await one(at, at + length, to);
       look(step);
     }
     if (settle) {
@@ -490,6 +561,60 @@ for (const [name, source, right, wrong, steps] of [
     assert.ok(s.states.some((st) => st.base), JSON.stringify(s.states));
     const after = [done, ...s.states.slice(-3)].filter((st) => st[right] === '' || st[wrong] !== '');
     assert.deepEqual(after, [], JSON.stringify(s.states));
+  });
+}
+
+// Astra audit 23: the block holding the version (\includeplot's, which
+// records "Hourly plot") stops being that block. Nothing typeset in that
+// version's state stays: the paragraph after it reads what the source
+// records, as LuaLaTeX prints it ("None", or the photograph of the source
+// pasted over it), when the edit settled and after an edit further down.
+const heldBlock = '\\begin{center}\nStation record 17\n\\includep\n\\end{center}';
+const attachmentForm = attachment.replace('\n\nRequested', '\n\nThe office retains the signed original.\n\nRequested');
+for (const [name, right, wrong, steps] of [
+  ['deleted with its environment', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit(heldBlock + '\n\n', '', { settle: true, step: 'removed' });
+  }],
+  ['merged with the block before it', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit('copy.\n\n\\begin{center}', 'copy.\n\\begin{center}', { settle: true, step: 'merged' });
+  }],
+  ['merged with the block after it', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit('\\end{center}\n\nThe office', '\\end{center}\nThe office', { settle: true, step: 'merged' });
+  }],
+  ['split in two', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit('17\n\\includep', '17\n\\end{center}\n\n\\begin{center}\n\\includep', { settle: true, step: 'split' });
+  }],
+  ['cut and pasted at the end', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit(heldBlock + '\n\n', '', { settle: true, step: 'cut' });
+    await s.edit('survey office.\n', 'survey office.\n\n' + heldBlock + '\n', { settle: true, step: 'pasted' });
+  }],
+  ['left without its environment', 'attachment:None', 'attachment:Hourlyplot', async (s) => {
+    await s.edit(heldBlock, 'Station record 17\n\\includep', { settle: true, step: 'unwrapped' });
+  }],
+  ['replaced with the whole source', 'attachment:Sitephotograph', 'attachment:Hourlyplot', async (s) => {
+    await s.edit(null, attachmentForm.replace('\\includeplot\n', '\\includephoto\n').replace('record 17', 'record 18'),
+      { settle: true, step: 'replaced' });
+  }],
+]) {
+  test(`a block holding the version and ${name} leaves nothing typeset in its state`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const s = await session(t, attachmentForm, [right, wrong]);
+    // (remembered however long its job took on a busy machine: NAME_REPLAY_MS
+    // is the test above)
+    s.engine.nameReplayMs = 1000;
+    for (const name of ['\\includeplot', '\\includeplo', '\\includepl', '\\includep']) {
+      await s.edit(name, name.slice(0, -1), { after: '17\n' });
+    }
+    await s.edit('\\include', '\\includep', { after: '17\n', settle: true, step: 'held' });
+    // (the version is held: the paragraph reads what \includeplot records)
+    assert.equal(s.states.at(-1)[wrong], '1', JSON.stringify(s.states));
+    assert.ok(s.states.at(-1).base, JSON.stringify(s.states));
+    const from = s.states.length;
+    await steps(s);
+    await s.edit('survey office.', 'survey office, revised.', { settle: true, step: 'footer' });
+    const settled = s.states.slice(from).filter((st) => st.step.endsWith('(settled)'));
+    assert.ok(settled.length >= 2, JSON.stringify(s.states));
+    const off = settled.filter((st) => st[right] === '' || st[wrong] !== '');
+    assert.deepEqual(off, [], JSON.stringify(s.states));
   });
 }
 
