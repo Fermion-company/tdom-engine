@@ -37,15 +37,37 @@ const LITERAL_ENVS = new Set([
   'LVerbatim', 'LVerbatim*', 'SaveVerbatim', 'VerbatimOut', 'lstlisting', 'minted',
   'filecontents', 'filecontents*', 'tcblisting', 'luacode', 'luacode*',
 ]);
-const IF_COMMAND = /^\\if(?:abs(?:num|dim)|case|cat|csname|defined|dim|eof|false|fontchar|hbox|hmode|incsname|inner|num|odd|primitive|true|vbox|vmode|void|x)?$/;
+// While TeX skips a false branch it counts as nested only the tokens whose
+// meaning is a conditional: LuaTeX's conditional primitives, and names \let
+// to one, which is what \newif makes. A macro whose name begins with \if
+// (amsmath's \iff, ifthen's \ifthenelse, etoolbox's \ifdefempty) is not one,
+// nor is a name not yet defined. Of the names LaTeX and its packages make,
+// these are counted: the \if…@… switches of \newif (with @ not a letter,
+// \if@twocolumn is the primitive \if itself) and iftex's and ifpdf's engine
+// tests. Those of the document are counted from where it makes them.
+const IF_PRIMITIVE = /^\\if(?:abs(?:num|dim)|case|cat|condition|csname|defined|dim|eof|false|fontchar|hbox|hmode|incsname|inner|mmode|num|odd|primitive|true|vbox|vmode|void|x)?$/;
+const IF_SWITCH = /^\\if[A-Za-z@]*@[A-Za-z@]*$/;
+const IF_ENGINE = new Set(['luatex', 'LuaTeX', 'luahbtex', 'LuaHBTeX', 'luametatex', 'LuaMetaTeX', 'xetex', 'XeTeX',
+  'pdftex', 'PDFTeX', 'pdf', 'etex', 'eTeX', 'tutex', 'TUTeX', 'ptex', 'pTeX', 'ptexng', 'pTeXng', 'uptex', 'upTeX',
+  'vtex', 'VTeX', 'alephtex', 'AlephTeX', 'texpadtex', 'TexpadTeX', 'hint', 'HINT', 'prote', 'Prote'].map(name => '\\if' + name));
 const NON_PRINTING_ARGUMENT = /^\\(?:label|(?:auto|page|eq|name)?ref|(?:footnote|page)mark)\*?$/;
+// \newif\ifX, \let\ifX\iftrue (or `=`), ifthen's \newboolean{X} and
+// etoolbox's \newbool{X}, and their \provide… forms: the name they make and
+// the length of the declaration.
+const IF_DECLARATION = /^\\newif\s*(\\if[A-Za-z@]+)|^\\let\s*(\\if[A-Za-z@]+)\s*=?\s*(\\[A-Za-z@]+)|^\\(?:new|provide)bool(?:ean)?\s*\{\s*([A-Za-z@]+)\s*\}/;
+// a definition that makes a name a macro, and its name
+const MACRO_DEFINITION = /^\\(?:[gex]?def|(?:re|provide|new)command\*?|DeclareRobustCommand\*?)\s*\{?\s*(\\if[A-Za-z@]+)/;
+const DECLARING = /^\\(?:newif|let|(?:new|provide)bool(?:ean)?|[gex]?def|(?:re|provide|new)command|DeclareRobustCommand)$/;
 
 // Preserve offsets so the masked text can still give editor columns. Track
 // only TeX's known delimiters; arbitrary macros can have arbitrary catcodes.
 function printingLines(source) {
   const tokens = /%|\\(?:[A-Za-z@]+|[^\r\n])/g;
   const argument = /^\s*\{\s*([^{}]*?)\s*\}/;
-  const conditionals = new Set([...source.matchAll(/\\newif\s*(\\if[A-Za-z@]+)/g)].map(match => match[1]));
+  // names the document has made a conditional (true) or a macro (false) so far
+  const declared = new Map();
+  const isConditional = name => declared.get(name) ??
+    (IF_PRIMITIVE.test(name) || IF_SWITCH.test(name) || IF_ENGINE.has(name));
   const parts = [];
   let copied = 0;
   const hide = (start, end) => {
@@ -64,7 +86,7 @@ function printingLines(source) {
     };
     if (token === '%') {
       hide(start, lineEnd());
-    } else if (IF_COMMAND.test(token) || conditionals.has(token)) {
+    } else if (isConditional(token)) {
       branches.push({ hidden, knownTrue: token === '\\iftrue' });
       hidden ||= token === '\\iffalse';
       hide(start, end);
@@ -107,9 +129,19 @@ function printingLines(source) {
     } else if (NON_PRINTING_ARGUMENT.test(token)) {
       const arg = argument.exec(source.slice(end));
       hide(start, end + (arg?.[0].length ?? 0));
-    } else if (token === '\\newif') {
-      const declaration = /^\s*\\if[A-Za-z@]+/.exec(source.slice(end));
-      hide(start, end + (declaration?.[0].length ?? 0));
+    } else if (DECLARING.test(token)) {
+      // (the names a declaration reads are not conditionals it opens)
+      const rest = source.slice(start);
+      const conditional = IF_DECLARATION.exec(rest);
+      const macro = !conditional && MACRO_DEFINITION.exec(rest);
+      if (conditional) {
+        const [text, newif, letName, letValue, bool] = conditional;
+        declared.set(newif ?? letName ?? '\\if' + bool, letName ? isConditional(letValue) : true);
+        hide(start, start + text.length);
+      } else if (macro) {
+        declared.set(macro[1], false);
+        hide(start, start + macro[0].length);
+      } else hide(start, end);
     } else if (/^\\[A-Za-z@]+$/.test(token)) {
       hide(start, end);
     }
