@@ -5,7 +5,7 @@ import { IsoPageCache } from './iso-page-cache.js';
 
 export async function readIsoCompileResult(
   engine,
-  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, pageTop = false, strut, entryOff, rooms = [], labelSnap, isoCompileCold }
+  { block, jobdir, pdf, statePath, ck0, why, negKey, splitMode, pageTop = false, strut, entryOff, rooms = [], short = null, seeded = false, labelSnap, isoCompileCold }
 ) {
   const st = JSON.parse(readFileSync(statePath, 'utf8'));
   if ((st.discarded ?? 0) > 0) {
@@ -130,6 +130,15 @@ export async function readIsoCompileResult(
       const h = (geo.textheight ?? st.h) - cut - (cut > 0 ? 0.25 : 0) - room;
       chunks.push({ key, svg: cropSvgAt(svg, x0, y0 + cut, cw, h), wBp: cw, logicalWBp: w, xBp, hBp: h,
         editPage: k, editX: x0, editY: y0 + cut });
+      // A run started short by a longtable's foot (iso-context.js) whose
+      // first page a routine gave the room back before it went out
+      // (iso-compile.js): that page was broken as LaTeX breaks it, and its
+      // part, cut down to the foot of the column like any first part, is
+      // given the whole column (the room the foot took is in it, and any a
+      // later foot took again is blank below the text or the foot itself).
+      if (k === 1 && seeded && st.p1restore === 1) {
+        items.push({ k: 'vsize', dc: 0, dv: 0 }, { k: 'sout' });
+      }
       items.push({ k: 'box', h, d: 0, chunk: key, coff: 0 });
       // (a longtable breaks its pages with its own output routine: pagebuilder.js ltEject)
       items.push(longtable ? { k: 'eject', v: -10000, lt: 1 } : { k: 'eject', v: -10000 });
@@ -184,6 +193,12 @@ export async function readIsoCompileResult(
   // (the builder takes both, in order); -1, it changed in a way the run
   // cannot tell, so this layout is not used and the block waits for the
   // exact paper (Astra 17).
+  // Both go where they happened, when the run could mark the places
+  // (ltpos, soutpos): the lines between the table and the \marginpar are
+  // broken for the shorter \vsize, the ones after it for \@colroom. At the
+  // block's end, the lines after the margin note were broken for the
+  // shorter one too, and the last of them went to a page of their own
+  // (Astra 21).
   if (Array.isArray(st.ltend) && st.ltend.length >= 2 && st.ltend.every(Number.isFinite)) {
     if (st.ltend[2] === -1) {
       if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
@@ -192,8 +207,21 @@ export async function readIsoCompileResult(
       engine.isoFailCache.set(negKey, msg);
       throw new Error(msg);
     }
-    items.push({ k: 'vsize', dc: st.ltend[0], dv: st.ltend[1] });
-    if (st.ltend[2] === 1) items.push({ k: 'sout' });
+    const vsize = { k: 'vsize', dc: st.ltend[0], dv: st.ltend[1] };
+    const n = st.ltpos > 0 ? st.ltpos : 0;
+    const ltAt = n ? items.findIndex((it) => it.k === 'ltpos' && it.n === n) : -1;
+    const soutAt = ltAt >= 0 && st.ltend[2] === 1
+      ? items.findIndex((it, i) => i > ltAt && it.k === 'soutpos' && it.n === n) : -1;
+    if (ltAt >= 0 && (st.ltend[2] !== 1 || soutAt >= 0)) {
+      if (soutAt >= 0) items[soutAt] = { k: 'sout' };
+      items[ltAt] = vsize;
+    } else {
+      items.push(vsize);
+      if (st.ltend[2] === 1) items.push({ k: 'sout' });
+    }
+  }
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].k === 'ltpos' || items[i].k === 'soutpos') items.splice(i, 1);
   }
   // Read once after every page has been rendered, before the job directory
   // is retired. All chunk records share the immutable PDF buffer.
@@ -232,6 +260,7 @@ export async function readIsoCompileResult(
     // strut's box: rescue-offsets.js compiles it again where that changes)
     compiledSplit: !!splitMode,
     compiledTop: !!pageTop,
+    compiledShort: short,
     state,
     chunks,
   };

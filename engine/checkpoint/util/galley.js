@@ -122,3 +122,13 @@ export const compileOffset = (block) => (opensOnFreshPage(block) ? 0 : Math.roun
 /** The room the floats take on each page a splitting block continues on
  * (pagebuilder.js continuationRooms), the same grid. */
 export const compileRooms = (block) => (block?.pageRooms ?? []).map((room) => Math.round(room * 4) / 4);
+/** How much of the offset is the room a longtable took off its page for the
+ * moment (pagebuilder.js blockShort: \@colht - \@colroom, \vsize - \@colroom),
+ * the same grid; null when it took none. */
+export const compileShort = (block) => {
+  if (!block?.pageShort || opensOnFreshPage(block)) return null;
+  const short = block.pageShort.map((v) => Math.round(v * 4) / 4);
+  return short.some((v) => v !== 0) ? short : null;
+};
+export const sameShort = (a, b) =>
+  (a ?? [0, 0]).every((v, i) => Math.abs(v - ((b ?? [0, 0])[i] ?? 0)) <= 0.001);

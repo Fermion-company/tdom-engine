@@ -98,6 +98,11 @@ export function buildPages(stream, geo, incr = null) {
   // (mdframed & co.) need their true on-page start position. Blocks the
   // incremental run never re-processed keep their previous entry offsets.
   if (prevRun) {
+    // (before the entries: a block the run re-processed has its entry, and
+    // a shortfall only if its page still has one)
+    for (const [k, v] of prevRun.blockShort ?? []) {
+      if (!builder.blockEntry.has(k)) builder.blockShort.set(k, v);
+    }
     for (const [k, v] of prevRun.blockEntry) {
       if (!builder.blockEntry.has(k)) builder.blockEntry.set(k, v);
     }
@@ -107,11 +112,13 @@ export function buildPages(stream, geo, incr = null) {
   }
   pages.blockEntry = builder.blockEntry;
   pages.blockEntryPage = builder.blockEntryPage;
+  pages.blockShort = builder.blockShort;
   pages.__run = {
     geo,
     pages,
     blockEntry: builder.blockEntry,
     blockEntryPage: builder.blockEntryPage,
+    blockShort: builder.blockShort,
     snapshots: builder.snapshots,
     sawParityEvent: builder.sawParityEvent,
   };
@@ -154,6 +161,11 @@ class PageBuilder {
     this.footruleUnit = footruleUnitFor(geo);
     this.blockEntry = new Map(); // blockId -> \pagetotal at its first node
     this.blockEntryPage = new Map(); // blockId -> the page that first node was given on
+    // blockId -> [\@colht - \@colroom, \vsize - \@colroom] at its entry, for
+    // a block that begins on a page a longtable left short ('vsize'): how
+    // much of its entry offset is that page's room taken away for the
+    // moment, which a later \LT@start or output routine can give back
+    this.blockShort = new Map();
     // break-decision dump for offline referees (tools/compare-breaks.mjs):
     // when the host installs __TDOM_PAGE_DUMP__, every fired page's contents
     // (the pre-output body stream, natural glue values) is recorded
@@ -172,6 +184,7 @@ class PageBuilder {
     // \vsize - \@colroom: zero except after a longtable on this page ('vsize');
     // every output routine sets \vsize to \@colroom again
     this.vsizeOff = 0;
+    this.ltPage = false; // a longtable ended on this page ('vsize')
     this.enlargeAmount = 0; // -\ht\@kludgeins on this page
     this.enlargeStar = false; // nonzero \wd\@kludgeins
     this.topnum = g.topnumber ?? 2;
@@ -305,6 +318,7 @@ class PageBuilder {
     this.colht = this.textheight;
     this.colroom = s.col.colroom;
     this.vsizeOff = 0; // (a page boundary: the routine set \vsize to \@colroom)
+    this.ltPage = false;
     this.enlargeAmount = s.col.enlargeAmount ?? 0;
     this.enlargeStar = s.col.enlargeStar ?? false;
     this.topnum = s.col.topnum;
@@ -455,6 +469,9 @@ class PageBuilder {
       if (e.first && e.bid && !pastGoal && !this.blockEntry.has(e.bid)) {
         this.blockEntry.set(e.bid, this.textheight - this.goal + this.total + this.depth);
         this.blockEntryPage.set(e.bid, this.pages.length + 1);
+        if (this.ltPage) {
+          this.blockShort.set(e.bid, [this.colht + this.enlargeAmount - this.colroom, this.vsizeOff]);
+        }
       }
       switch (e.t) {
         case 'box':
@@ -504,6 +521,7 @@ class PageBuilder {
           const vsize = this.colroom + this.vsizeOff - e.dv;
           this.colroom = this.colht + this.enlargeAmount - e.dc;
           this.vsizeOff = vsize - this.colroom;
+          this.ltPage = true;
           break;
         }
         case 'sout':
@@ -769,6 +787,7 @@ class PageBuilder {
     this.botlist = [];
     this.colroom = this.colht;
     this.vsizeOff = 0;
+    this.ltPage = false;
     // (\@kludgeins goes with the discarded page)
     this.enlargeAmount = 0;
     this.enlargeStar = false;

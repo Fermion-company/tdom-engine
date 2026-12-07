@@ -1,5 +1,5 @@
 import { importPathTeX } from './subfile.js';
-import { copyFileSync, mkdirSync, writeFileSync, existsSync, rmSync } from '../fs.js';
+import { copyFileSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from '../fs.js';
 import path from 'node:path';
 import { prepareIsoCompileJob } from './iso-context.js';
 import { readIsoCompileResult } from './iso-result.js';
@@ -7,7 +7,7 @@ import { runColdIsoCompile, runForkIsoCompile } from './iso-runner.js';
 
 export async function isoCompile(
   engine,
-  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false }
+  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false, wholeStrut = false }
 ) {
   // doomed-compile memo: the rescue key carries every input the compile
   // depends on, so a failure repeats deterministically — rethrow instead
@@ -16,7 +16,7 @@ export async function isoCompile(
   const neg = engine.isoFailCache.get(negKey);
   if (neg) throw new Error(neg);
   const text = engine.store.get(engine.file);
-  const { ck0, runner, labelSnap, jobdir, pdf, statePath, splitMode, pageTop, strut, entryOff, rooms, isoTex } =
+  const { ck0, runner, labelSnap, jobdir, pdf, statePath, splitMode, pageTop, strut, entryOff, rooms, short, seeded, isoTex } =
     prepareIsoCompileJob({
       block,
       idx,
@@ -36,6 +36,7 @@ export async function isoCompile(
       packageBreakableRe: () => engine._packageBreakableRe,
       defsPrelude: (engine.defsPatch?.touches(block.text) ? engine.defsPatch.prelude : '') +
         (block.importDir ? importPathTeX(block.importDir) : ''),
+      wholeStrut,
     });
   // a preview (noCold) never pays a cold compile: no fork runner now, none
   if (noCold && !ck0) return null;
@@ -102,6 +103,31 @@ export async function isoCompile(
     if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
     throw new Error(msg);
   }
+  if (seeded) {
+    // A run started with a longtable's shortfall (iso-context.js) that
+    // shipped a page: its first part fills that page from the material
+    // above it, the shortfall included, which the provisional page holds
+    // only when an output routine (a margin note's, a float's put here) gave
+    // that room back before the page went out (p1restore: the result tells
+    // the builder so before the part, iso-result.js). Without that, the
+    // block is run again as before, the shortfall in the strut. Where a
+    // routine on that page also changed \@colroom (a float at the top or the
+    // foot) or a page went out before the block's first one (preabsorbs),
+    // the exact paper decides.
+    let st = null;
+    try { st = JSON.parse(readFileSync(statePath, 'utf8')); } catch { /* read below */ }
+    const restored = st?.p1restore === 1 && !st.p1float && !((st.preabsorbs ?? 0) > 0);
+    if ((st?.ships ?? 0) > 0 && !restored) {
+      if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
+      if (st.p1restore !== 1) {
+        return isoCompile(engine, { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold, wholeStrut: true });
+      }
+      const msg = `isolated rescue of ${block.id}: a float changed the room a longtable left on a page it split`;
+      if (engine.isoFailCache.size > 200) engine.isoFailCache.clear();
+      engine.isoFailCache.set(negKey, msg);
+      throw new Error(msg);
+    }
+  }
   return readIsoCompileResult(engine, {
     block,
     jobdir,
@@ -115,6 +141,8 @@ export async function isoCompile(
     strut,
     entryOff,
     rooms,
+    short,
+    seeded,
     labelSnap,
     isoCompileCold,
   }).catch((err) => {

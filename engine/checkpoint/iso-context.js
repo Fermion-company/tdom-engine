@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { documentBounds } from '../segmenter.js';
 import { buildIsoCompileSource } from './tex-templates.js';
-import { trailingGlueSpec, compileOffset, compileRooms, opensOnFreshPage } from './util/galley.js';
+import { trailingGlueSpec, compileOffset, compileRooms, compileShort, opensOnFreshPage } from './util/galley.js';
 
 export function prepareIsoCompileJob({
   block,
@@ -22,6 +22,7 @@ export function prepareIsoCompileJob({
   breakableRe,
   packageBreakableRe = () => null,
   defsPrelude = '',
+  wholeStrut = false,
 }) {
   // Fork mode: rescue in a child forked from a resident root — the
   // preamble (the 10-15s / 300-500MB part of a cold iso on package-heavy
@@ -108,7 +109,21 @@ export function prepareIsoCompileJob({
   // \textheight, which would start the box below the page and spin the
   // dormant absorb (runaway → discard → failed compile)
   const maxStrut = Math.max(0, (geometry?.textheight ?? Infinity) - 1);
-  const strut = Math.min(Math.max(0, entryOff - topskipW), maxStrut);
+  // A longtable whose foot took room off the page for the moment
+  // (pagebuilder.js blockShort) left \@colroom and \vsize short, and the
+  // text after it is broken for that until \LT@start and then an output
+  // routine (a \marginpar's or a float's, in whatever macro) gives the room
+  // back. As part of the strut it was material, which nothing gives back:
+  // the part of the paragraph after the margin note went to a page of its
+  // own (tex64-internal #147, Astra 21). A real-output run starts with the
+  // same \@colroom and \vsize instead (tex-templates.js short), and its
+  // strut is the material alone. (A run that ships a page keeps it only if
+  // a routine gave the room back on that page, and tells the builder so:
+  // iso-compile.js, iso-result.js.)
+  const short = compileShort(block);
+  const seeded = !!(realOutput && short && !wholeStrut);
+  const shortfall = seeded ? short[0] - short[1] : 0;
+  const strut = Math.min(Math.max(0, entryOff - shortfall - topskipW), maxStrut);
   const rooms = compileRooms(block);
   // (only where the page put it: rescue-offsets.js sets pageTop. A block
   // whose position no pagination has measured yet — the first walk of an
@@ -135,6 +150,7 @@ export function prepareIsoCompileJob({
     strut,
     pageTop,
     rooms,
+    short: seeded ? short : null,
     runner,
     defsPrelude,
   });
@@ -150,6 +166,8 @@ export function prepareIsoCompileJob({
     strut,
     entryOff,
     rooms,
+    short,
+    seeded,
     isoTex,
   };
 }

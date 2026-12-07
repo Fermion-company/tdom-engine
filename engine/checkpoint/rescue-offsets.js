@@ -1,6 +1,6 @@
 import { fnv1a } from '../hash.js';
 import { opensPackageBreakable, opensTabularrayLongTable, setsBodyState, tabularrayLongTables } from './rescue-classifier.js';
-import { opensOnFreshPage } from './util/galley.js';
+import { opensOnFreshPage, compileShort, sameShort } from './util/galley.js';
 import { continuationRooms } from './pagebuilder.js';
 
 const sameRooms = (a, b) => {
@@ -141,6 +141,7 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
         : null;
       block.pageOffset = want;
       block.pageTop = want === 0 && !table;
+      block.pageShort = prov.blockShort?.get(block.id) ?? null;
       engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
       engine.contextRescues = (engine.contextRescues ?? 0) + 1;
       queued = true;
@@ -191,6 +192,12 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     const top = split && want === 0 && !opensOnFreshPage(block) && entry.has(block.id) &&
       !opensTabularrayLongTable(block.text, block.structuralSinks, engine.literalEnvs);
     const topMoved = split && top !== !!block.galley.tdomPageTop;
+    // the part of the offset a longtable took off the page for the moment
+    // (pagebuilder.js blockShort), compiled as a shorter \vsize rather than
+    // as material (iso-context.js); a galley compiled for another one is
+    // re-split like one compiled at another offset
+    block.pageShort = prov.blockShort?.get(block.id) ?? null;
+    const shortMoved = !sameShort(compileShort(block), block.galley?.tdomPageShort ?? null);
     const items = block.galley?.items ?? [];
     // a split one: the room the floats leave it on the pages it continues
     // on (tex64-internal #129)
@@ -211,7 +218,7 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
       }
     }
     block.pageTop = top;
-    if (Math.abs(want - have) <= 0.001 && !roomsMoved && !topMoved) {
+    if (Math.abs(want - have) <= 0.001 && !roomsMoved && !topMoved && !shortMoved) {
       block.pageOffset = want;
       continue;
     }

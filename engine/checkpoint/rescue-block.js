@@ -90,6 +90,7 @@ export function isoGalley(iso) {
     tdomPageRooms: iso.compiledRooms ?? [],
     tdomSplit: !!iso.compiledSplit,
     tdomPageTop: !!iso.compiledTop,
+    tdomPageShort: iso.compiledShort ?? null,
     tdomIsoChunks: iso.chunks,
   };
 }

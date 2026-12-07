@@ -551,6 +551,7 @@ export function buildIsoCompileSource({
   strut,
   pageTop = false,
   rooms = [],
+  short = null,
   runner = ck0 ? 'fork-absorb' : 'cold',
   defsPrelude = '',
 }) {
@@ -701,14 +702,35 @@ export function buildIsoCompileSource({
       // table broke onto, or the \\vsize the table started with on the page
       // it began on.
       'function tdom_iso_lt_begin(v) tdom_iso.lt0 = { v = v, ships = tdom_iso.ships } end ' +
+      // (the place in the list where it happened: an attribute on the last
+      // node of the list being built, 8125 the table's end and 8126 the
+      // routine's, read by the harvest below. A node of its own would end
+      // the \\lastskip an \\addvspace after it merges with.)
+      'function tdom_iso_mark(attr, v) local t = tex.nest[tex.nest.ptr] local n = t and t.tail ' +
+      'if n and n.id == node.id("temp") then n = nil end ' +
+      'if not n and tex.nest.ptr == 0 and tex.lists.page_head then n = node.tail(tex.lists.page_head) end ' +
+      'if n then node.set_attribute(n, attr, v) end return n ~= nil end ' +
+      'tdom_iso.ltseq = 0 ' +
       'function tdom_iso_lt_end(v, c, ht, room) local s = tdom_iso.lt0 tdom_iso.lt0 = nil ' +
       'if not s then tdom_iso.ltend = nil return end ' +
       'local ref = ht - room local refv = (tdom_iso.ships > s.ships) and ref or s.v ' +
-      'tdom_iso.ltend = { dc = ref - c, dv = refv - v, ships = tdom_iso.ships, v = v, c = c } end ' +
+      'tdom_iso.ltseq = tdom_iso.ltseq + 1 ' +
+      'tdom_iso.ltend = { dc = ref - c, dv = refv - v, ships = tdom_iso.ships, v = v, c = c, ' +
+      'n = tdom_iso_mark(8125, tdom_iso.ltseq) and tdom_iso.ltseq or 0 } end ' +
       // LaTeX's \\@specialoutput for a \\marginpar after the table's end, on
       // the same page: its routine gives \\vsize \\@colroom again
+      // (and whether one gave the first page room back before it shipped:
+      // \\vsize was not \\@colroom when the -10004 hold before the routine
+      // came; p1float, that a routine there changed \\@colroom too, a float
+      // put at the top or the foot: iso-compile.js)
       'function tdom_iso_sout(pen) local e = tdom_iso.ltend ' +
-      'if e and e.ships == tdom_iso.ships and pen <= -10002 and pen >= -10003 then e.sout = true end end ' +
+      'if pen <= -10004 then tdom_iso.vhold = { tex.vsize, tex.dimen["@colroom"] } return end ' +
+      'if pen <= -10002 and pen >= -10003 then local h = tdom_iso.vhold or { tex.vsize, tex.dimen["@colroom"] } ' +
+      'tdom_iso.vhold = nil local c = tex.dimen["@colroom"] ' +
+      'if tdom_iso.ships == 0 and h[1] ~= h[2] then tdom_iso.p1restore = true end ' +
+      'if tdom_iso.ships == 0 and c ~= h[2] then tdom_iso.p1float = true end end ' +
+      'if e and e.ships == tdom_iso.ships and pen <= -10002 and pen >= -10003 then e.sout = true ' +
+      'if not tdom_iso_mark(8126, e.n) then e.n = 0 end end end ' +
       // amsmath hands \ltx@label the key WITH braces — strip one pair
       'function tdom_iso_unbrace(s) ' +
       'if s and s:sub(1, 1) == "{" and s:sub(-1) == "}" then return s:sub(2, -2) end ' +
@@ -867,8 +889,11 @@ export function buildIsoCompileSource({
       '\\let\\TDOM@ltend\\endlongtable\\def\\endlongtable{\\TDOM@ltend' +
       '\\directlua{tdom_iso_lt_end(\\number\\vsize, \\number\\@colroom, \\number\\@colht, ' +
       '\\ifdefined\\TDOM@room\\number\\TDOM@room\\else 0\\fi)}}' +
+      // (the penalty as the routine found it: \\@addtocurcol zeroes
+      // \\outputpenalty for a float it puts here, [h])
       '\\let\\TDOM@specialoutput\\@specialoutput' +
-      '\\def\\@specialoutput{\\TDOM@specialoutput\\directlua{tdom_iso_sout(\\number\\outputpenalty)}}\\fi\\makeatother');
+      '\\def\\@specialoutput{\\expandafter\\TDOM@sout\\expandafter{\\number\\outputpenalty}}' +
+      '\\def\\TDOM@sout#1{\\TDOM@specialoutput\\directlua{tdom_iso_sout(#1)}}\\fi\\makeatother');
   }
   if (!realOutput) {
     // TeX must consume its output box before Lua takes ownership of the
@@ -891,6 +916,13 @@ export function buildIsoCompileSource({
   // the cold program has the preamble only, not the driver's shims
   if (runner === 'cold') L.push('\\makeatletter', ...PAGE_STYLE_EVENT_SHIMS, ...MARK_EVENT_SHIMS, '\\makeatother');
   L.push('\\AddToHook{shipout/before}{\\directlua{tdom_iso_ship(\\ifdefined\\ShipoutBox\\number\\ShipoutBox\\else nil\\fi)}}');
+  // the \\@colroom and \\vsize of a page a longtable left short
+  // (iso-context.js short): before the page's first box, which sets
+  // \\pagegoal from \\vsize
+  if (short) {
+    L.push(`\\makeatletter\\global\\@colroom=\\dimexpr\\@colht-${Number(short[0]).toFixed(4)}bp\\relax` +
+      `\\global\\vsize=\\dimexpr\\@colroom+${Number(short[1]).toFixed(4)}bp\\relax\\makeatother`);
+  }
   // The empty box holds the entry strut on the page. A splitting block that
   // opens its page (no strut) is set without it, so TeX discards the glue it
   // starts with (a heading's or a box's before-skip) at the top of the page,
@@ -1013,6 +1045,8 @@ export function buildIsoCompileSource({
       'table.insert(items, \'{"k":"eject","v":\' .. (tonumber(m.data:sub(12)) or -10000) .. \'}\') ' +
       'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 10) == "tdom:sout:" then ' +
       'table.insert(items, \'{"k":"sout"}\') end ' +
+      'local lt = node.has_attribute(m, 8125) if lt then table.insert(items, \'{"k":"ltpos","n":\' .. lt .. \'}\') end ' +
+      'local so = node.has_attribute(m, 8126) if so then table.insert(items, \'{"k":"soutpos","n":\' .. so .. \'}\') end ' +
       'm = m.next end ' +
       // empty remainder (env ended exactly at a page break): ship a
       // zero box so the last PDF page always exists for the node side
@@ -1053,14 +1087,15 @@ export function buildIsoCompileSource({
       // here (third value -1: no layout from this run; Astra 17).
       'local e = tdom_iso.ltend local v1 = tex.vsize local c1 = tex.dimen["@colroom"] ' +
       'local how = e.sout and ((v1 == c1 and c1 == e.c) and ",1" or ",-1") or ((v1 == e.v) and "" or ",-1") ' +
-      'lte = \',"ltend":[\' .. bp(e.dc) .. "," .. bp(e.dv) .. how .. "]" end ' +
+      'lte = \',"ltend":[\' .. bp(e.dc) .. "," .. bp(e.dv) .. how .. \'],"ltpos":\' .. (e.n or 0) end ' +
       'f:write(\'{"w":\' .. bp(b.width) .. \',"h":\' .. bp(b.height) .. \',"d":\' .. bp(b.depth) .. ' +
       '\',"ships":\' .. tdom_iso.ships .. ' +
       '\',"errors":\' .. tdom_iso.errors .. \',"roomerrors":\' .. tdom_iso.roomerrors .. ' +
       '\',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
       '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
-      '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. ' +
+      '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. (tdom_iso.p1restore and \',"p1restore":1\' or "") .. ' +
+      '(tdom_iso.p1float and \',"p1float":1\' or "") .. ' +
       '\',"labels":[\' .. table.concat(labs, ",") .. \'],"toclines":[\' .. table.concat(tls, ",") .. ' +
       '\'],"events":[\' .. table.concat(evs, ",") .. \'],"shipitems":[\' .. table.concat(sis, ",") .. ' +
       '\'],"refs":[\' .. table.concat(rfs, ",") .. ' +

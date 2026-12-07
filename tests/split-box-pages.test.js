@@ -306,6 +306,147 @@ for (const [name, opened] of [['a float', twoTables[0][1]], ['a margin note', ma
   }
 });
 
+// (Astra 21) The table without a foot shares its block with the paragraph
+// that holds the margin note, and that paragraph runs down to the foot of the
+// page. Its isolated compile counted the room the first foot took as
+// material above it, which the note's routine cannot give back, and the last
+// two lines went to a page of their own; and the builder broke the lines
+// after the note for the shorter \vsize too. The run now starts with that
+// \vsize (iso-context.js short), and both changes are placed where they
+// happen in the block (iso-result.js ltpos, soutpos).
+const endParagraph = String.raw`\documentclass{article}
+\usepackage[paperwidth=148mm,paperheight=210mm,left=18mm,right=18mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{longtable}
+\setlength{\LTpre}{0pt}
+\setlength{\LTpost}{6pt}
+\begin{document}
+\section{Inspection report}
+The following records cover the spring survey. OPENMARK.
+
+\begin{longtable}{ll}
+Station & Observation point\\\hline\endhead
+Status & Preliminary\\
+Dates & Local time\\
+\hline Continued & overleaf\\\endfoot
+SiteAA & Upper outlet\\
+SiteAB & West abutment\\
+SiteAC & Staff gauge\\
+SiteAD & Eastern approach\\
+\end{longtable}
+
+The eastern approach was dry when the crew arrived. A narrow strip of silt on the lowest course records the peak of the last storm. The water has since receded below both drain outlets. The lower outlet is clear, and the upper one still holds a small amount of gravel.
+
+At the west abutment, the mortar is sound around the survey pin. A hairline crack visible in the April photographs has the same length and direction as before. The crew marked its ends in pencil and took a new photograph from the path. No loose stones were found at the base of the wall.
+
+The downstream staff gauge can be read from the public footpath. Its lower bolt has worked loose, allowing the scale to turn slightly when touched. The readings in the table were taken with the scale held vertical. They are suitable for comparison with the spring survey.
+
+The second table records the water level at each gauge. SECONDMARK.
+
+\begin{longtable}{ll}
+Gauge & Reading\\\hline\endhead
+SiteAA & 1.24 m\\
+SiteAB & 1.18 m\\
+SiteAC & 1.08 m\\
+\end{longtable}
+Before the next visit, clear the gravel by hand\marginpar{Survey note.} and secure the lower bolt. Leave the painted datum mark untouched. Photograph both outlets from the same positions after the first heavy rain, and add the images to the district archive.
+The parks office holds the original gauge sheets. Send a copy of the next readings to the duty engineer, who will compare the levels against the rainfall record and confirm whether a return visit is needed.
+\end{document}
+`;
+test('a longtable with a foot, then one without whose block runs with a margin note to the foot of the page: before and after editing above them', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-end-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  engine.canonical.schedule = () => {};
+  try {
+    let source = endParagraph;
+    await engine.open(source);
+    await drain(engine, 120_000);
+    const markers = ['OPENMARK', 'SECONDMARK'];
+    const opened = provisionalLines(engine);
+    assert.deepEqual(paperDifferences(opened, exactLines(path.join(root, 'exact-open'), source), markers, { dyTol: 3 }), [], dumpLines(opened));
+    const from = 'Inspection report}', to = 'Inspection report for the eastern district and the river valley}';
+    const at = source.indexOf(from);
+    await engine.edit(at, at + from.length, to);
+    source = source.slice(0, at) + to + source.slice(at + from.length);
+    await drain(engine, 120_000);
+    const pages = provisionalLines(engine);
+    assert.deepEqual(paperDifferences(pages, exactLines(path.join(root, 'exact'), source), markers, { dyTol: 3 }), [], dumpLines(pages));
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The same page in two more forms. An [h] figure gives the room back inside
+// the block instead of a margin note: \@addtocurcol sets \outputpenalty to 0
+// for it, and the run, reading the penalty after the routine, did not see the
+// routine and left the block to the exact paper. And the paragraph with the
+// note runs on to the next page: its first part fills the room the note gave
+// back (iso-compile.js p1restore), where a run with the shortfall in its strut
+// broke that page three lines early.
+const shortPage = (after, n) => String.raw`\documentclass{article}
+\usepackage[paperwidth=148mm,paperheight=210mm,left=18mm,right=18mm,top=20mm,bottom=20mm]{geometry}
+\usepackage{longtable}
+\setlength{\LTpre}{0pt}
+\setlength{\LTpost}{6pt}
+\begin{document}
+\section{Inspection report}
+The following records cover the spring survey. OPENMARK.
+
+\begin{longtable}{ll}
+Site & Location\\\hline\endhead
+Status & Preliminary\\
+Dates & Local time\\
+\hline Continued & overleaf\\\endfoot
+Site1 & East ridge 1\\
+Site2 & East ridge 2\\
+Site3 & East ridge 3\\
+Site4 & East ridge 4\\
+\end{longtable}
+
+The eastern approach was dry when the crew arrived. A narrow strip of silt on the lowest course records the peak of the last storm. MIDMARK.
+
+\begin{longtable}{ll}
+Gauge & Location\\\hline\endhead
+Gauge1 & East ridge 1\\
+Gauge2 & East ridge 2\\
+Gauge3 & East ridge 3\\
+\end{longtable}
+${after}${'The committee reviewed the observations and recorded the condition of the old stone bridge. '.repeat(n)}FINALMARK.
+
+AFTERMARK. The duty engineer will confirm whether a return visit is needed.
+\end{document}
+`;
+for (const [name, opened] of [
+  ['an [h] figure in the block', shortPage(String.raw`Before the next visit, clear the gravel by hand and secure the lower bolt. \begin{figure}[h]\centering\rule{2cm}{10mm}\caption{FIGCAP}\end{figure}` + '\n', 11)],
+  ['a margin note in a block that runs on to the next page', shortPage(String.raw`Before the next visit, clear the gravel by hand\marginpar{Survey note.} and secure the lower bolt. `, 20)],
+]) {
+  test(`a longtable with a foot, then one without whose block gives the room back with ${name}: before and after editing above them`, { skip: !texReady && 'lualatex not installed' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-ltfoot-back-'));
+    const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+    engine.canonical.schedule = () => {};
+    try {
+      let source = opened;
+      const markers = ['OPENMARK', 'MIDMARK', 'AFTERMARK'];
+      const check = (pages, dir) => {
+        assert.deepEqual(paperDifferences(pages, exactLines(path.join(root, dir), source), markers, { dyTol: 3 }), [], dumpLines(pages));
+        assert.deepEqual(pages.filter((p) => p.other.some((o) => o.op === 'pending-exact')).map((p) => p.page), [], 'no page waits for the exact paper');
+      };
+      await engine.open(source);
+      await drain(engine, 120_000);
+      check(provisionalLines(engine), 'exact-open');
+      const from = 'Inspection report}', to = 'Inspection report for the eastern district and the river valley}';
+      const at = source.indexOf(from);
+      await engine.edit(at, at + from.length, to);
+      source = source.slice(0, at) + to + source.slice(at + from.length);
+      await drain(engine, 120_000);
+      check(provisionalLines(engine), 'exact');
+    } finally {
+      await engine.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 // tex64-internal #129 (audit): the float above a split box is made taller
 // three times in a row. Each change moves the rooms of the box's pages, and
 // each is split for: the count of splits that did not match their rooms
