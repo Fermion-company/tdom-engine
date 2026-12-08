@@ -232,8 +232,13 @@ export async function runChainPass(engine, callbacks) {
         if (releasesHeld(held, galley)) work.heldReleased = true;
         adoptGalley(block, galley);
         // and one after which a watched name holds something else
-        // (def-watch.js): a settle goes on to the end as a rebuild does
-        if (defsMoved(before.defs, block.defSig)) work.heldReleased = true;
+        // (def-watch.js): a settle goes on to the end as a rebuild does.
+        // A block without a digest on one side (a new block is compared
+        // with the one before it) is not known to have left them alone.
+        if (engine.defsReported === true) {
+          const was = before.hadGalley ? before.defs : (j > 0 ? engine.blocks[j - 1].defSig : null);
+          if (defsMoved(was, block.defSig) || !(was && block.defSig)) work.heldReleased = true;
+        }
         for (const l of galley.labels ?? []) {
           if (engine.labelTable.get(l.k) !== l.v) {
             work.labels.add(l.k);

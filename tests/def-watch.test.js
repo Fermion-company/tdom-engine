@@ -3,7 +3,7 @@
 // digests of them differ, and when removed blocks left something behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanDefNames, scanDefWatch, sameDefNames, namesRe, namedIn, defsMoved, removalLeavesState, withStateDefs } from '../engine/checkpoint/def-watch.js';
+import { scanDefNames, scanDefWatch, sameDefNames, workNameTest, namedIn, stripTexComments, defsMoved, removalLeavesState, withStateDefs } from '../engine/checkpoint/def-watch.js';
 import { planPreamblePatch } from '../engine/checkpoint/preamble-patch.js';
 
 test('the names a definition assigns when it runs are watched', () => {
@@ -22,8 +22,10 @@ test('the names a definition assigns when it runs are watched', () => {
 \NewDocumentCommand{\remember}{m}{\tl_gset:Nn \g_my_tl {#1} \int_gincr:N \g_my_int \seq_gput_right:cn {g_my_seq} {#1}}
 \ExplSyntaxOff
 `;
-  assert.deepEqual(scanDefWatch(preamble), ['@owner', 'attachment', 'collected', 'flag.one', 'g_my_int', 'g_my_seq',
+  assert.deepEqual(scanDefNames(preamble).watch, ['@owner', 'attachment', 'collected', 'flag.one', 'g_my_int', 'g_my_seq',
     'g_my_tl', 'gap', 'last', 'seen', 'tally']);
+  // (scanDefWatch: these and the work names, of which this preamble has none)
+  assert.deepEqual(scanDefWatch(preamble), scanDefNames(preamble).watch);
 });
 
 test('a name the preamble only declares at its top level is not watched', () => {
@@ -126,54 +128,116 @@ test('an environment whose end command a definition assigns is not re-declared i
 });
 
 test('a work name of one definition is told apart from a name another block reads', () => {
-  const names = (preamble) => scanDefNames(preamble);
-  const work = (preamble) => { const { scratch, own } = names(preamble); return { scratch, own }; };
+  const names = (preamble) => { const { watch, scratch, own } = scanDefNames(preamble); return { watch, scratch, own }; };
   // set before it is read, every time, and named nowhere else
   assert.deepEqual(names(String.raw`\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}`),
     { watch: [], scratch: ['workbuffer'], own: [] });
-  assert.deepEqual(work(String.raw`\newcommand{\pair}[2]{\def\first{#1}\def\second{#2}\first--\second}`),
-    { scratch: ['first', 'second'], own: [] });
-  assert.deepEqual(work(String.raw`\newcommand{\expand}[1]{\edef\held{#1}\held}`), { scratch: ['held'], own: [] });
+  assert.deepEqual(names(String.raw`\newcommand{\pair}[2]{\def\first{#1}\def\second{#2}\first--\second}`),
+    { watch: [], scratch: ['first', 'second'], own: [] });
+  assert.deepEqual(names(String.raw`\newcommand{\expand}[1]{\edef\held{#1}\held}`), { watch: [], scratch: ['held'], own: [] });
+  assert.deepEqual(names(String.raw`\newcommand{\centred}[1]{\def\held{#1}\begin{center}\held\end{center}}`),
+    { watch: [], scratch: ['held'], own: [] });
   // declared as a new name by the preamble: its own
   assert.deepEqual(names(String.raw`\newcommand{\currenttitle}{}
 \newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\section{\currenttitle}}`),
     { watch: [], scratch: [], own: ['currenttitle'] });
-  assert.deepEqual(work(String.raw`\newlength{\gap}\newcommand{\spaced}[1]{\setlength{\gap}{#1}\vspace{\gap}}`),
-    { scratch: [], own: ['gap'] });
+  assert.deepEqual(names(String.raw`\newcommand\currenttitle{}
+\newcommand{\mysection}[1]{\renewcommand{\currenttitle}[1][x]{#1}\currenttitle}`),
+    { watch: [], scratch: [], own: ['currenttitle'] });
+  assert.deepEqual(names(String.raw`\newlength{\gap}
+\newcommand{\spaced}[1]{\setlength{\gap}{#1}\vspace{\gap}}`), { watch: [], scratch: [], own: ['gap'] });
   // a name of the format looks the same here: the daemon tells (tdom_boot)
-  assert.deepEqual(work(String.raw`\newcommand{\tight}{\setlength{\parindent}{0pt}\hspace*{\parindent}}`),
-    { scratch: ['parindent'], own: [] });
-  // not work names: every one of these is read as an earlier run left it
-  for (const preamble of [
-    String.raw`\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}`, // never read here
-    String.raw`\newcommand{\seta}[1]{\def\held{#1}\held}\newcommand{\geta}{\held}`, // read by another definition
-    String.raw`\newcommand{\setup}{\def\held{x}\def\shown{\held}}`, // kept in a text another name holds
-    String.raw`\newcommand{\keep}[1]{\def\held{#1}\csgdef{saved}{\held}}`,
-    String.raw`\newcommand{\maybe}[1]{\ifdraft\def\held{#1}\fi\held}`, // not set every time
-    String.raw`\newcommand{\later}[1]{\def\held{#1}\AtEndDocument{\held}}`, // read after the definition returned
-    String.raw`\newcommand{\collect}[1]{\appto\held{#1}\held}`, // adds to what it held
-    String.raw`\newcommand{\grow}[1]{\edef\held{\held #1}\held}`,
-    String.raw`\newcommand{\same}{\let\held=\held \held}`,
-    String.raw`\newlength{\gap}\newcommand{\twice}{\setlength{\gap}{2\gap}\hspace{\gap}}`,
-    String.raw`\newlength{\gap}\newcommand{\wider}{\addtolength{\gap}{2pt}\hspace{\gap}}`,
-    String.raw`\newcommand{\once}[1]{\providecommand{\held}{#1}\held}`,
-    String.raw`\newcommand{\outer}{\newcommand{\inner}[1]{\def\held{##1}\held}}`, // not directly in the definition
-    String.raw`\newcommand{\byname}[1]{\def\held{#1}\csname held\endcsname}`,
-    String.raw`\renewcommand{\currenttitle}{}\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`,
-    String.raw`\newcommand{\currenttitle}{}\let\saved\currenttitle
-\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`,
+  assert.deepEqual(names(String.raw`\newcommand{\tight}{\setlength{\parindent}{0pt}\hspace*{\parindent}}`),
+    { watch: [], scratch: ['parindent'], own: [] });
+});
+
+test('a name read as an earlier run left it is no work name', () => {
+  // [the name that has to stay watched, the preamble]
+  for (const [name, preamble] of [
+    ['attachment', String.raw`\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}`], // never read here
+    ['held', String.raw`\newcommand{\seta}[1]{\def\held{#1}\held}\newcommand{\geta}{\held}`], // read by another definition
+    ['held', String.raw`\newcommand{\setup}{\def\held{x}\def\shown{\held}}`], // kept in a text another name holds
+    ['held', String.raw`\newcommand{\keep}[1]{\def\held{#1}\csgdef{saved}{\held}}`],
+    ['held', String.raw`\newcommand{\recordvalue}[1]{\gdef\held{#1}\gdef\relay##1{##1\held}\setbox0=\hbox{\relay{}}}`],
+    ['held', String.raw`\newcommand{\report}{}
+\newcommand{\recordvalue}[1]{\gdef\held{#1}\renewcommand{\report}[1][{Default}]{##1: \held}}`], // after an optional default
+    ['held', String.raw`\newcommand{\report}{}
+\newcommand{\recordvalue}[1]{\gdef\held{#1}\renewcommand{\report}[1][\held]{##1}}`], // as an optional default
+    ['held', String.raw`\newtoks\recordtokens
+\newcommand{\recordvalue}[1]{\gdef\held{#1}\global\recordtokens={\held}}`], // kept in a token list
+    ['held', String.raw`\newcommand{\maybe}[1]{\ifdraft\def\held{#1}\fi\held}`], // not set every time
+    ['held', String.raw`\newcommand{\recordvalue}[2]{Read: \held. \gdef\held{#2}\held}`], // read before it is set
+    ['held', String.raw`\newcommand{\held}{Seed}
+\newenvironment{recordvalue}[2]{\begingroup\def\held{Local}\endgroup
+  \ifnum#1=0\relax Read: \held.\else\gdef\held{#2}\fi}{}`], // set in a group that ends before the read
+    ['held', String.raw`\newcommand{\recordvalue}[1]{\def\held{#1}\endgroup\held}`], // the group around the call ends
+    ['held', String.raw`\newcommand{\recordkeys}[3]{#1=\global\let\held#3,#2=\held}`], // a key list: not run as one
+    ['held', String.raw`\newcommand{\later}[1]{\def\held{#1}\AtEndDocument{\held}}`], // read after the definition returned
+    ['held', String.raw`\newcommand{\collect}[1]{\appto\held{#1}\held}`], // adds to what it held
+    ['held', String.raw`\newcommand{\grow}[1]{\edef\held{\held #1}\held}`],
+    ['held', String.raw`\newcommand{\recordvalue}[2]{\edef\held\{{\ifdefined\held\held\{\fi#2}\ifnum#1=0 \held\{.\fi}`],
+    ['held', String.raw`\newcommand{\same}{\let\held=\held \held}`],
+    ['gap', String.raw`\newlength{\gap}
+\newcommand{\twice}{\setlength{\gap}{2\gap}\hspace{\gap}}`],
+    ['gap', String.raw`\newlength{\gap}
+\newcommand{\wider}{\addtolength{\gap}{2pt}\hspace{\gap}}`],
+    ['held', String.raw`\newcommand{\once}[1]{\providecommand{\held}{#1}\held}`],
+    ['held', String.raw`\newcommand{\outer}{\newcommand{\inner}[1]{\def\held{##1}\held}}`], // not directly in the definition
+    ['held', String.raw`\newcommand{\byname}[1]{\def\held{#1}\csname held\endcsname}`],
+    ['held', String.raw`\newcommand{\recordvalue}[1]{\gdef\held{#1}\setbox0=\hbox{\held}}
+\newcommand{\report}{Read: \held@.}`], // \held and a character, where @ is no letter
+    ['held', String.raw`\newcommand{\held}{Seed}
+\newcommand{\recordvalue}[2]{Line\\% \gdef\held{Never executed}
+  \ifnum#1=0\relax Read: \held.\else\gdef\held{#2}\fi}`], // a comment after a line break
+    ['currenttitle', String.raw`\renewcommand{\currenttitle}{}
+\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`], // someone else's name
+    ['currenttitle', String.raw`\newcommand{\currenttitle}{}\let\saved\currenttitle
+\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`],
+    ['held', String.raw`\newcommand{\held}{Seed}
+\newcommand{\capture}[2]{\gdef\report{#2}}
+\capture\newcommand\held
+\newcommand{\recordvalue}[1]{\gdef\held{#1}\setbox0=\hbox{\held}}`], // \newcommand handed to another command
+    ['held', String.raw`\newcommand{\held}{Alpha}
+\newcommand{\recordvalue}{\glet\held=\replacement}`],
   ]) {
-    assert.deepEqual(work(preamble), { scratch: [], own: [] }, preamble);
-    assert.ok(names(preamble).watch.length > 0, preamble);
+    const found = scanDefNames(preamble);
+    assert.ok(found.watch.includes(name), `${name} is watched: ${preamble}`);
+    assert.ok(!found.scratch.includes(name) && !found.own.includes(name), preamble);
   }
 });
 
-test('a work name the body names is found, as a control word', () => {
-  assert.equal(namesRe([]), null);
-  const re = namesRe(['held', 'workbuffer']);
-  assert.equal(re.test('Buffer: \\workbuffer.'), true);
-  assert.equal(re.test('\\workbuffers and the workbuffer and \\withheld'), false);
+test('a name where _ and : are letters is watched under both readings', () => {
+  assert.deepEqual(scanDefNames(String.raw`\ExplSyntaxOn
+\newcommand{\recordvalue}[1]{\gdef\g_record_tl{#1}\setbox0=\hbox{\g_record_tl}}
+\ExplSyntaxOff`).watch, ['g', 'g_record_tl']);
+});
+
+test('an environment a definition defines again, a chardef and a font are assignments', () => {
+  assert.deepEqual(scanDefNames(String.raw`\newcommand{\restyle}{\renewenvironment{notice}{\itshape}{}\chardef\level=2 \font\small=cmr8 }`).watch,
+    ['endnotice', 'level', 'notice', 'small']);
+});
+
+test('comments are read as TeX reads them', () => {
+  assert.equal(stripTexComments('a % b\nc \\% d % e\nf\\\\% g\nh'), 'a \nc \\% d \nf\\\\\nh');
+});
+
+test('a text of the body that may read a work name is found', () => {
+  assert.equal(workNameTest([]), null);
+  const test = workNameTest(['held', 'workbuffer']);
+  assert.equal(test('Buffer: \\workbuffer.'), true);
+  assert.equal(test('so far: \\held@ and on'), true, '\\held and a character');
+  assert.equal(test('\\workbuffers, the workbuffer and \\withheld'), false);
+  assert.equal(test('written % \\held\nplainly'), false, 'a comment names nothing');
+  // a name built from text
+  assert.equal(test('\\csname held\\endcsname'), true);
+  assert.equal(test('\\getfield{held}'), false);
+  assert.equal(workNameTest(['held'], true)('\\getfield{held}'), true, 'the preamble builds names from parameters');
+  // a file whose text is not in the block
+  assert.equal(test('Read: {\\input{read.tex}}'), true);
   assert.deepEqual([...namedIn(['held', 'workbuffer'], ['plain text', 'so far: \\held{}'])], ['held']);
+  assert.deepEqual([...namedIn(['held', 'workbuffer'], ['{\\input{read}}'])], ['held', 'workbuffer']);
+  assert.equal(scanDefNames(String.raw`\newcommand{\getfield}[1]{\csname field@#1\endcsname}`).dynamic, true);
+  assert.equal(scanDefNames(String.raw`\newcommand{\getfield}{\csname field\endcsname}`).dynamic, false);
 });
 
 test('a preamble edit that makes a work name another reader reboots', () => {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { fnv1a } from '../hash.js';
 import { scanCounterDefs, texErrorFrom } from './util/tex.js';
-import { namedIn, namesRe, scanDefNames } from './def-watch.js';
+import { namedIn, scanDefNames, workNameTest } from './def-watch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { withProjectInputs } from '../project-inputs.js';
 
@@ -47,19 +47,21 @@ export async function bootRoot(
   const preamble = text.slice(bounds.preamble.start, bounds.preamble.end);
   engine.counters = [...baseCounters, ...scanCounterDefs(preamble)];
   // the names every job of this root reports a digest of (def-watch.js).
-  // A work name of one definition is among them when the body names it:
+  // A work name of one definition is among them when the body may read it:
   // then a block reads what another block's call of that definition left.
   const defNames = scanDefNames(preamble + '\n' + projectPackageText(preamble, engine));
   const work = [...defNames.scratch, ...defNames.own];
-  const named = namedIn(work, [text.slice(bounds.body.start), ...(engine.blocks ?? []).map((block) => block.text)]);
+  // (the blocks hold the body with its included files; a file a block reads
+  // some other way counts as naming them all)
+  const named = namedIn(work, (engine.blocks ?? []).map((block) => block.text), defNames.dynamic);
   engine.defWatch = [...defNames.watch, ...named].sort();
   // (watched by the daemon when they are defined at \begin{document})
   engine.defMaybe = defNames.scratch.filter((name) => !named.has(name));
-  // (a block that comes to name one needs a root that reports it)
-  engine.defWorkRe = namesRe(work.filter((name) => !named.has(name)));
+  // (a block that comes to read one needs a root that reports it)
+  engine.defWorkTest = workNameTest(work.filter((name) => !named.has(name)), defNames.dynamic);
   // as a preamble edit must leave them (preamble-patch.js)
   engine.defNames = defNames;
-  // whether this root's jobs report a digest (set by the first one that does)
+  // whether this root's jobs report a digest: its HELLO says (peer-message.js)
   engine.defsReported = false;
   // the declarations every checkpoint of this root holds (preamble-patch.js)
   engine.bootPreamble = preamble;

@@ -2039,7 +2039,8 @@ function tdom_seed()
   if not TDOM_GC_FLOOR then checkpoint_gc(true) end
   -- Readiness includes the font warmup and heap cleanup. A JOB measured
   -- before this point would charge preamble work to its source block.
-  conn:send('HELLO ckpt 0 ' .. fk.getpid() .. '\n')
+  -- (with the id of the list of names its jobs report a digest of, or -)
+  conn:send('HELLO ckpt 0 ' .. fk.getpid() .. ' ' .. (WATCH_ID or '-') .. '\n')
   texio.write_nl('tdom: daemon resident, checkpoint 0, pid ' .. fk.getpid())
 end
 

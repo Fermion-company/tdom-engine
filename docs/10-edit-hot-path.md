@@ -430,33 +430,35 @@ body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironm
 
 本文に定義命令が現れなくても、文書自身の macro が実行時に別の名前へ代入することがある（`\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}`）。呼び出した block の galley も exit vector も動かないので、上の規則では見えない。`def-watch.js` の `scanDefNames()` は、root の起動時に preamble と project 自身の package から次の名前を集める。
 
-- 波括弧の中（定義の本体）で `\def`・`\gdef`・`\edef`・`\xdef`・`\let`・`\newcommand` 系・etoolbox の `\appto`／`\preto`／`\csdef`／`\cslet` 系（名前が literal のもの）・`\@namedef`・`\setlength` 系・`\advance`・`\global\name=`・expl3 の setter（N 変数と literal の c 変数）が代入する名前。
+- 波括弧の中（定義の本体）で `\def`・`\gdef`・`\edef`・`\xdef`・`\let`・`\glet`・`\newcommand` 系・etoolbox の `\appto`／`\preto`／`\csdef`／`\cslet` 系（名前が literal のもの）・`\@namedef`・`\setlength` 系・`\advance`・`\chardef`／`\countdef` 系・`\font`・`\global\name=`・expl3 の setter（N 変数と literal の c 変数）が代入する名前。環境の定義（`\renewenvironment{name}` など）は `\name` と `\endname`。代入先の直後に `_` か `:` が続くとき（`\gdef\g_record_tl`）は、expl3 の名前としての全体と、通常の category code での短い名前の両方。
 - 文書が宣言した条件分岐すべて（`\newif`、etoolbox の `\newbool`・`\newtoggle`、`\bool_new:N`）。block は `\draftmodetrue` のように条件分岐自身の名前で値を変えられ、定義命令としては見えないため。
 
 preamble の最上位で宣言しただけの名前は集めない。`\@tempa`・`\next` など慣習上の作業用の名前も集めない。
 
-集めた名前のうち、一つの定義の中だけで使う作業用の名前は watch から外す。`\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}` の `\workbuffer` は、呼ばれるたびに読む前に書き換えられ、ほかの場所では名指しされないので、block の後に残った値を別の block が読むことがない。watch に入れると、引数に 1 文字打つたびに digest が動いて後続が rebuild に回る。`scanDefNames()` は次をすべて満たす名前を作業用とする。
+集めた名前のうち、一つの定義の中だけで使う作業用の名前は watch から外す。`\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}` の `\workbuffer` は、呼ばれるたびに読む前に書き換えられ、ほかの場所では名指しされないので、block の後に残った値を別の block が読むことがない。watch に入れると、引数に 1 文字打つたびに digest が動いて後続が rebuild に回る。`scanDefNames()` は次をすべて満たす名前を作業用とする。外すのを誤ると後続に古い値が残るので、形がはっきり読める定義に限っている。
 
 - 代入がどれも control word で名指しする定義命令である（`\csname`・literal の名前で触る箇所が無い）。
-- 名指しする箇所が、最上位の波括弧 1 組（定義の本体）の中だけにある。波括弧の外で新しい名前として宣言する箇所（`\newcommand{\name}`・`\newlength{\name}` など、名前が取られていれば失敗する宣言）は数えない。
-- その組の中で最初に名指しするのが、前の値を捨てる代入（`\def`・`\gdef`・`\renewcommand`・`\setlength` など）で、組の直下にあり、その手前に分岐（`\if…`・`\loop` など）が無い。`\appto`・`\advance`・`\addtolength`・`\providecommand`・`\newcommand` と、自分の値を読む `\edef\name{\name …}`・`\let\name=\name`・`\setlength{\name}{2\name}` は前の値に依るので当たらない。
+- 名指しする箇所が、最上位の波括弧 1 組（定義の本体）の中だけにある。行頭にあり波括弧の外にある、新しい名前としての宣言（`\newcommand{\name}`・`\newlength{\name}` など、名前が取られていれば失敗する宣言）は数えない。`\name@` は、`@` が文字でない場所では `\name` と `@` なので、`\name` を名指ししたものとして数える。
+- その組が、前の値を捨てる単純な代入の並びで始まる（`\def`・`\gdef`・`\edef`・`\xdef`・`\renewcommand`・`\setlength`・`\settowidth` 系・`\let`。間に置けるのは空白と `\global`・`\long`・`\protected`・`\relax` だけ）。名前を最初に名指しするのが、この並びの中の代入の代入先である。並びの前に分岐・group・引数（`#1=`）などがあれば当たらない。
+- その代入が値を先に計算する種類（`\edef`・`\xdef`・`\let`・`\setlength` 系）なら、与える値の中に自分の名前が無い（`\edef\name{\name …}`、`\setlength{\name}{2\name}` は前の値を読む）。`\def` の parameter text は `#` と数字だけ。
 - その後ろに読む箇所がある（読む箇所が無い名前は、別の誰かが読むために設定している）。
-- 組の中に、中身を後で実行するために取っておく命令（`\AtEndDocument`・`\AtBeginEnvironment`・`\aftergroup`・`\write`・token list など）が無い。
-- 作業用でない名前が、この名前を含む text を持たされていない（`\def\shown{\workbuffer}`、`\csgdef{saved}{\workbuffer}`）。
+- 組の中の `\begingroup`・`\bgroup`・`\begin` と `\endgroup`・`\egroup`・`\end` を代入の後ろから数えて、開いていない group を閉じない（閉じると、名前は呼び出し側の値に戻る）。
+- 組の中に、中身を後で実行するために取っておく命令（`\AtEndDocument`・`\AtBeginEnvironment`・`\aftergroup`・`\write`・token list への代入・環境や定理の定義・`\pgfkeys`／`\setkeys` など key の一覧を読む命令）が無い。
+- 組の中のほかの名前が、この名前を含む text を持たされていない（`\def\shown{\workbuffer}`、`\csgdef{saved}{\workbuffer}`、`\renewcommand{\report}[1][\workbuffer]{…}`）。持たされた側が作業用かどうかは問わない。
 
-結果は三つに分かれる（`engine.defNames`）。`watch` は上に当たらない名前、`own` は作業用で preamble が新しい名前として宣言したもの、`scratch` は作業用でそういう宣言の無いもの。作業用の名前も、次のときは watch する。
+結果は三つに分かれる（`engine.defNames`）。`watch` は上に当たらない名前、`own` は作業用で preamble が新しい名前として宣言したもの、`scratch` は作業用でそういう宣言の無いもの。`dynamic` は、preamble が parameter から名前を組み立てている（`\csname field@#1\endcsname`）ことを表す。作業用の名前も、次のときは watch する。
 
-- 本文の block が名指ししている（`bootRoot()` が起動時に本文と block の text を見る）。root が動いている間に block が名指しし始めたら、`prepareUpdate()` が root を再起動する（`engine.defWorkRe`）。再起動後の一覧にはその名前が入る。
+- 本文の block が読むかもしれない（`workNameTest()`。`bootRoot()` が起動時に全 block の text を見る）。control word として名指ししている場合、block が `\csname`・`\@nameuse`・`\csuse` などで名前を組み立てていて（`dynamic` のときは常に）名前が単語として現れる場合、block が自分の text に展開されていないファイルを読む場合（行の途中の `\input{…}` など。このときは作業用の名前すべて）。コメントは見ない。root が動いている間に block がそうなったら、`prepareUpdate()` が root を再起動する（`engine.defWorkTest`）。再起動後の一覧にはその名前が入る。
 - `scratch` の名前が `\begin{document}` の時点で定義されている（`\parindent` のような format の名前、package が使う名前）。文書だけのものでないので、daemon が一覧に加える。
 
-`engine.defWatch`（`watch` と、本文が名指しした作業用の名前）は `tdom_boot()` の 4 番目の引数、`engine.defMaybe`（残りの `scratch`）は 5 番目の引数で daemon に渡る。daemon は 5 番目の名前のうち `token.is_defined()` が真のものを一覧に加える。daemon は JOB の終わり（`tdom_report`）に、一覧の名前が今持つ値の digest を galley の `defs` に入れる（`watch_digest`）。macro は meaning、register と内部パラメータは値、font は名前と大きさ、条件分岐と chardef はそれが指す primitive／数で表す。形は `<一覧の id>:<値の md5>` で、一覧が空なら `defs` は付かない。エラーになった JOB の報告にも付かない。`defs` の付いた galley を一度でも採ると `engine.defsReported` が立つ（root の起動で戻る）。daemon が一覧を足すことがあるので、digest を報告する root かどうかはこれで見る。
+`engine.defWatch`（`watch` と、本文が名指しした作業用の名前）は `tdom_boot()` の 4 番目の引数、`engine.defMaybe`（残りの `scratch`）は 5 番目の引数で daemon に渡る。daemon は 5 番目の名前のうち `token.is_defined()` が真のものを一覧に加える。daemon は JOB の終わり（`tdom_report`）に、一覧の名前が今持つ値の digest を galley の `defs` に入れる（`watch_digest`）。macro は meaning、register と内部パラメータは値、font は名前と大きさ、条件分岐と chardef はそれが指す primitive／数で表す。形は `<一覧の id>:<値の md5>` で、一覧が空なら `defs` は付かない。エラーになった JOB の報告にも付かない。root は接続時の `HELLO ckpt 0 <pid> <一覧の id>` で一覧の id を知らせる（一覧が空なら `-`）。`engine.defsReported` はこれで決まる。daemon が一覧を足すことがあるので、digest を報告する root かどうかは `engine.defWatch` でなくこれで見る。
 
-text が chain で実行されなかった block（失敗した block、stale-first の rescue、isolated rescue の継続）は、chain がその block の後ろへ進むために走らせる `@state` JOB の digest を採る（`withStateDefs()`）。画面に残している galley が組まれたときの値は使わない。cold preview と、後から届いた isolated compile の採用では、block の `defSig` を前の値のまま残す。
+text が chain で実行されなかった block（失敗した block、stale-first の rescue、isolated rescue の継続）は、chain がその block の後ろへ進むために走らせる `@state` JOB の digest を採る（`withStateDefs()`）。画面に残している galley が組まれたときの値は使わない。コマンド名を打つ前の版を持つ block（`name-run.js`）も、その版を今の入口から組み直した JOB の digest を採る。cold preview と、後から届いた isolated compile の採用では、block の `defSig` を前の値のまま残す。
 
 `adoptGalley()` は `defs` を `block.defSig` に写す。同じ一覧の digest が block の組み直し前後で違えば（`defsMoved()`）、後続 block は古い値で組まれている。
 
 - foreground walk はその block で止まらず（galley と exit state が同じでも `clean` にしない、未変更区間のスキップもしない）、verdict を `leak` にして、止まった位置から後ろを rebuild に送る。新しく入った block は、直前の block の digest（後続 block が組まれたときの入口の値）と比べる。digest を報告する root で、text か入口が変わった block（dirty な block と、失われた block の直後の block）の比較ができないとき（どちらかの digest が無い）は、動いたものとして扱う。
-- chain pass の settle は、そういう block を通ったら文書末尾まで進む（`work.heldReleased`）。
+- chain pass の settle は、そういう block を通ったら文書末尾まで進む（`work.heldReleased`）。digest を報告する root で、通った block の前後どちらかの digest が無いときも同じ。
 - 目次と後方参照の組み直し（`#retypesetChain`）は、digest が動いた block を「変わった」と数え、再現する block まで進む。
 - `#replayPrefix` の入力復元は、digest が違えば失敗として rebuild に上げる。
 
@@ -464,9 +466,9 @@ block が失われた領域では、失われた block の後ろの境界の che
 
 preamble の編集で `scanDefNames()` の結果（名前と三つの区分）が変わる場合と、集めた名前の宣言自体が変わった場合（環境の宣言は `\name` と `\endname` の両方）は、`planPreamblePatch()` が patch を断り（`watched-names-changed`、`assigned-by-a-definition`）、root を再起動する。
 
-見えないもの：parameter から作る名前（`\csname item@#1\endcsname`）、`\global` を付けずに自分の名前で設定する register（`\tally=3`）、Lua 側に持つ状態、TeX システムの package が内部で代入する名前。digest は macro の meaning を TeX が表示する文字列で読むので、文字の category code だけが違う二つの meaning は区別しない。作業用の名前の判定は text で行うので、名前を `\csname` で組み立てて読む block、定義の本体が上の一覧に無い仕組みで中身を後へ回す場合、key=value の一覧のように組の中身が別々の時点で実行される場合は見えない。`\begin{document}` の時点で未定義で、package が後から読む名前を、同じ定義の中で設定して読んでいる場合も作業用と判定する。
+見えないもの：parameter から作る名前（`\csname item@#1\endcsname`）、`\global` を付けずに自分の名前で設定する register（`\tally=3`）、Lua 側に持つ状態、TeX システムの package が内部で代入する名前。digest は macro の meaning を TeX が表示する文字列で読むので、文字の category code だけが違う二つの meaning は区別しない。watch する名前も作業用の名前も text で判定していて、token として読んではいない。定義命令や名前を引数に取って別のことをする命令（`\capture\newcommand\held` の `\capture`）は、見た目どおりの定義として読む。定義の本体が上の一覧に無い仕組みで中身を後へ回す場合、parameter から組み立てた名前を本文が単語として含まない形で読む場合、`\begin{document}` の時点で未定義で package が後から読む名前を同じ定義の中で設定して読んでいる場合は、作業用と判定する。box register の中身（`\sbox`）は digest に入らない。
 
-費用：digest は JOB ごとに一覧の全部の値を読み直す。値が長い macro（`\gappto` で溜めた一覧など）を watch していると、その長さぶん毎回かかる。作業用と判定できなかった名前（最上位で `\def`・`\renewcommand` して定義の中で書き換える名前、分岐の中で設定する名前など）を引数ごとに書き換える macro は watch に入り、その引数を打つたびに後続が rebuild に回る。作業用の名前を本文が初めて名指しした打鍵は root の再起動になる。
+費用：digest は JOB ごとに一覧の全部の値を読み直す。値が長い macro（`\gappto` で溜めた一覧など）を watch していると、その長さぶん毎回かかる。作業用と判定できなかった名前（最上位で `\def`・`\renewcommand` して定義の中で書き換える名前、定義の本体の途中や分岐の中で設定する名前、別の名前の text に入る名前など）を引数ごとに書き換える macro は watch に入り、その引数を打つたびに後続が rebuild に回る。作業用の名前を本文が初めて読むようになった打鍵は root の再起動になる。
 
 ## 10.6 deferred chain
 

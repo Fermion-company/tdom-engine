@@ -7,6 +7,8 @@ export function handlePeerMessage(engine, peer, msg) {
       peer.pid = msg.pid;
       peer.idxAnnounced = msg.idx;
       if (msg.role === 'ckpt' && msg.idx === 0) {
+        // whether this root's jobs report what the watched names hold (def-watch.js)
+        if (msg.watch !== undefined) engine.defsReported = msg.watch !== '-';
         engine.checkpoints.set(0, peer);
         engine.shipping?.trimCheckpoints?.();
         engine._fulfill('ckpt:0', peer);

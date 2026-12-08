@@ -63,6 +63,8 @@ export class Peer {
             role: parts[1],
             idx: Number(parts[2]),
             pid: Number(parts[3]),
+            // (the root: the id of the names its jobs report a digest of, or -)
+            watch: parts[4],
           });
           break;
         case 'GEO':

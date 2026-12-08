@@ -264,6 +264,7 @@ Status of this copy: \ifdraftmode Draft\else Final\fi.
 test('a document whose definitions assign nothing reports no digest', opts, async (t) => {
   const s = await session(t, form.replace('\\gdef\\attachment{Hourly plot}', 'Plot attached.'));
   assert.deepEqual(s.engine.defWatch, []);
+  assert.equal(s.engine.defsReported, false);
   assert.ok(s.engine.blocks.every((block) => block.defSig == null));
   assert.ok(s.engine.blocks.every((block) => !('defs' in block.galley)));
 });
@@ -292,14 +293,17 @@ test('text typed into the argument a work name holds moves nothing after the blo
   assert.deepEqual(s.engine.defMaybe, ['workbuffer']);
   assert.ok(s.engine.blocks.every((block) => typeof block.defSig === 'string'), 'every block reports the watched names');
   const boots = s.engine.rootBoots;
-  for (const [from, to] of [['Station ledger', 'Station ledgers'], ['Hourly readings', 'Hourly reading']]) {
+  assert.equal(s.engine.defsReported, true, 'the root said so when it connected');
+  for (const [from, to] of [['Station ledger', 'Station register'], ['Hourly readings', 'Daily readings']]) {
     await s.replace(from, to);
     assert.ok(['clean', 'verify'].includes(s.engine.lastWalkTrace.verdict), JSON.stringify(s.engine.lastWalkTrace));
     assert.notEqual(s.engine.pendingChain?.kind, 'rebuild');
     await drain(s.engine, 120_000);
   }
-  assert.equal(s.count('Stationledgers'), 1);
-  assert.equal(s.count('Hourlyreading'), 1);
+  assert.equal(s.count('Stationregister'), 1);
+  assert.equal(s.count('Stationledger'), 0);
+  assert.equal(s.count('Dailyreadings'), 1);
+  assert.equal(s.count('Hourlyreadings'), 0);
   assert.equal(s.engine.rootBoots, boots);
 });
 
@@ -335,6 +339,7 @@ Closing remarks of the survey office, long enough to fill more than a single lin
   // (a parameter of the format: every block after a call reads it)
   assert.deepEqual(s.engine.defWatch, []);
   assert.deepEqual(s.engine.defMaybe, ['parindent']);
+  assert.equal(s.engine.defsReported, true, 'the root said so when it connected');
   assert.ok(s.engine.blocks.every((block) => typeof block.defSig === 'string'), 'the daemon reports the name');
   const closing = () => s.engine.blocks.find((block) => block.text.includes('Closing remarks'));
   const before = closing().galleyHash;
@@ -345,4 +350,28 @@ Closing remarks of the survey office, long enough to fill more than a single lin
   await drain(s.engine, 120_000);
   assert.equal(closing().galleyHash, before);
   assert.equal(s.engine.rootBoots, 1);
+});
+
+test('a work name read through \\csname, or by a file a block reads, is watched', opts, async (t) => {
+  const s = await session(t, ledger);
+  const boots = s.engine.rootBoots;
+  await s.replace('Closing remarks', 'Held: \\csname workbuffer\\endcsname. Closing remarks');
+  await drain(s.engine, 120_000);
+  assert.equal(s.engine.rootBoots, boots + 1);
+  assert.deepEqual(s.engine.defWatch, ['attachment', 'workbuffer']);
+  assert.equal(s.count('Held:Stationledger.'), 1);
+  await s.replace('Station ledger', 'Station register');
+  await drain(s.engine, 120_000);
+  assert.equal(s.count('Held:Stationregister.'), 1);
+  // a file read inside a block: its text is not the block's, so every work name counts as read
+  writeFileSync(path.join(path.dirname(s.engine.file), 'title.tex'), 'Title: \\currenttitle.\n');
+  await s.replace('Requested attachment', '{\\input{title.tex}} Requested attachment');
+  await drain(s.engine, 120_000);
+  assert.equal(s.engine.rootBoots, boots + 2);
+  assert.deepEqual(s.engine.defWatch, ['attachment', 'currenttitle', 'workbuffer']);
+  assert.equal(s.count('Title:Hourlyreadings.'), 1);
+  await s.replace('Hourly readings', 'Daily readings');
+  await drain(s.engine, 120_000);
+  assert.equal(s.count('Title:Dailyreadings.'), 1);
+  assert.equal(s.count('Title:Hourlyreadings.'), 0);
 });

@@ -271,9 +271,9 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     const why = classifyBodyBlock(b.text);
     if (why) engine.unsafeBodyBlocks.set(b.id, why);
     else engine.unsafeBodyBlocks.delete(b.id);
-    // a work name of one definition that the body now names is read across
-    // blocks: the root is booted again, to report it (def-watch.js)
-    if (engine.defWorkRe?.test(b.text)) workNamed = true;
+    // a work name of one definition that the body may now read is read
+    // across blocks: the root is booted again, to report it (def-watch.js)
+    if (engine.defWorkTest?.(b.text)) workNamed = true;
   }
   if (engine.unsafeBodyBlocks.size) {
     const reasons = [...new Set(engine.unsafeBodyBlocks.values())].map((r) => `safety gate: ${r}`);

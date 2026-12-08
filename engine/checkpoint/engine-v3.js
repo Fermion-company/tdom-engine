@@ -71,7 +71,7 @@ import { markShipPaint, placeShipPaint, shipPaintPages, textAsRead } from './shi
 import { expandIncludes, includeOnlyFromSource, watchInclude } from './include-expander.js';
 import { announceIncludeReads, announceResourceReads, inputReadCurrent } from './include-cache.js';
 import { needsRescue, projectPackageText } from './rescue-classifier.js';
-import { defsMoved } from './def-watch.js';
+import { defsMoved, withStateDefs } from './def-watch.js';
 import { betweenUpdates, discoverFurnitureReads, mapCurrent, rootKey, scheduleHeaders as scheduleHeadersHelper, usesCustomFurniture,
   wakeFurnitureUpdates } from './header-scheduler.js';
 import {
@@ -1469,9 +1469,11 @@ export class CheckpointEngine {
       volatilePrelude: (i) => this.#volatilePrelude(i),
       defsPrelude: this.#defsPreludeFor(block),
     }).body.toString('utf8');
+    // (what the watched names hold after it is what the job from this
+    // input reports, not what the remembered galley was typeset with)
     if (reuseReplay(this, idx, base, input, key)) {
       restoreBaseChunks(this, base);
-      return heldGalley(base, deferred);
+      return withStateDefs(heldGalley(base, deferred), base.replay);
     }
     let galley;
     try {
@@ -1488,9 +1490,9 @@ export class CheckpointEngine {
       this.diagnostics.push(`${block.id}: the version before the command name came out otherwise — keeping the last galley`);
       return null;
     }
-    noteReplay(this, idx, base, input, key);
+    noteReplay(this, idx, base, input, key, galley.defs);
     restoreBaseChunks(this, base);
-    return heldGalley(base, deferred);
+    return withStateDefs(heldGalley(base, deferred), galley);
   }
 
   #needsRescue(text, structuralSinks = []) {
@@ -2471,8 +2473,6 @@ export class CheckpointEngine {
       headingRe: HEADING_RE,
       applyFidelity: (b, g) => this.#applyFidelity(b, g),
     });
-    // this root's jobs report what the watched names hold (def-watch.js)
-    if (galley.defs != null) this.defsReported = true;
     // (outside a keystroke: a walk that passes many blocks. What the snapshot
     // keeps per block is read again once the walk has gone quiet, so the next
     // keystroke does not pay for it: #warmSnapshotSoon)

@@ -287,8 +287,9 @@ export function reuseReplay(engine, idx, base, input, key) {
 
 /** The checkpoint after the block that the job typing the remembered
  * version again left (engine-v3 #heldBeforeName). */
-export function noteReplay(engine, idx, base, input, key) {
-  base.replay = { input, key, output: engine.checkpoints.get(idx + 1), parked: false };
+export function noteReplay(engine, idx, base, input, key, defs = null) {
+  // (defs: what the watched names hold in that checkpoint, def-watch.js)
+  base.replay = { input, key, output: engine.checkpoints.get(idx + 1), parked: false, defs };
 }
 
 /** Whether the checkpoint a job's own one replaces at its boundary is the

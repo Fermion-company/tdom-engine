@@ -40,10 +40,13 @@ import { stripComments } from './safety.js';
  * (it is someone else's, `\parindent`: daemon.lua tdom_boot).
  *
  * Not seen: a name built from a parameter (`\csname item@#1\endcsname`),
- * a register set without `\global` by its own name (`\tally=3`), state
- * kept in Lua, and what the packages of the TeX system assign. The digest
- * reads a macro's meaning as TeX prints it: two meanings that differ only
- * in the category codes of their characters are one.
+ * a register set without `\global` by its own name (`\tally=3`), the
+ * contents of a box register, state kept in Lua, and what the packages of
+ * the TeX system assign. The digest reads a macro's meaning as TeX prints
+ * it: two meanings that differ only in the category codes of their
+ * characters are one. All of this reads text, not tokens: a command that
+ * takes a definition command or a name as its argument and does something
+ * else with it is read as the definition it looks like.
  */
 
 // scratch names by convention: what they hold after a block is read by
@@ -57,12 +60,15 @@ const CS = String.raw`\\([A-Za-z@]+)`;
 const CS_EXPL = String.raw`\\([A-Za-z@_:]+)`;
 const LITERAL = String.raw`\{\s*([A-Za-z@_:.*-]+)\s*\}`;
 // definition commands followed by the control sequence they assign
-const ASSIGN_CS = new RegExp(String.raw`\\(?:[gex]?def|let|[gex]?appto|[gex]?preto|g?undef|advance|multiply|divide` +
+const ASSIGN_CS = new RegExp(String.raw`\\(?:[gex]?def|g?let|[gex]?appto|[gex]?preto|g?undef|advance|multiply|divide` +
   String.raw`|(?:(?:re)?new|provide)command\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand` +
-  String.raw`|setlength|addtolength|settowidth|settoheight|settodepth)\s*\{?\s*` + CS, 'g');
+  String.raw`|setlength|addtolength|settowidth|settoheight|settodepth` +
+  String.raw`|(?:math)?chardef|countdef|dimendef|skipdef|muskipdef|toksdef|font)\s*\{?\s*` + CS, 'g');
 // ... by a name in braces, or between \csname and \endcsname
 const ASSIGN_NAME = new RegExp(String.raw`\\(?:cs[gex]?def|cslet|csletcs|cs[gex]?appto|cs[gex]?preto|csg?undef|@namedef)\s*` + LITERAL, 'g');
-const ASSIGN_CSNAME = /\\(?:[gex]?def|let)\s*\\csname\s+([A-Za-z@_:.*-]+)\s*\\endcsname/g;
+const ASSIGN_CSNAME = /\\(?:[gex]?def|g?let)\s*\\csname\s+([A-Za-z@_:.*-]+)\s*\\endcsname/g;
+// an environment (re)defined: \name and \endname
+const ASSIGN_ENV = /\\(?:(?:re)?newenvironment\*?|(?:New|Renew|Provide|Declare)DocumentEnvironment)\s*\{\s*([A-Za-z@*]+)\s*\}/g;
 // a register or parameter set for good by its own name: \global\tally=3
 const ASSIGN_GLOBAL = /\\global\s*\\([A-Za-z@]+)\s*=/g;
 // expl3: \tl_gset:Nn \g_my_tl {…}, \int_gincr:N, \seq_gput_right:cn {name} {…}
@@ -76,10 +82,25 @@ const NEWBOOL = /\\(?:new|provide)bool\s*\{\s*([A-Za-z@]+)\s*\}/g;
 const NEWTOGGLE = /\\(?:new|provide)toggle\s*\{\s*([A-Za-z@_:.*-]+)\s*\}/g;
 const EXPL_BOOL = /\\bool_new:N\s*\\([A-Za-z@_:]+)/g;
 
+/** `text` without its comments, as TeX reads them: `\%` is a percent sign, `\\%` a line break and a comment. */
+export function stripTexComments(text) {
+  let out = '';
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch !== '%') continue;
+    out += text.slice(from, i);
+    while (i < text.length && text[i] !== '\n') i++;
+    from = i;
+  }
+  return out + text.slice(from);
+}
+
 /**
  * `text` with everything outside braces blanked (`nested`, the same length),
- * and for every offset the brace depth there (`depth`) and the offset of the
- * outermost open brace around it (`group`, -1 outside braces).
+ * and for every offset the brace depth there (`depthAt`) and the offset of
+ * the outermost open brace around it (`groupAt`, -1 outside braces).
  */
 function braceMap(text) {
   const out = new Array(text.length);
@@ -126,130 +147,217 @@ function braceMap(text) {
 // read after the definition that names it has returned
 const DEFERS = new RegExp(String.raw`\\(?:At(?:Begin|End)[A-Za-z]+|AddTo[A-Za-z]+|AfterEndEnvironment|BeforeBeginEnvironment` +
   String.raw`|every[a-z]+|aftergroup|afterassignment|(?:pre|app)tocmd|x?patchcmd|fancy(?:head|foot|hf)|[lcr](?:head|foot)` +
-  String.raw`|[ico](?:head|foot)|write|toks|newtoks|scantokens)(?![A-Za-z@])`);
-// before these a definition has not run every time the body runs
-const BRANCHES = /\\(?:if[A-Za-z@]*|else|or|fi|loop|repeat|foreach|@for|@tfor|@whil[a-z]+|[A-Za-z_]*_if[A-Za-z_]*:[A-Za-z]*|[A-Za-z@]*[Ii]f[A-Z@][A-Za-z@]*)(?![A-Za-z@])/;
-// declarations that fail on a name already taken, up to their target: a
-// name the preamble declares with one, outside braces, is its own
-const DECLARES_NEW = /\\(?:newcommand\*?|New(?:Expandable)?DocumentCommand|newlength|newcount|newdimen|newskip|newmuskip)\s*\{?\s*$/;
-// definition commands after which the target holds what they give it,
-// whatever it held (not \appto, \advance, \providecommand; nor \newcommand,
-// which fails on a name already taken)
-const OVERWRITES = /^\\(?:[gex]?def|let|renewcommand\*?|DeclareRobustCommand\*?|(?:Renew|Declare)(?:Expandable)?DocumentCommand|setlength|settowidth|settoheight|settodepth)(?![A-Za-z@])/;
+  String.raw`|[ico](?:head|foot)|write|toks|newtoks|scantokens|(?:re)?newenvironment|[A-Za-z]*DocumentEnvironment` +
+  String.raw`|newtheorem|(?:re)?newtcolorbox|tcbset|pgfkeys|tikzset|setkeys|[A-Za-z]*setup)(?![A-Za-z@])`);
+// a token list given to a register by its own name: \mytoks={…}
+const TOKS_ASSIGN = /\\[A-Za-z@]+\s*=\s*\{/;
+// the groups a definition's body opens and closes by name
+const GROUP_TOKEN = /\\(begingroup|bgroup|begin|endgroup|egroup|end)(?![A-Za-z@])/g;
+// declarations that fail on a name already taken, up to their target, at the
+// start of a line: a name the preamble declares with one, outside braces, is
+// its own
+const DECLARES_NEW = /^[ \t]*\\(?:newcommand\*?|New(?:Expandable)?DocumentCommand|newlength|newcount|newdimen|newskip|newmuskip)[ \t]*\{?[ \t]*$/;
 // definition commands whose target then holds the text given, unexpanded
 const KEEPS_TEXT = /^\\(?:g?def|[gex]?appto|[gex]?preto|(?:(?:re)?new|provide)command|DeclareRobustCommand|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)/;
+// what a definition's body may begin with for its work names to be told:
+// plain assignments that replace what their target held
+const HEAD_PREFIX = /\\(?:global|long|protected|relax)(?![A-Za-z@])/y;
+const HEAD_ASSIGN = /\\(g?def|[ex]def|let|renewcommand\*?|setlength|settowidth|settoheight|settodepth)(?![A-Za-z@])\s*(\{\s*)?\\([A-Za-z@]+)(\s*\})?/y;
+// a body that hides text from the scan, or builds a name from text
+const HIDES_TEXT = /\\(?:input|include|subfile|subimport|import|InputIfFileExists|@input|@@input)(?![A-Za-z@])/;
+const BUILDS_NAME = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+|use:c|cs_[a-z_]+:c[A-Za-z]*)(?![A-Za-z@])/;
+// a name built from a parameter: any text handed to the definition can become a name
+const BUILDS_FROM_PARAMETER = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+)(?![A-Za-z@])[^\n]{0,80}#/;
 
 /**
  * The names of a preamble (and the text of the project's own packages) that
  * its definitions assign, without their backslash, sorted: `watch`, and the
  * work names of one definition, not watched unless the body names them:
  * `own`, those the preamble declares as new names, and `scratch`, the
- * others (watched when they turn out to be someone else's).
+ * others (watched when they turn out to be someone else's). `dynamic`: the
+ * text builds names from parameters (a block can then read a name without
+ * a control word of it).
  *
- * A work name: assigned by a definition command that names it as a control
- * word; every place that names it, other than its declaration as a new name
- * outside braces, is inside one outermost brace group; the first of them is
- * an assignment that replaces what it held (`\def`, `\renewcommand`,
- * `\setlength`; not `\appto`, `\advance`, nor an `\edef` of its own
- * value), directly in the group and before any branch of it; it is read
- * there afterwards; the group keeps nothing to run later (a hook, a token
- * list, a \write); and no name that is not a work name itself is given a
- * text that names it.
+ * A work name: assigned only by definition commands that name it as a
+ * control word; named, other than by its declaration as a new name at the
+ * start of a line outside braces, only inside one outermost brace group;
+ * that group begins with plain assignments that replace what their target
+ * held (`\def`, `\gdef`, `\edef`, `\renewcommand`, `\setlength`, `\let`),
+ * and the first place that names it is the target of one of them (which
+ * does not work out its value from the name itself); it is read there
+ * afterwards; the group closes no group it did not open and keeps nothing
+ * to run later (a hook, a token list, an environment, a key list); and no
+ * other name is given a text that names it.
  */
 export function scanDefNames(text) {
-  const clean = stripComments(text);
+  const clean = stripTexComments(text);
   const names = new Set();
   const usable = (name) => name && !SCRATCH.test(name) && !NOT_A_TARGET.has(name);
   const { nested, depthAt, groupAt } = braceMap(clean);
+  // names that are no work names whatever else holds
+  const fixed = new Set();
   // every assignment inside braces: its command, its target, where they are
   const assigns = [];
   for (const re of [ASSIGN_CS, ASSIGN_NAME, ASSIGN_CSNAME, ASSIGN_GLOBAL, EXPL_N, EXPL_C]) {
     for (const match of nested.matchAll(re)) {
-      if (!usable(match[1])) continue;
-      names.add(match[1]);
-      assigns.push({ name: match[1], at: match.index, end: match.index + match[0].length, word: re === ASSIGN_CS,
-        overwrites: re === ASSIGN_CS && OVERWRITES.test(match[0]),
+      let name = match[1];
+      let end = match.index + match[0].length;
+      if (re === ASSIGN_CS && /[_:]/.test(nested[end] ?? '')) {
+        // \gdef\g_record_tl: one name where _ and : are letters, \g and
+        // text otherwise. Both are taken.
+        const long = name + /^[A-Za-z@_:]*/.exec(nested.slice(end))[0];
+        if (usable(name)) { names.add(name); fixed.add(name); }
+        end += long.length - name.length;
+        name = long;
+      }
+      if (!usable(name)) continue;
+      names.add(name);
+      assigns.push({ name, at: match.index, end, word: re === ASSIGN_CS,
         keepsText: re !== ASSIGN_CS && re !== ASSIGN_GLOBAL || KEEPS_TEXT.test(match[0]) });
     }
   }
-  const declared = new Set();
-  const declare = (name) => { if (usable(name)) { names.add(name); declared.add(name); } };
+  for (const match of nested.matchAll(ASSIGN_ENV)) {
+    for (const name of [match[1].replace(/\*$/, ''), 'end' + match[1].replace(/\*$/, '')]) {
+      if (usable(name)) { names.add(name); fixed.add(name); }
+    }
+  }
+  const declare = (name) => { if (usable(name)) { names.add(name); fixed.add(name); } };
   for (const match of clean.matchAll(NEWIF)) declare(match[1]);
   for (const match of clean.matchAll(NEWBOOL)) declare('if' + match[1]);
   for (const match of clean.matchAll(NEWTOGGLE)) declare('etb@tgl@' + match[1]);
   for (const match of clean.matchAll(EXPL_BOOL)) declare(match[1]);
 
   // ---- work names
-  const groupEnd = (open) => {
-    let end = open + 1;
-    while (end < clean.length && groupAt[end] === open) end++;
-    return end;
+  /** The offset after the group whose open brace is at `open`. */
+  const afterGroup = (open) => {
+    let close = open + 1;
+    while (close < clean.length && depthAt[close] > depthAt[open]) close++;
+    return close + 1;
   };
-  // (the text an assignment gives its target: the next group at its own depth)
-  const givenText = (assign) => {
-    const depth = depthAt[assign.at];
-    for (let i = assign.end; i < clean.length && depthAt[i] >= depth; i++) {
-      if (clean[i] === '{' && depthAt[i] === depth) {
-        let end = i + 1;
-        while (end < clean.length && depthAt[end] > depth) end++;
-        return [i, end];
+  /** The offset after the bracket group (an optional argument) opened at `open`. */
+  const afterBracket = (open) => {
+    let close = open + 1;
+    while (close < clean.length && (clean[close] !== ']' || depthAt[close] > depthAt[open])) close++;
+    return close + 1;
+  };
+  const space = (i) => { while (i < clean.length && /\s/.test(clean[i])) i++; return i; };
+  /** The plain assignments the group opened at `open` begins with: per target offset, its kind and the text it is given. */
+  const headOf = (open) => {
+    const head = new Map();
+    for (let i = open + 1; ;) {
+      i = space(i);
+      HEAD_PREFIX.lastIndex = i;
+      const prefix = HEAD_PREFIX.exec(clean);
+      if (prefix) { i += prefix[0].length; continue; }
+      HEAD_ASSIGN.lastIndex = i;
+      const match = HEAD_ASSIGN.exec(clean);
+      if (!match || !!match[2] !== !!match[4]) break;
+      const command = match[1].replace('*', '');
+      const target = i + match[0].length - (match[4]?.length ?? 0) - match[3].length - 1;
+      let at = i + match[0].length;
+      let from;
+      let evaluated = false;
+      if (/def$/.test(command)) {
+        if (match[2]) break;
+        while (/[#0-9]/.test(clean[at] ?? '')) at++;
+        if (clean[at] !== '{') break;
+        from = at;
+        at = afterGroup(at);
+        evaluated = command === 'edef' || command === 'xdef';
+      } else if (command === 'renewcommand') {
+        at = space(at);
+        from = at;
+        while (clean[at] === '[') at = space(afterBracket(at));
+        if (clean[at] !== '{') break;
+        at = afterGroup(at);
+      } else if (command === 'let') {
+        if (match[2]) break;
+        at = space(at);
+        if (clean[at] === '=') at = space(at + 1);
+        from = at;
+        const token = /^(?:\\[A-Za-z@]+|\\[^A-Za-z@]|[^\\{}\s])/.exec(clean.slice(at, at + 200));
+        if (!token) break;
+        at += token[0].length;
+        evaluated = true;
+      } else {
+        at = space(at);
+        if (clean[at] !== '{') break;
+        from = at;
+        at = afterGroup(at);
+        evaluated = true;
       }
+      head.set(target, { at: i, from, to: at, evaluated });
+      i = at;
     }
-    return null;
+    return head;
   };
-  // (\newcommand{\name} outside braces, at the name's offset)
+  /** The text an assignment keeps for its target: the arguments that follow it, or the rest of its group. */
+  const keptText = (assign) => {
+    let at = space(assign.end);
+    if (clean[at] === '}' && depthAt[at] === depthAt[assign.at]) at = space(at + 1);
+    while (/[#0-9*=]/.test(clean[at] ?? '')) at++;
+    const from = at;
+    for (at = space(at); clean[at] === '[' || clean[at] === '{'; at = space(at)) at = clean[at] === '[' ? afterBracket(at) : afterGroup(at);
+    return at > from ? [from, at] : [assign.end, afterGroup(groupAt[assign.at])];
+  };
+  const heads = new Map();
+  /** Whether the text from the start of the line to `at` is a declaration of a new name, outside braces. */
   const declaresNew = (at) => {
-    const before = DECLARES_NEW.exec(clean.slice(Math.max(0, at - 48), at));
-    return !!before && groupAt[Math.max(0, at - 48) + before.index] === -1;
+    const line = clean.lastIndexOf('\n', at - 1) + 1;
+    const before = clean.slice(line, at);
+    return DECLARES_NEW.test(before) && groupAt[line + before.search(/\\/)] === -1;
   };
-  const candidates = new Map(); // name -> { group, reads: [offset], own }
+  const work = new Map(); // name -> whether the preamble declares it as a new name
   for (const name of names) {
-    if (declared.has(name) || !/^[A-Za-z@]+$/.test(name)) continue;
+    if (fixed.has(name) || !/^[A-Za-z@]+$/.test(name)) continue;
     const mine = assigns.filter((assign) => assign.name === name);
     if (!mine.length || mine.some((assign) => !assign.word)) continue;
     // named some other way (\csname name\endcsname, {name}): not ours alone
     if (new RegExp(String.raw`(?<![A-Za-z@\\])${name}(?![A-Za-z@])`).test(clean)) continue;
-    const named = [...clean.matchAll(new RegExp(String.raw`\\${name}(?![A-Za-z@])`, 'g'))].map((match) => match.index);
-    const uses = named.filter((at) => !declaresNew(at));
+    // (\name@ is \name and a character where @ is no letter: taken as both)
+    const named = [...clean.matchAll(new RegExp(String.raw`\\${name}(?![A-Za-z])`, 'g'))].map((match) => match.index);
+    // (\newcommand\name and \newcommand{\name} at the start of a line, outside braces)
+    const declared = (at) => (groupAt[at] === -1 ? declaresNew(at)
+      : depthAt[groupAt[at]] === 0 && clean.slice(groupAt[at] + 1, at).trim() === '' && declaresNew(at));
+    const uses = named.filter((at) => !declared(at));
     if (!uses.length) continue;
     const group = groupAt[uses[0]];
     if (group < 0 || uses.some((at) => groupAt[at] !== group)) continue;
-    const targets = new Set(mine.map((assign) => assign.end - name.length - 1));
-    const first = mine.find((assign) => assign.end - name.length - 1 === uses[0]);
-    if (!first || !first.overwrites || depthAt[first.at] !== 1) continue;
-    if (BRANCHES.test(clean.slice(group, first.at))) continue;
-    const reads = uses.filter((at) => !targets.has(at));
-    if (!reads.length) continue;
+    if (!heads.has(group)) heads.set(group, headOf(group));
+    const first = heads.get(group).get(uses[0]);
+    if (!first) continue;
     // (\edef, \let, \setlength work out what they give before they assign
     // it: the name read there is read as the last run left it)
-    if (!first.keepsText) {
-      const span = givenText(first);
-      if (reads.some((at) => at === first.end + /^\s*=?\s*/.exec(clean.slice(first.end))[0].length ||
-          (span && at >= span[0] && at < span[1]))) continue;
+    if (first.evaluated && uses.some((at) => at >= first.from && at < first.to)) continue;
+    const targets = new Set(mine.map((assign) => assign.end - name.length - 1));
+    if (!uses.some((at) => !targets.has(at))) continue;
+    const end = afterGroup(group);
+    const body = clean.slice(group, end);
+    if (DEFERS.test(body) || TOKS_ASSIGN.test(body)) continue;
+    // (a group the body closes without having opened it restores what the
+    // name held outside it)
+    let open = 0;
+    let closesOuter = false;
+    for (const token of clean.slice(first.to, end).matchAll(GROUP_TOKEN)) {
+      open += /^(?:begingroup|bgroup|begin)$/.test(token[1]) ? 1 : -1;
+      if (open < 0) closesOuter = true;
     }
-    if (DEFERS.test(clean.slice(group, groupEnd(group)))) continue;
-    candidates.set(name, { group, reads, own: uses.length < named.length });
-  }
-  // a name that is no work name and is given a text that names one reads it later
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const assign of assigns) {
-      if (!assign.keepsText || candidates.has(assign.name)) continue;
-      const span = givenText(assign);
-      if (!span) continue;
-      for (const [name, { reads }] of candidates) {
-        if (reads.some((at) => at >= span[0] && at < span[1])) {
-          candidates.delete(name);
-          changed = true;
-        }
-      }
-    }
+    if (closesOuter) continue;
+    // another name given a text that names it reads it whenever that name runs
+    const held = assigns.some((assign) => {
+      if (!assign.keepsText || assign.name === name || assign.at < group || assign.at >= end) return false;
+      const [from, to] = keptText(assign);
+      return uses.some((at) => at >= from && at < to);
+    });
+    if (held) continue;
+    work.set(name, uses.length < named.length);
   }
   const all = [...names].sort().slice(0, MAX_NAMES);
   return {
-    watch: all.filter((name) => !candidates.has(name)),
-    scratch: all.filter((name) => candidates.get(name)?.own === false),
-    own: all.filter((name) => candidates.get(name)?.own === true),
+    watch: all.filter((name) => !work.has(name)),
+    scratch: all.filter((name) => work.get(name) === false),
+    own: all.filter((name) => work.get(name) === true),
+    dynamic: BUILDS_FROM_PARAMETER.test(clean),
   };
 }
 
@@ -262,20 +370,33 @@ export function scanDefWatch(text) {
 /** Whether two results of scanDefNames list the same names the same way. */
 export function sameDefNames(a, b) {
   const same = (x, y) => x.length === y.length && x.every((name, i) => name === y[i]);
-  return same(a.watch, b.watch) && same(a.scratch, b.scratch) && same(a.own, b.own);
+  return same(a.watch, b.watch) && same(a.scratch, b.scratch) && same(a.own, b.own) && !!a.dynamic === !!b.dynamic;
 }
 
-/** A regex for a block that names one of `names` as a control word (null: none). */
-export function namesRe(names) {
-  return names.length ? new RegExp(String.raw`\\(?:${names.join('|')})(?![A-Za-z@])`) : null;
+/**
+ * A test for a text of the body that may read one of the work names `names`
+ * (null: there is none to read): it names one as a control word; or it
+ * builds names from text (always, when the preamble does: `dynamic`) and
+ * holds one as a word; or it reads a file whose text is not in the block.
+ */
+export function workNameTest(names, dynamic = false) {
+  if (!names.length) return null;
+  const any = names.join('|');
+  const word = new RegExp(String.raw`\\(?:${any})(?![A-Za-z])`);
+  const bare = new RegExp(String.raw`(?<![A-Za-z])(?:${any})(?![A-Za-z])`);
+  return (text) => {
+    const clean = stripTexComments(text);
+    return HIDES_TEXT.test(clean) || word.test(clean) || ((dynamic || BUILDS_NAME.test(clean)) && bare.test(clean));
+  };
 }
 
-/** The names of `names` that `texts` name as control words. */
-export function namedIn(names, texts) {
+/** The names of `names` that `texts` (texts of the body) may read: workNameTest, name by name. */
+export function namedIn(names, texts, dynamic = false) {
   const found = new Set();
+  const clean = texts.map((text) => stripTexComments(text));
   for (const name of names) {
-    const re = new RegExp(String.raw`\\${name}(?![A-Za-z@])`);
-    if (texts.some((text) => re.test(text))) found.add(name);
+    const test = workNameTest([name], dynamic);
+    if (clean.some((text) => test(text))) found.add(name);
   }
   return found;
 }
