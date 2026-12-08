@@ -340,6 +340,38 @@ test('a late resident refusal spends the current edit debounce once', (t) => {
   }
 });
 
+test('a revision whose replay was refused for its page count starts its paper on the display cadence', (t) => {
+  t.mock.method(CanonicalRenderer.prototype, 'prepareSyncTeXHelper', async () => false);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  const workDir = mkdtempSync(WORK + '-repaginated-');
+  const c = new CanonicalRenderer({ workDir, displayDebounceMs: 350 });
+  try {
+    c.last = { id: 2, rev: 1, ms: 4000, pageCount: 18, inputEpoch: c.inputEpoch };
+    c.lastEndAt = 80_000;
+    c.schedule('the line that opens a nineteenth page', 2);
+    assert.equal(c.timerDueAt, 108_000, 'the edit alone waits out the idle window of a four second compile');
+    // the replay of this revision came back with another page count
+    t.mock.timers.setTime(100_400);
+    c.noteRepagination(2, null);
+    c.releaseAuthorityDeferral();
+    assert.equal(c.timerDueAt, 100_400, 'no exact page can come before this compile: it starts at once');
+    // behind a compile that just ended, the cost cooldown still holds
+    c.lastEndAt = 100_000;
+    assert.equal(c.delayFor(), 4000 * c.displayCooldownFactor - 400);
+    // the next keystroke is a new revision with its own quiet period
+    c.schedule('one more letter', 3);
+    assert.equal(c.pendingJob.repaginated, undefined);
+    c.lastEndAt = 80_000;
+    assert.equal(c.delayFor(), 8000, 'a revision no replay has refused keeps the idle window');
+    // a refusal for a revision already left behind changes nothing
+    c.noteRepagination(2, null);
+    assert.equal(c.pendingJob.repaginated, undefined);
+  } finally {
+    c.dispose();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test('authority staleness: idle, deadline and cooldown use independent clocks', (t) => {
   t.mock.method(CanonicalRenderer.prototype, 'prepareSyncTeXHelper', async () => false);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });

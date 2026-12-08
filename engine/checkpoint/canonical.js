@@ -1181,8 +1181,10 @@ export class CanonicalRenderer {
     const deferred = this.authorityPausedUntil > Date.now() || this.authorityPausedPids.size > 0;
     this.authorityPausedUntil = 0;
     this.#resumeAuthority();
-    if (this.pendingJob && !this.running && !this.buildLease && this.#hasDisplayDemand(this.pendingJob)) {
-      this.#armPending(0, { keepEarlier: true });
+    if (this.pendingJob && !this.running && !this.buildLease) {
+      if (this.#hasDisplayDemand(this.pendingJob)) this.#armPending(0, { keepEarlier: true });
+      // the refused replay left this compile as the only exact paper
+      else if (this.pendingJob.repaginated) this.#armPending(this.delayFor(this.pendingJob), { keepEarlier: true });
     }
     return deferred;
   }
@@ -1749,8 +1751,9 @@ export class CanonicalRenderer {
    * (schedule() re-arms the timer on every edit, so this is an idle gate).
    * Authority (structured) mode: one fast baseline compile per document,
    * then idleMs of quiet OR maxStaleMs since the oldest uncompiled edit,
-   * always behind the cost-proportional cooldown. Opaque mode and a revision
-   * explicitly needed for display
+   * always behind the cost-proportional cooldown. Opaque mode, a revision
+   * explicitly needed for display and a revision whose native replay was
+   * refused for its page count
    * use a short debounce plus a half-duty cost cooldown. Public for tests.
    */
   delayFor(job = this.pendingJob, { preserveIdleStart = false } = {}) {
@@ -1761,11 +1764,16 @@ export class CanonicalRenderer {
     // The viewer may spend part of this source revision's quiet period
     // checking the resident layout. A definitive refusal must not restart
     // that same debounce from the time its display request reached us.
-    const quiet = needsPDF && Number.isFinite(job.scheduledAt) ? Math.max(0, now - job.scheduledAt) : 0;
     // A complete native replay already established that this PDF cannot
-    // paint the new page sequence. Only a waiting viewer gets the faster
-    // start; the cost cooldown below still limits sustained recompilation.
-    const displayWait = needsPDF && job.repaginated ? 0 : Math.max(0, this.displayDebounceMs - quiet);
+    // paint the new page sequence: no exact page of this revision can be
+    // shown before this compile lands, and every later replay is refused
+    // against the same page count. The replay itself ran through the quiet
+    // since the edit, so that time counts toward the debounce.
+    const repaginated = !!job?.repaginated;
+    const quiet = (needsPDF || repaginated) && Number.isFinite(job.scheduledAt) ? Math.max(0, now - job.scheduledAt) : 0;
+    // A waiting viewer starts at once; the cost cooldown below still limits
+    // sustained recompilation.
+    const displayWait = needsPDF && repaginated ? 0 : Math.max(0, this.displayDebounceMs - quiet);
     // One bounded exception to the display cooldown: the first canonical
     // baseline may land for revision N after an already-accepted edit made
     // revision N+1 the only presentable source. If that edit has no resident
@@ -1781,7 +1789,7 @@ export class CanonicalRenderer {
     // and the cost cooldown behind a long document's failure was 94 s on
     // top of the compile (tex64-internal #121). The writing-idle gate stays.
     const failedBehind = this.failedBehindRev !== null && Number(job?.rev) > this.failedBehindRev;
-    if (this.pressure !== 'authority' || job?.fallbackReason || demanded) {
+    if (this.pressure !== 'authority' || job?.fallbackReason || demanded || repaginated) {
       // canonical is needed for display — stay responsive on small
       // documents, but never let a long document compile back-to-back
       if (!this.last?.ms || failedBehind) return displayWait;
