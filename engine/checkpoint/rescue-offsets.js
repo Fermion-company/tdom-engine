@@ -31,6 +31,11 @@ const CONTEXT_FLIPS = 3;
  * box of the block was a photograph after the table, and the table that
  * fitted was split in isolation without the body's \sisetup (tex64-internal
  * #148, Astra 23).
+ * The engine's own markers (ev, tl) have no size and are looked through, as
+ * the page builder looks through them: under cleveref the caption's \label
+ * sets the page counter and puts it back, two `ev` between the mark and the
+ * table, and the table of a cell just typed in was never split (816bp in one
+ * box on a 550bp page, until the exact paper came).
  */
 export function tableBoxes(items, topskip, tables) {
   if (!(topskip > 0) || !(tables > 0)) return null;
@@ -42,6 +47,7 @@ export function tableBoxes(items, topskip, tables) {
     if (kern.k !== 'kern' || Math.abs((kern.a ?? 0) + topskip) > 0.01) continue;
     let j = i + 2;
     while (j < items.length && (items[j].k === 'pen' || items[j].k === 'glue' || items[j].k === 'kern' ||
+      items[j].k === 'ev' || items[j].k === 'tl' ||
       (items[j].k === 'box' && !items[j].h && !items[j].d))) j++;
     if (items[j]?.k !== 'box') return null;
     found.push(j);

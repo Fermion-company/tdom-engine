@@ -924,6 +924,34 @@ test('a tabularray table is told from the other boxes of its block by tabularray
   assert.deepEqual(blocks[2].contextNative.boxes, [5]);
 });
 
+// A \label among the table's options sets the page counter and puts it back
+// (cleveref): two page-style marks stand between tabularray's mark and the
+// table's box once the table is set in the chain. They take no room, like
+// the caption's empty boxes. The search stopped at them, so the table of a
+// cell just typed into was never found and stayed one box taller than its
+// page until the exact paper came (tex64-internal #148).
+test('a tabularray table is found behind the marks a \\label leaves before its box (#148)', () => {
+  const head = [{ k: 'glue', a: 14.88 }, ...tableMark(9.96), { k: 'glue', a: 0 }, { k: 'box', h: 0, d: 0, w: 317 },
+    { k: 'box', h: 0, d: 0, w: 317, runs: [{}] }, { k: 'pen', v: 10000 }];
+  const table = { k: 'box', h: 815.93, d: 0, w: 317 };
+  const labelled = [...head, { k: 'ev', n: 0 }, { k: 'ev', n: 1 }, { k: 'tl' }, { k: 'glue', a: 0 }, { k: 'glue', a: 0 }, table];
+  assert.deepEqual(tableBoxes(labelled, 9.96, 1), [labelled.length - 1]);
+  assert.deepEqual(tableBoxes([...head, { k: 'glue', a: 0 }, table], 9.96, 1), [head.length + 1], 'and with none, as before');
+  // a mark is no table: the photograph after it is still not taken for one
+  assert.equal(tableBoxes([...head, { k: 'ev', n: 0 }], 9.96, 1), null);
+  // set in the chain after a keystroke, the table that runs past the foot is split again
+  const text = '\\begin{longtblr}[caption={Replay matrix},label={tab:replay}]{colspec={lX[l]r}}a & b & c\\\\\n\\end{longtblr}';
+  const block = { id: 'table', text, galley: { h: itemsHeight(labelled), d: 0, items: labelled } };
+  const engine = { mode: 'structured', blocks: [block], geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['table', 175.25]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  assert.deepEqual([...engine.rescueQueue.entries()], [['table', 'table@175.25']]);
+  assert.equal(block.contextRescue, fnv1a(text));
+});
+
 // (Astra 22) A manual showing a table's source in a verbatim block opened no
 // table; split in isolation, its example moved to the next page and lost the
 // \small the body had set. Only what TeX executes opens a table.

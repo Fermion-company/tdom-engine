@@ -922,3 +922,25 @@ for (const [name, source, check] of [
     });
   });
 }
+
+// tex64-internal #148: a \label among a long table's options (cleveref)
+// leaves two page-style marks between tabularray's own mark and the table's
+// box. Set in the chain after an edit, the table was not found again and
+// stayed one box taller than its page (rescue-offsets.js tableBoxes).
+const labelledTable = (n) => doc(
+  '\\usepackage{tabularray}\n\\usepackage[pdftitle={T},pdfauthor={A},pdfsubject={S},pdfkeywords={K}]{hyperref}\n\\usepackage{cleveref}',
+  `\\section{First}\\label{sec:first}\nPARA-A \\filler{a}{8} AEND\n\n` +
+  `\\begin{longtblr}[caption={Replay matrix},label={tab:replay}]{colspec={lX[l]r},rowhead=1,hlines,vlines}\nID & Scenario & Cost\\\\\n` +
+  Array.from({ length: n }, (_, i) => `G${i + 1} & Scenario ${i + 1}X & ${i + 1}\\\\`).join('\n') +
+  `\n\\end{longtblr}\n\nPARA-C \\filler{c}{4} As \\cref{tab:replay} shows. ENDMARK`);
+
+test('a \\label\'led tabularray table grown past the foot of its page is split as LuaLaTeX splits it (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  await registerStages([['open', labelledTable(10)], ['grown', labelledTable(48)]], (stage, engine, pages, exact) => {
+    assert.equal(pages.length, exact.length, `${stage}: pages\n${dumpLines(pages)}`);
+    assert.deepEqual(samePages(pages, exact, ['PARA-C', 'ENDMARK']), [], `${stage}\n${dumpLines(pages)}`);
+    if (stage !== 'grown') return;
+    const pictures = tablePictures(engine);
+    assert.ok(pictures.length >= 2, `split across the page in isolation (${pictures.join(' ')})`);
+    assert.deepEqual(pictureMisses(engine, exact, ['Scenario1X', 'Scenario48X']), [], pictures.join(' '));
+  });
+});
