@@ -2732,6 +2732,10 @@ function tdom_furniture_prepare()
 end
 
 function tdom_report()
+  -- (always: it takes the observer off the callback)
+  local job_read = tdom_read_changes(JOB.read)
+  JOB.read = nil
+  if JOB.had_error then job_read = nil end
   if JOB.furnitureStarted then
     JOB.furnitureSeconds = (JOB.furnitureSeconds or 0) + furniture_clock() - JOB.furnitureStarted
   end
@@ -2902,6 +2906,7 @@ function tdom_report()
     closure = JOB.had_error and 'error' or 'native',
     closure_error = JOB.error,
     tdomSourceCatcodesSafe = JOB.sourceCatcodesSafe == true,
+    tdomRead = job_read,
     tdomActive = JOB.activeChars ~= '' and JOB.activeChars or nil,
     tdomMathMacros = not JOB.had_error and JOB.mathMacros or nil,
     -- the groups the block left open (+) or closed (-) of those it began
@@ -3675,6 +3680,7 @@ function tdom_wait()
           keystroke = keystroke,
           fontBase = handed_body and SPARE.base or font.max() }
         furniture.trackFolio = flags:find('F', 1, true) ~= nil
+        JOB.readWatch = flags:find('R', 1, true) ~= nil
         local watch = flags:match('W(%d+)')
         if watch then
           local started = furniture_clock()
@@ -4024,6 +4030,158 @@ local function input_lines(body)
   return lines
 end
 
+-- What TeX made of a job's own lines as it read them. The engine's gate
+-- finds in a block's source the calls that add paint at shipout
+-- (ship-paint.js): a call TeX read as a command makes the pages from there
+-- on wait for their exact paper. A call a book only shows is not one:
+--   * a callback rewrote the line before TeX saw it (KKluaverb makes the
+--     lines of \KKcodeS...\KKcodeE hex text there);
+--   * the line was read while no character of it was an escape character (a
+--     verbatim environment of the document's own), and the next line was
+--     fetched with the backslash still not one.
+-- Neither is guessed from a name: for the length of the job the function
+-- LuaTeX calls for process_input_buffer is one that calls the function it
+-- found there and notes, for each line of the body's own file, what that
+-- one returned and the catcodes of that moment. The list ltluatex keeps for
+-- the callback is not touched: a function added to it would be sorted with
+-- the others by the rules the document declares (declare_callback_rule),
+-- and could not see what a callback sorted behind it returns.
+-- Text read as characters can still be run later in the same job (a listing
+-- box that also sets its code): the job says whether it left the two paint
+-- hooks as it found them (`quiet`).
+-- Only for a job the engine asks it of (flag R: a source the gate read such
+-- a call in).
+-- (in a block of their own: the main chunk is near Lua's limit of locals)
+do
+local READ_CALLBACK = 'process_input_buffer'
+local READ_REPORT_MAX = 262144
+local PAINT_HOOKS = { 'shipout/background', 'shipout/foreground' }
+-- (the same three lists ship-paint.lua reads in the canonical compile)
+local function paint_hooks()
+  if token.get_macro('__hook ' .. PAINT_HOOKS[1]) == nil then return nil end
+  local held = {}
+  for _, name in ipairs(PAINT_HOOKS) do
+    held[#held + 1] = token.get_macro('__hook ' .. name) or ''
+    held[#held + 1] = token.get_macro('__hook_toplevel ' .. name) or ''
+    held[#held + 1] = token.get_macro('__hook_next ' .. name) or ''
+  end
+  return table.concat(held, '\0')
+end
+local function no_escape_in(line)
+  local ok, found = pcall(function()
+    for _, c in utf8.codes(line) do
+      if tex.getcatcode(c) == 0 then return true end
+    end
+    return false
+  end)
+  return ok and not found
+end
+-- LuaTeX's own callback.register. ltluatex keeps it to itself and leaves in
+-- its place a function that raises an error; luatexbase.uninstall puts it
+-- back (and drops the global `luatexbase`), so it is read from there once
+-- and both are set back as they were before anything else runs.
+local engine_register = nil
+local function register_of_engine()
+  if engine_register == nil then
+    engine_register = false
+    local kernel, guard = luatexbase, callback.register
+    if type(kernel) == 'table' and type(kernel.uninstall) == 'function' and callback.find then
+      local ok = pcall(kernel.uninstall)
+      local found = callback.register
+      callback.register = guard
+      luatexbase = kernel
+      if ok and type(found) == 'function' and found ~= guard then engine_register = found end
+    end
+  end
+  return engine_register or nil
+end
+-- The observation a job has not taken off yet.
+local watching = nil
+local function unwatch()
+  local read = watching
+  watching = nil
+  if not read then return false end
+  -- (from here on it only hands the line on, wherever it is still called)
+  read.done = true
+  -- (a function added to an empty list, or the last one removed, in the
+  -- job: ltluatex has registered its own since, and that one stays)
+  if callback.find(READ_CALLBACK) ~= read.watch then return false end
+  -- (callback.register says a failure by what it returns)
+  local ok, id = pcall(read.register, READ_CALLBACK, read.inner)
+  return ok and id ~= nil and callback.find(READ_CALLBACK) ~= read.watch
+end
+function tdom_read_observe(body, file)
+  unwatch()
+  local register = register_of_engine()
+  if not register then return nil end
+  local lines, count = {}, 0
+  for line in (body .. '\n'):gmatch('(.-)\n') do
+    count = count + 1
+    lines[count] = line
+  end
+  local inner = callback.find(READ_CALLBACK)
+  local read = { lines = lines, count = count, name = file:match('[^/]+$'), n = 0, final = {}, plain = {}, bare = {},
+    paint = paint_hooks(), register = register, inner = inner or nil }
+  read.watch = function(line)
+    local out = nil
+    if inner then out = inner(line) end
+    local at = not read.done and status.filename
+    if at and at:sub(-#read.name) == read.name then
+      local n = read.n + 1
+      read.n = n
+      -- (nil: the callbacks left the line as TeX fetched it)
+      if out ~= nil and out ~= line then
+        if type(out) == 'string' then read.final[n] = out else read.odd = true end
+      end
+      if tex.getcatcode(92) ~= 0 then
+        read.bare[n] = true
+        local text = type(out) == 'string' and out or line
+        if text and text:find('\\', 1, true) and no_escape_in(text) then read.plain[n] = true end
+      end
+    end
+    return out
+  end
+  local ok, id = pcall(register, READ_CALLBACK, read.watch)
+  if not ok or id == nil then return nil end
+  watching = read
+  return read
+end
+-- What the job's lines were read as: `changed`, the lines a callback
+-- rewrote ({ line number in the body, written, read } each); `literal`, the
+-- runs of lines read as characters ({ first, last } each); `quiet`, whether
+-- the paint hooks are as the job found them. Nil when there is neither kind
+-- of line, or when the count is not to be trusted (the callback registered
+-- anew in the job, a file not read to its end, a callback that returned
+-- something that is not a line, text that is not UTF-8, more than the
+-- report carries): the engine then judges the block by its source.
+function tdom_read_changes(read)
+  if not read then return nil end
+  local held = watching == read and unwatch()
+  if not held or read.odd or read.n ~= read.count then return nil end
+  local changed, literal, size = {}, {}, 0
+  for i = 1, read.count do
+    local written, final = read.lines[i], read.final[i]
+    if final ~= nil then
+      if not utf8.len(final) or not utf8.len(written) then return nil end
+      size = size + #final + #written
+      if size > READ_REPORT_MAX then return nil end
+      changed[#changed + 1] = { i, written, final }
+    end
+    if read.plain[i] and read.bare[i + 1] then
+      local run = literal[#literal]
+      if run and run[2] == i - 1 then run[2] = i else literal[#literal + 1] = { i, i } end
+    end
+  end
+  if #changed == 0 and #literal == 0 then return nil end
+  local now = paint_hooks()
+  return {
+    changed = #changed > 0 and changed or nil,
+    literal = #literal > 0 and literal or nil,
+    quiet = read.paint ~= nil and now == read.paint,
+  }
+end
+end
+
 -- The body of a job, read by TeX from a file of its own, line by line, as
 -- it reads the document: each line meets process_input_buffer as it is
 -- read, after the commands before it have run. A callback that a command of
@@ -4241,6 +4399,7 @@ function inject_job(body, ship)
     JOB.env0 = token.get_macro('@currenvir')
   end
   local input = tdom_body_input(body)
+  if input and not ship and JOB.readWatch then JOB.read = tdom_read_observe(body, TDOM_BODY_FILE) end
   -- (the file's last line ends the body as the document's line does; the
   -- \par after it must stand on the same line as the cleanup, or the end of
   -- that line would add a space to the paragraph)
