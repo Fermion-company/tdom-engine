@@ -91,6 +91,8 @@ client は page ごとに次を比べる。
 
 使える shipped page が cold canonical より新しければ、`/ship/:n.svg?g=<gen>&r=<srcRev>` を page overlay に使う。
 
+一つの版のページをまとめて差し替えるとき（SSE `ship-wave`、`web/app.js` の `tryCommitShipWaveBatch`）は、全ページの画像を載せてから、各ページの層を決め直し（`updateCanonState`）、最後に読者の位置を戻す。決め直さなかった間は、波のページは次の canonical compile まで仮の層を上に出したままだった（18 ページの文書で、最後の打鍵から正確な画像まで 16.5 s。決め直すと 1.7 s。tex64-internal #148）。回帰テストは `tests/ship-wave-real.test.js`（製品と同じ設定の server と Live の iframe。host の checkout の隣で手で走らせる）。
+
 ## 11.10 テスト
 
 `tests/shipping.test.js` は 3 件である。

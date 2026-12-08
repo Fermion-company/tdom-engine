@@ -4706,7 +4706,15 @@ function tryCommitShipWaveBatch(batch) {
   window.clearTimeout(batch.cutoffTimer);
   // (the reader's place: its line on the new pages when stageShipViewAnchor found it in time)
   const viewAnchor = captureViewAnchor();
-  for (const [, entry] of [...batch.expected].sort((a, b) => a[0] - b[0])) entry.apply();
+  const committed = [...batch.expected].sort((a, b) => a[0] - b[0]);
+  for (const [, entry] of committed) entry.apply();
+  // Each page's layer is decided again now that its image is the wave's, as
+  // the single-page commit does (queueCanonicalImageSwap publish): mounted
+  // without it, the wave's pages kept their provisional layer on top until
+  // the next canonical compile (13-17 s after a short edit: tex64-internal
+  // #148). All of the wave's images are in before the first page is decided,
+  // and the reader's place is put back after the last.
+  for (const [page] of committed) updateCanonState(page);
   restoreCanonicalViewAnchor(viewAnchor, batch.viewStage ?? null);
   directEditClickEpoch++;
   fulfillCanonicalDisplay();
