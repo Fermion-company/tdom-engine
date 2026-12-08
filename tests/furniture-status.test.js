@@ -160,6 +160,32 @@ test('what cannot be read as text proves nothing', async () => {
   for (const tpl of ['a', 'b', 'c', 'd']) assert.equal(startProved(print, tpl), false, tpl);
 });
 
+test('a band that holds the runs\' letters and more is not read as other letters', async () => {
+  // (a stamp every page carries in its head margin, a box the runs leave out)
+  const stamped = sheet(['Alpha lesson'], '1');
+  stamped.paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('CONFIDENTIAL', 300, 40), word('Sheet', 272, 689), word('1', 302, 689)];
+  const other = sheet(['Draft'], '2');
+  other.paper = [word('Spring', 72, 84), word('CONFIDENTIAL', 300, 40), word('Sheet', 272, 689), word('2', 302, 689)];
+  const { engine, land } = boundEngine([stamped, other], ['odd', 'even']);
+  land();
+  const print = await settled(engine);
+  assert.equal(print.pages.get(1).h, null, 'the runs\' letters are all on the paper: unproved, not known to differ');
+  assert.equal(print.pages.get(2).h, false, '"Draft" prints letters "Spring CONFIDENTIAL" does not hold');
+  assert.equal(startProved(print, 'odd'), false);
+});
+
+test('the reading says whether the paper\'s foot holds the folio the page would draw without its entry', async () => {
+  const sheets = [sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2')];
+  sheets[1].paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('Sheet', 272, 689), word('viii', 302, 689)];
+  const { engine, binding, land } = boundEngine(sheets, ['odd', 'even']);
+  binding.pages.get(1).spec = { tpl: 'odd', folio: 1, fmt: 'arabic' };
+  binding.pages.get(2).spec = { tpl: 'even', folio: 2, fmt: 'arabic' };
+  land();
+  const print = await settled(engine);
+  assert.deepEqual([print.pages.get(1).folio, print.pages.get(1).folioOnPaper], ['1', true]);
+  assert.deepEqual([print.pages.get(2).folio, print.pages.get(2).folioOnPaper], ['2', false], '"2" under "Sheet viii"');
+});
+
 test('a head of several lines is read line by line, each from the left', async () => {
   const two = sheet(['Alpha lesson'], '1');
   // (the runs: the right part first, then a second line; the paper's words in pdftotext's own order)
@@ -376,11 +402,14 @@ test('a head with a rule stays on every sheet at every key typed in the running 
 });
 
 // (audit of #139) Where the runs job cannot stand in the page's place, its
-// runs print other letters than the paper: "Sheet 1" for a folio set before
-// the body begins, the head without the box it only uses, \jobname as the
-// resident has it, the head macro as it is outside the group a page break
-// falls in. The leading sheets, which have no observation of their own, then
-// keep the provisional folio, as before; they never draw those runs.
+// runs do not print the paper: "Sheet 1" for a folio set before the body
+// begins, the head without the box it only uses, \jobname as the resident
+// has it, the head macro as it is outside the group a page break falls in.
+// The leading sheets, which have no observation of their own, then stay as
+// uncertain as before; they never draw those runs. Where the runs print a
+// letter the paper does not hold (`known`: all but the box, whose letters
+// the paper holds too), no sheet draws them, nor a provisional folio the
+// paper's foot does not hold.
 const firstGroup = String.raw`\documentclass{article}
 \usepackage{fancyhdr}
 \pagestyle{fancy}
@@ -396,24 +425,26 @@ ${lorem('b', 20)} TYPEHERE ${lorem('c', 10)}
 ${lorem('d', 40)}
 \end{document}
 `;
+const folioOn = (engine, n) => (engine.getDisplayLists()[n - 1]?.commands ?? []).filter((c) => c.op === 'folio').map((c) => c.text).join(',');
 const unprintable = [
-  ['a folio set before the body begins', ruled('\\setcounter{page}{7}\n'), 'f', (text) => /^Sheet[123]$/.test(text)],
+  ['a folio set before the body begins', ruled('\\setcounter{page}{7}\n'), 'f', (text, n, folio) => /^Sheet[123]$/.test(text) || /^[123]$/.test(folio), true],
   ['a box the head only uses', ruled('\\newsavebox{\\headbox}\n\\fancyhead[R]{Report \\usebox{\\headbox}}\n')
     .replace('\\section{Alpha lesson}', '\\sbox{\\headbox}{BOXTEXT}\n\\section{Alpha lesson}'), 'h',
-  (text) => text.includes('Report') && !text.includes('BOXTEXT')],
-  ['\\jobname', ruled('\\fancyhead[R]{File \\jobname}\n'), 'h', (text) => text.includes('File') && !text.includes('canon')],
-  ['a head macro redefined inside a group a page break falls in', firstGroup, 'h', (text, n) => n === 1 && text.includes('Draft')],
+  (text) => text.includes('Report') && !text.includes('BOXTEXT'), false],
+  ['\\jobname', ruled('\\fancyhead[R]{File \\jobname}\n'), 'h', (text) => text.includes('File') && !text.includes('canon'), true],
+  ['a head macro redefined inside a group a page break falls in', firstGroup, 'h', (text, n) => n === 1 && text.includes('Draft'), true],
 ];
-for (const [name, text, which, wrong] of unprintable) {
-  test(`the leading sheets draw no runs the paper does not print: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+for (const [name, text, which, wrong, known] of unprintable) {
+  test(`no sheet draws runs known not to be the paper's: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
     const { engine } = await openWithHead(t, text);
     const print = await paperRead(engine);
-    assert.ok([...print.pages.values()].some((v) => v[which] === false), 'the runs job prints other letters than the paper');
+    assert.ok([...print.pages.values()].some((v) => (known ? v[which] === false : v[which] !== true)), 'the runs job does not print the paper');
     const check = (when) => {
-      for (const { number: n } of engine.pages.slice(0, -1)) {
+      for (const { number: n } of known ? engine.pages : engine.pages.slice(0, -1)) {
         const drawn = printed(engine, n, which);
-        t.diagnostic(`${when}: sheet ${n} "${drawn}"`);
-        assert.ok(!wrong(drawn, n), `${when}, sheet ${n} draws "${drawn}"`);
+        const folio = folioOn(engine, n);
+        t.diagnostic(`${when}: sheet ${n} "${drawn}"${folio ? ` folio ${folio}` : ''}`);
+        assert.ok(!wrong(drawn, n, folio), `${when}, sheet ${n} draws "${drawn}"${folio ? ` and the folio ${folio}` : ''}`);
       }
     };
     let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
@@ -431,6 +462,39 @@ for (const [name, text, which, wrong] of unprintable) {
   });
 }
 
+// A sheet with an observation of its own drew the runs whatever they
+// printed: the head macro as it is outside the group, on the sheet the group
+// begins after a \newpage ("Draft" where the paper prints "Spring"), at
+// every key. Read against the paper, that sheet's head draws nothing; the
+// other sheets keep theirs.
+const laterGroup = firstGroup.replace('{\\def\\editionname{Spring}', `${lorem('z', 12)}\n\n\\newpage\n\n{\\def\\editionname{Spring}`);
+test('a sheet whose runs printed other letters than its paper draws no runs there', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
+  const { drain } = await import('../tools/harness.mjs');
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-known-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await engine.open(laterGroup);
+  await drain(engine, 600_000);
+  await exactPaper(engine);
+  const print = await paperRead(engine);
+  assert.equal(print.pages.get(2).h, false, 'sheet 2: the runs print "Draft", the paper "Spring"');
+  let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+  for (const ch of 'xy') {
+    await engine.edit(at, at, ch);
+    at++;
+    assert.equal(printed(engine, 2), '', `after "${ch}", sheet 2 draws no head of its own`);
+    assert.equal(printed(engine, 2, 'f'), 'Sheet2', 'its foot is the paper\'s and stays');
+    assert.equal(printed(engine, 1), 'Draft', 'sheet 1 keeps its head');
+    assert.equal(printed(engine, 3), 'Draft', 'sheet 3 keeps its head');
+    await sleep(1200);
+    assert.equal(printed(engine, 2), '', 'nor with the runs of the typed source');
+  }
+});
+
 // What was proved is the root's: a folio set in the preamble after the
 // reading makes "Sheet 1" the wrong foot, and the leading sheets stop drawing
 // it with the edit, before any paper of the new preamble has been read.
@@ -441,8 +505,9 @@ test('the leading sheets stop drawing their runs when the preamble changes', { s
   await engine.edit(at, at, 'x');
   assert.equal(printed(engine, 1, 'f'), 'Sheet1', 'proved, the leading sheet draws its foot');
   const pre = engine.getSource().indexOf('\\fancyfoot[C]');
+  let sheets = () => engine.pages.slice(0, -1);
   const check = (when) => {
-    for (const { number: n } of engine.pages.slice(0, -1)) {
+    for (const { number: n } of sheets()) {
       const drawn = printed(engine, n, 'f');
       t.diagnostic(`${when}: sheet ${n} "${drawn}"`);
       assert.ok(!/^Sheet[123]$/.test(drawn), `${when}, sheet ${n} draws "${drawn}"`);
@@ -453,6 +518,8 @@ test('the leading sheets stop drawing their runs when the preamble changes', { s
   await exactPaper(engine);
   const print = await paperRead(engine);
   assert.ok([...print.pages.values()].every((v) => v.f === false), 'the paper numbers its sheets from 7');
+  // (read against that paper, the last sheet's own "Sheet 3" is known not to be it)
+  sheets = () => engine.pages;
   check('with the exact paper of the new preamble');
   at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
   await engine.edit(at, at, 'y');

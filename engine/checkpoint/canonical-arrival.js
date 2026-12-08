@@ -461,15 +461,19 @@ function fillFingerprints(engine, binding, map, geo) {
 // specs alone: the map of any source of that layout is that layout's) and
 // the words pdftotext finds in the page's two bands. Per slot, a page's runs
 // print the paper's letters and digits in the paper's order (true), print
-// other letters (false), or cannot be told (null: a glyph neither side
-// names, art, the same letters in another order).
+// a letter the band does not hold (false), or cannot be told (null: a glyph
+// neither side names, art, a band that holds the runs' letters and more).
 //
 // What follows from it for the pages of later sources: a template
 // (page-metadata.js pageSpecs `tpl`) all of whose pages printed the paper,
 // head and foot, is proved, and its leading sheets, those before the first
 // observation of the body's state, then stand on the body's start
 // (startProved). Unproved, they are as uncertain as before, and draw the
-// provisional folio. `engine.hfPrint` holds the latest generation's reading,
+// provisional folio. A page whose own runs printed a letter its paper does
+// not hold draws no runs in that slot while it keeps the template
+// (printsOtherwise): the runs of the next source would print it again. Nor
+// does a page draw a provisional folio its paper's foot does not hold
+// (folioOffPaper). `engine.hfPrint` holds the latest generation's reading,
 // for the root and geometry it was made with.
 
 const PRINT_UNNAMED = /[\p{Co}\p{Cn}\p{Cc}\uFFFD]/u;
@@ -527,15 +531,33 @@ function bandPrint(words, band) {
   return printOrder(parts);
 }
 
+/** Whether every letter of `runs` is one of the band's, each as often. */
+function lettersOnPaper(runs, paper) {
+  const left = new Map();
+  for (const ch of paper) left.set(ch, (left.get(ch) ?? 0) + 1);
+  for (const ch of runs) {
+    const n = left.get(ch) ?? 0;
+    if (!n) return false;
+    left.set(ch, n - 1);
+  }
+  return true;
+}
+
 function printVerdict(runs, paper) {
   if (typeof runs !== 'string' || typeof paper !== 'string') return null;
   if (runs === paper) return true;
-  // (the same letters in another order: a head of several lines, a table)
-  return [...runs].sort().join('') === [...paper].sort().join('') ? null : false;
+  // Other letters: the runs print one the band does not hold. A band that
+  // holds the runs' letters and more may hold what is not the slot's (a
+  // stamp every page carries in its margin, the last line of an overfull
+  // page), or the same letters in another order (a head of several lines).
+  return lettersOnPaper(runs, paper) ? null : false;
 }
 
-const sameVerdicts = (a, b) => a.size === b.size &&
-  [...a].every(([key, value]) => b.get(key)?.h === value.h && b.get(key)?.f === value.f && b.get(key)?.tpl === value.tpl);
+const sameVerdicts = (a, b) => a.size === b.size && [...a].every(([key, value]) => {
+  const other = b.get(key);
+  return !!other && other.h === value.h && other.f === value.f && other.tpl === value.tpl &&
+    other.folio === value.folio && other.folioOnPaper === value.folioOnPaper;
+});
 
 /** F8: the runs of the binding's layout (`map`, the runs job of a source of
  * that layout), read once against the generation's paper. */
@@ -567,9 +589,15 @@ async function provePrint(engine, binding, { order, runs, bands, geometry }) {
     const page = { tpl };
     const template = templates.get(tpl) ?? { h: true, f: true };
     for (const which of ['h', 'f']) {
-      page[which] = printVerdict(runs.get(n)?.[which], bandPrint(words[n - 1], bands[which]));
+      const paper = bandPrint(words[n - 1], bands[which]);
+      page[which] = printVerdict(runs.get(n)?.[which], paper);
       // (proved: every page of the template printed the paper)
       if (page[which] !== true) template[which] = false;
+      // (the folio the page would draw without its entry, and whether the paper's foot holds it)
+      if (which === 'f' && typeof paper === 'string' && Number.isInteger(rec.spec.folio)) {
+        page.folio = formatFolio(rec.spec.folio, rec.spec.fmt);
+        page.folioOnPaper = lettersOnPaper(printLetters(page.folio), paper);
+      }
     }
     pages.set(n, page);
     templates.set(tpl, template);
@@ -610,6 +638,21 @@ export function printReading(engine) {
 export function startProved(print, tpl) {
   const template = print?.templates.get(tpl);
   return !!template && template.h === true && template.f === true;
+}
+
+/** F8 for a page's own runs, slot by slot (both when none is named): the
+ * page printed a letter its paper does not hold, in the template it still
+ * has. */
+function printsOtherwise(engine, page, spec, which) {
+  const read = printReading(engine)?.pages.get(page.number);
+  return !!read && read.tpl === spec.tpl && (which ? [which] : ['h', 'f']).some((slot) => read[slot] === false);
+}
+
+/** F8 for the provisional folio: the page's paper did not hold this folio
+ * in its foot (a folio set before the body began: "1" under "Sheet iv"). */
+function folioOffPaper(engine, page, spec, folio) {
+  const read = printReading(engine)?.pages.get(page.number);
+  return !!read && read.tpl === spec.tpl && read.folio === folio && read.folioOnPaper === false;
 }
 
 /**
@@ -1060,6 +1103,7 @@ export function entryShown(engine, page, which = null) {
   if (!now) return false;
   const reads = entryReads(engine.hf?.get(page.number));
   if (!slotsEstablished(engine, now, reads, which)) return false;
+  if (printsOtherwise(engine, page, now, which)) return false;
   if (runsCurrent(engine, page)) return true;
   const made = engine.hfIdentity;
   if (!made || made.root !== rootKey(engine) || made.geometry !== geometryKey(engine.geometry)) return false;
@@ -1111,8 +1155,10 @@ export function provisionalFolio(engine, page) {
   if (page.number >= folioUnknownFrom(engine)) return false;
   const spec = notedSpec(engine, page);
   if (!spec) return true;
+  if (spec.style === 'empty' || spec.fl === 'p') return false;
   // (what TeX numbers the page: its spec's folio in its format, F7)
-  return spec.style !== 'empty' && spec.fl !== 'p' ? formatFolio(spec.folio, spec.fmt) : false;
+  const folio = formatFolio(spec.folio, spec.fmt);
+  return folioOffPaper(engine, page, spec, folio) ? false : folio;
 }
 
 /**
