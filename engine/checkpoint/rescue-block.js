@@ -1,3 +1,4 @@
+import { withStateDefs } from './def-watch.js';
 import { splitForRoomsRejected } from './iso-result.js';
 import { compileOffset, compileRooms, compileShort, opensOnFreshPage, sameShort } from './util/galley.js';
 
@@ -36,7 +37,7 @@ export async function rescueBlock(engine, idx, why, callbacks) {
       // guarantees the final pixels), seed the continuation checkpoint
       // from the stale exit state so the chain stays consistent, and let
       // the exact compile land asynchronously.
-      await jobBlock(idx, {
+      const stateJob = await jobBlock(idx, {
         id: block.id + '@state',
         body: stateJobBody({ state: block.galley.state, labels: block.galley.labels ?? [] }),
       });
@@ -57,7 +58,7 @@ export async function rescueBlock(engine, idx, why, callbacks) {
       delete kept.tdomColdPreview; // the held copy is no longer a preview (docs/10 §10.4b)
       delete kept.tdomEarlyRender; // nor rendered for its text
       delete kept.tdomRenderPrelude;
-      return kept;
+      return withStateDefs(kept, stateJob);
     }
     // A boot walk with the fork runners up compiles a first-ever rescue
     // right here, within its compile-time budget (bootIsoCompile returns
@@ -85,8 +86,8 @@ export async function rescueBlock(engine, idx, why, callbacks) {
     return brokenBlockGalley(idx, false);
   }
   // continuation checkpoint carrying the isolated run's exact exit state
-  await jobBlock(idx, { id: block.id + '@state', body: stateJobBody(iso) });
-  return isoGalley(iso);
+  const stateJob = await jobBlock(idx, { id: block.id + '@state', body: stateJobBody(iso) });
+  return withStateDefs(isoGalley(iso), stateJob);
 }
 
 /** The galley an isolated compile result adopts as (its chunks included). */

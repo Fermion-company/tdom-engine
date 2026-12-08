@@ -4,6 +4,7 @@ import path from 'node:path';
 import { resolvedInGalley } from './util/galley.js';
 import { endWalkRetain } from './walk-preemption.js';
 import { releasesHeld } from './name-run.js';
+import { defsMoved } from './def-watch.js';
 
 /**
  * The deferred chain pass. 'settle': re-typeset forward from the stop
@@ -212,7 +213,7 @@ export async function runChainPass(engine, callbacks) {
         engine.progress = { phase: 'chain', at: j + 1, total: engine.blocks.length };
         const block = engine.blocks[j];
         // a cold preview is no witness of the block's own typeset (docs/10 §10.4b)
-        const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash, state: block.stateVec, hadGalley: !!block.galley };
+        const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash, state: block.stateVec, defs: block.defSig, hadGalley: !!block.galley };
         const held = block.galley;
         let galley;
         try {
@@ -230,6 +231,9 @@ export async function runChainPass(engine, callbacks) {
         // exit state does not show (name-run.js releasesHeld)
         if (releasesHeld(held, galley)) work.heldReleased = true;
         adoptGalley(block, galley);
+        // and one after which a watched name holds something else
+        // (def-watch.js): a settle goes on to the end as a rebuild does
+        if (defsMoved(before.defs, block.defSig)) work.heldReleased = true;
         for (const l of galley.labels ?? []) {
           if (engine.labelTable.get(l.k) !== l.v) {
             work.labels.add(l.k);

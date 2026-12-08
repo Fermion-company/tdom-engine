@@ -139,6 +139,8 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
   // paragraph state. Column fields deliberately sit BEFORE the final three
   // locals so existing tail readers keep their stable offsets.
   block.stateVec = exitStateVec(galley, counters);
+  // what the watched names held at its end (def-watch.js; null: not known)
+  block.defSig = galley.defs ?? null;
   block.gfx = !!galley.gfx;
   // fonts were registered by #normalizeGalleyFonts BEFORE the fidelity
   // gate reads their tiers

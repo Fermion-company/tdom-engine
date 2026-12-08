@@ -177,7 +177,7 @@ test('multi-locus: a real state ripple must cross clean blocks before skipping',
 
 // 20 blocks of which `removed` are gone and `edited` changed, the walk's
 // callbacks as in multiLocusFixture, and only `held` old boundaries resident
-function removalFixture({ removed, edited = [], held = null }) {
+function removalFixture({ removed, edited = [], held = null, watch = [] }) {
   const oldBlocks = Array.from({ length: 20 }, (_, index) => ({
     id: `b${index}`, text: `Paragraph ${index}.`, hash: `h${index}`,
     start: index * 100, end: index * 100 + 99,
@@ -194,7 +194,8 @@ function removalFixture({ removed, edited = [], held = null }) {
   const engine = { blocks: diff.blocks, ...preserved, pages: [], previewPolicy: 'structured',
     coldDirty: new Set(), pendingChain: null, chunks: new Map(), maxCheckpoints: 8,
     labelTable: new Map(), hrefTable: new Map(), labelCount: new Map(), vanishedLabels: new Set(),
-    refIndex: new Map(), tocHash: 'toc', foregroundRenderIds: new Set(diff.dirty), diagnostics: [] };
+    refIndex: new Map(), tocHash: 'toc', foregroundRenderIds: new Set(diff.dirty), diagnostics: [],
+    defWatch: watch };
   const visited = [];
   const queued = [];
   const galleyOf = (block) => ({ ...block.galley, hash: block.galleyHash, stateVec: block.stateVec });
@@ -251,6 +252,104 @@ test('a removal after another change: the walk goes on to the block that follows
   await runUpdateTypesetPhase(run.engine, run.options);
   assert.deepEqual(run.visited, ['b2', 'b3', 'b10']);
   assert.equal(run.engine._typesetResult.verdict, 'clean');
+});
+
+test('a block after which a watched name holds something else leaves the blocks after it to a rebuild', async () => {
+  // the edited block reproduces its galley and exit state, the digest of the
+  // watched names moved (def-watch.js)
+  const sameGalley = (run, defsOf) => {
+    for (const block of run.engine.blocks) block.defSig = 'w:before';
+    run.options.callbacks.typesetBlock = async (index) => {
+      const block = run.engine.blocks[index];
+      run.visited.push(block.id);
+      run.engine.checkpoints.set(index + 1, { send() {} });
+      return { ...block.galley, hash: block.galleyHash, stateVec: block.stateVec, defs: defsOf(block.id) };
+    };
+  };
+  const watch = ['attachment'];
+  let run = removalFixture({ removed: [], edited: [5], watch });
+  sameGalley(run, (id) => (id === 'b5' ? 'w:after' : 'w:before'));
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b5', 'b6']);
+  assert.equal(run.engine._typesetResult.verdict, 'leak');
+  assert.deepEqual(run.queued, [['rebuild', 7]]);
+  assert.deepEqual([...run.engine.checkpoints.keys()].filter((index) => index > 7), [], 'the boundaries after the stop are gone');
+  // the same digest: the walk stops on the edited block, as before
+  run = removalFixture({ removed: [], edited: [5], watch });
+  sameGalley(run, () => 'w:before');
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b5']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+  assert.deepEqual(run.queued, []);
+  // a digest of another list of names proves nothing
+  run = removalFixture({ removed: [], edited: [5], watch });
+  sameGalley(run, (id) => (id === 'b5' ? 'v:after' : 'w:before'));
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+  // no digest for the edited block while names are watched: not known to be the same
+  run = removalFixture({ removed: [], edited: [5], watch });
+  sameGalley(run, (id) => (id === 'b5' ? undefined : 'w:before'));
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.equal(run.engine._typesetResult.verdict, 'leak');
+  // nothing watched: a block reports no digest and the walk stops as before
+  run = removalFixture({ removed: [], edited: [5] });
+  run.options.callbacks.typesetBlock = async (index) => {
+    const block = run.engine.blocks[index];
+    run.visited.push(block.id);
+    return { ...block.galley, hash: block.galleyHash, stateVec: block.stateVec };
+  };
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b5']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+  // the block after removed ones, read in the state before them
+  run = removalFixture({ removed: [9], watch });
+  sameGalley(run, (id) => (id === 'b10' ? 'w:after' : 'w:before'));
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'leak');
+  assert.deepEqual(run.queued, [['rebuild', 10]]);
+  // ... and that block has no digest to compare (it never had one): the
+  // blocks after it are not known to have been typeset in this state
+  run = removalFixture({ removed: [9], watch });
+  sameGalley(run, (id) => (id === 'b10' ? undefined : 'w:before'));
+  run.engine.blocks[9].defSig = null;
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'leak');
+  // the same digest before and after: the removed block left nothing
+  run = removalFixture({ removed: [9], watch });
+  sameGalley(run, () => 'w:before');
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+});
+
+test('a block edited and the ones after it removed: the block that follows them is typeset again', async () => {
+  // (one changed region that lost more blocks than it got. The edited block
+  // reproduces its galley and exit state; the removed ones stood between it
+  // and the block that follows)
+  const run = removalFixture({ removed: [9, 10], edited: [8] });
+  assert.deepEqual(run.diff.bounds.removals, [{ at: 9, oldFrom: 9, oldTo: 11, pure: false }]);
+  run.options.callbacks.typesetBlock = async (index) => {
+    const block = run.engine.blocks[index];
+    run.visited.push(block.id);
+    run.engine.checkpoints.set(index + 1, { send() {} });
+    return { ...block.galley, hash: block.galleyHash, stateVec: block.stateVec };
+  };
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b8', 'b11']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+});
+
+test('a walk that stops for a waiting keystroke leaves the block after removed ones to its resume', async () => {
+  const run = removalFixture({ removed: [9], held: [0, 15] });
+  run.options.coldBudgetMs = 1000;
+  run.engine.keystrokePending = 1;
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, []);
+  assert.equal(run.engine._typesetResult.verdict, 'cold');
+  assert.deepEqual([...run.engine.coldDirty], ['b10']);
+  assert.deepEqual(run.queued, [['cold', 0]]);
 });
 
 test('multi-locus native edits drain to a fresh engine after an intervening keystroke', opts, async () => {

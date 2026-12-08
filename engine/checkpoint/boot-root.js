@@ -4,6 +4,8 @@ import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { fnv1a } from '../hash.js';
 import { scanCounterDefs, texErrorFrom } from './util/tex.js';
+import { scanDefWatch } from './def-watch.js';
+import { projectPackageText } from './rescue-classifier.js';
 import { withProjectInputs } from '../project-inputs.js';
 
 export async function bootRoot(
@@ -44,6 +46,8 @@ export async function bootRoot(
   const bounds = documentBounds(text);
   const preamble = text.slice(bounds.preamble.start, bounds.preamble.end);
   engine.counters = [...baseCounters, ...scanCounterDefs(preamble)];
+  // the names every job of this root reports a digest of (def-watch.js)
+  engine.defWatch = scanDefWatch(preamble + '\n' + projectPackageText(preamble, engine));
   // the declarations every checkpoint of this root holds (preamble-patch.js)
   engine.bootPreamble = preamble;
   engine.bootPreHash = fnv1a(preamble);

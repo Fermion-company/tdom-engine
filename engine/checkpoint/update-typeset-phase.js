@@ -7,6 +7,7 @@ import { push2, resolvedInGalley, vecLocalsEqual } from './util/galley.js';
 import { canDeferPlainVerification, sameClearpageContinuation } from './plain-preview.js';
 import { chunkTargets } from './chunk-targets.js';
 import { releasesHeld } from './name-run.js';
+import { defsMoved } from './def-watch.js';
 
 export async function runUpdateTypesetPhase(engine, {
   oldBlocks,
@@ -101,6 +102,8 @@ export async function runUpdateTypesetPhase(engine, {
   // tex64-internal #151).
   const removedAt = new Set((diff.bounds?.removedAt ?? []).filter((k) => k < engine.blocks.length));
   for (const k of removedAt) lastDirty = Math.max(lastDirty, k);
+  // names the document's definitions assign are watched (def-watch.js)
+  const watched = (engine.defWatch?.length ?? 0) > 0;
   // The page swaps atomically. A clean galley below the edited box is not
   // a usable stopping point while later exact pixels on that page are cold.
   let firstDisplay = firstDirty;
@@ -279,7 +282,7 @@ export async function runUpdateTypesetPhase(engine, {
     const block = engine.blocks[i];
     // a cold preview is no witness of the block's own typeset (§10.4b)
     const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash,
-      state: block.stateVec, hadGalley: !!block.galley, galley: block.galley };
+      state: block.stateVec, defs: block.defSig, hadGalley: !!block.galley, galley: block.galley };
     // The edited source block carries the old galley but not its closure;
     // that certificate was checked on oldBlocks before the walk.
     const plainBefore = plainPreviewAdmission?.blockId === block.id &&
@@ -294,6 +297,20 @@ export async function runUpdateTypesetPhase(engine, {
     const wasClean = before.hadGalley && !dirtySource.has(block.id);
     if (!wasClean) typesetDirty = true;
     adoptGalley(block, galley);
+    // A name the document's definitions assign holds something else after
+    // this block than it did (def-watch.js): the blocks after it were
+    // typeset with the old value, which neither the galley nor the exit
+    // state shows. As for a released version: the walk does not stop on a
+    // reproduced galley, and the rebuild takes the blocks after its stop.
+    // A new block is compared with the block before it (what the block
+    // after it was typeset with). Where the comparison cannot be made (a
+    // side without a digest) for a block whose text or input changed, the
+    // names are taken to have moved.
+    if (!released && watched) {
+      const was = before.hadGalley ? before.defs : (i > 0 ? engine.blocks[i - 1].defSig : null);
+      if (defsMoved(was, block.defSig)) released = true;
+      else if ((!wasClean || removedAt.has(i)) && !(was && block.defSig)) released = true;
+    }
     // track label movements
     for (const l of galley.labels ?? []) {
       if (engine.labelTable.get(l.k) !== l.v) {
@@ -439,8 +456,10 @@ export async function runUpdateTypesetPhase(engine, {
       // on the block, so the walk that typesets it natively compares against
       // what they assumed and carries a moved counter on (§10.4).
       const exitState = preview.block.stateVec;
+      const exitDefs = preview.block.defSig;
       adoptGalley(preview.block, galley);
       preview.block.stateVec = exitState;
+      preview.block.defSig = exitDefs;
       if (!dirtyBlocks.includes(preview.block.id)) dirtyBlocks.push(preview.block.id);
       engine.coldPreviews = (engine.coldPreviews ?? 0) + 1;
       preview.adopted = true;
@@ -456,7 +475,8 @@ export async function runUpdateTypesetPhase(engine, {
     const pending = [];
     for (let k = fgStop; k < engine.blocks.length; k++) {
       const block = engine.blocks[k];
-      if (dirtySource.has(block.id) || !block.galley) pending.push(block.id);
+      // (the block after removed ones: its galley predates its input)
+      if (dirtySource.has(block.id) || !block.galley || removedAt.has(k)) pending.push(block.id);
     }
     for (const id of pending) engine.coldDirty.add(id);
     cold = {

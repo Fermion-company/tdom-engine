@@ -28,6 +28,11 @@ local conn = nil
 local PORT = 0
 local WORKDIR = ''
 local COUNTERS = {}
+-- Names whose value is part of a block's exit state, beside the counters
+-- (def-watch.js: what the document's own definitions assign when they run,
+-- and its conditionals), and the id of the list
+local WATCH = nil
+local WATCH_ID = ''
 local CKPT = 0
 local JOB = nil -- set in a freshly forked job child
 local Furniture = (function()
@@ -597,10 +602,53 @@ end
 -- ---------------------------------------------------------------- boot
 end -- json (the tests read the section above this line on its own)
 
-function tdom_boot(port, workdir, counters)
+-- What the watched names hold now: "<id of the list>:<digest>", nil without
+-- a list. A macro by its meaning, a register or parameter by its value, a
+-- font by its name and size, a conditional or character by the primitive or
+-- number it stands for.
+-- (300 names: 0.1 ms)
+local function watch_value(get, name)
+  local r = { pcall(get, name) }
+  if not r[1] then return nil end
+  for k = 2, #r do r[k] = tostring(r[k]) end
+  return table.concat(r, ',', 2)
+end
+local WATCH_GET = {
+  assign_int = tex.getcount, assign_dimen = tex.getdimen, assign_glue = tex.getglue,
+  assign_mu_glue = tex.getmuglue, assign_toks = tex.gettoks,
+}
+local function watch_digest()
+  if not WATCH then return nil end
+  local parts = {}
+  for k = 1, #WATCH do
+    local name = WATCH[k]
+    if not token.is_defined(name) then
+      parts[k] = '?'
+    else
+      local meaning = token.get_meaning(name)
+      local t = token.create(name)
+      local cmd = t.cmdname
+      local value = meaning
+      if not value and WATCH_GET[cmd] then
+        value = watch_value(WATCH_GET[cmd], name) or watch_value(tex.get, name)
+      end
+      -- (a font by its name and size: its id is an artifact of the fork's loads)
+      if not value and cmd == 'set_font' then value = watch_value(tex.fontname, t.mode) end
+      if not value and cmd ~= 'set_font' then value = t.mode end
+      parts[k] = cmd .. '>' .. tostring(value)
+    end
+  end
+  return WATCH_ID .. ':' .. md5.sumhexa(table.concat(parts, '\n'))
+end
+
+function tdom_boot(port, workdir, counters, watch)
   PORT = port
   WORKDIR = workdir
   COUNTERS = counters
+  if watch and #watch > 0 and md5 and token.is_defined then
+    WATCH = watch
+    WATCH_ID = md5.sumhexa(table.concat(watch, ' ')):sub(1, 8)
+  end
   local shim, lerr = package.loadlib(workdir .. '/tdomfork.so', 'luaopen_tdomfork')
   if not shim then
     texio.write_nl('tdom: FATAL cannot load fork shim: ' .. tostring(lerr))
@@ -2899,6 +2947,8 @@ function tdom_report()
     labels = blk_labels,
     refs = blk_refs,
     state = blk_counters,
+    -- what the watched names hold at the block's end (nil: none watched)
+    defs = (not JOB.had_error) and watch_digest() or nil,
     toclines = blk_toclines,
     events = blk_events,
     furniture = furniture.block,

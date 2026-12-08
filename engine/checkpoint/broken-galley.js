@@ -1,3 +1,5 @@
+import { withStateDefs } from './def-watch.js';
+
 /** The copy of `held` a failed block keeps (its chunks stand for it). */
 export function keptGalley(held, deferred) {
   const kept = { ...held, tdomStale: true };
@@ -20,11 +22,11 @@ export function keptGalley(held, deferred) {
 export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBlock, stateJobBody }) {
   const block = engine.blocks[idx];
   if (block.galley?.state) {
-    await jobBlock(idx, {
+    const stateJob = await jobBlock(idx, {
       id: block.id + '@state',
       body: stateJobBody({ state: block.galley.state, labels: block.galley.labels ?? [] }),
     });
-    return keptGalley(block.galley, deferred);
+    return withStateDefs(keptGalley(block.galley, deferred), stateJob);
   }
   const prevVec = idx > 0 ? JSON.parse(engine.blocks[idx - 1].stateVec ?? '[]') : [];
   const state = {};
@@ -41,7 +43,7 @@ export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBloc
   state['tdom@pd'] = prevVec.length >= 3 ? prevVec[prevVec.length - 3] : -65536000;
   state['tdom@nobreak'] = prevVec.length >= 2 ? prevVec[prevVec.length - 2] : 0;
   state['tdom@ls'] = prevVec.length >= 1 ? prevVec[prevVec.length - 1] : 0;
-  await jobBlock(idx, {
+  const stateJob = await jobBlock(idx, {
     id: block.id + '@state',
     body: stateJobBody({ state, labels: [] }),
   });
@@ -53,5 +55,5 @@ export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBloc
   const g = { items: [], floats: [], w: 0, h: 0, d: 0, state, labels: [], toclines: [], refs: block.galley?.refs ?? [], fonts: {}, tdomPendingPaint: true };
   if (frozen) g.tdomFrozen = true;
   if (deferred) g.tdomDeferred = true;
-  return g;
+  return withStateDefs(g, stateJob);
 }

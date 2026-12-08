@@ -1,4 +1,5 @@
 import { fnv1a } from '../hash.js';
+import { scanDefWatch } from './def-watch.js';
 
 /**
  * Preamble definition patches (tex64-internal #93).
@@ -244,9 +245,18 @@ function preludeFor(decls) {
  * - dirtyRe: uses of the declarations this edit changed (since the previous
  *   preamble), the blocks to re-typeset now.
  * `packageText` is the project's own .sty/.cls text, `blockTexts` every body
- * block's source.
+ * block's source, `watch` the names the booted root reports a digest of.
  */
-export function planPreamblePatch({ bootPreamble, prevPreamble, preamble, blockTexts = [], packageText = '' }) {
+export function planPreamblePatch({ bootPreamble, prevPreamble, preamble, blockTexts = [], packageText = '', watch = null }) {
+  // The names the jobs of this root report a digest of (def-watch.js) are
+  // read from the preamble it booted with: a preamble that assigns others
+  // needs a root that reports those.
+  if (watch) {
+    const now = scanDefWatch(preamble + '\n' + packageText);
+    if (now.length !== watch.length || now.some((name, i) => name !== watch[i])) {
+      return { ok: false, reason: 'watched-names-changed' };
+    }
+  }
   const boot = scanPreamble(bootPreamble);
   const prev = scanPreamble(prevPreamble);
   const next = scanPreamble(preamble);
@@ -257,6 +267,14 @@ export function planPreamblePatch({ bootPreamble, prevPreamble, preamble, blockT
   const sinceBoot = changedDecls(boot, next);
   const sinceNow = changedDecls(prev, next);
   if (sinceBoot.some((d) => d.expl) || sinceNow.some((d) => d.expl)) return { ok: false, reason: 'expl3-declaration' };
+  // A declared name that a definition assigns when it runs holds what the
+  // last such run left, not its declaration: re-running the declaration in
+  // front of a job would put the declared value back.
+  // (an environment's declaration defines \name and \endname)
+  const defines = (d) => (d.kind === 'environment' || d.kind === 'xenvironment' ? [d.name, 'end' + d.name] : [d.name]);
+  if (watch && sinceBoot.some((d) => defines(d).some((name) => watch.includes(name)))) {
+    return { ok: false, reason: 'assigned-by-a-definition' };
+  }
   const bootReach = reach(next, sinceBoot);
   const nowReach = reach(next, sinceNow);
   if (!bootReach || !nowReach) return { ok: false, reason: 'used-in-preamble' };

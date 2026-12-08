@@ -530,9 +530,11 @@ export function diffBlocks(oldBlocks, segs, nextId) {
   const anchors = middleAnchors(oldBlocks, segs, p, so, p, sn);
   const matchedOld = new Map(); // old index -> new index, for every kept block
   const regionInputs = new Map();
-  // new index of the block that follows blocks removed with nothing in their
-  // place (the number of blocks when they were the last ones)
-  const removedAt = [];
+  // blocks removed with nothing in their place (a region that lost more
+  // blocks than it got): the old blocks [oldFrom, oldTo) and the new index
+  // of the block that follows them now (the number of blocks when they
+  // were the last ones). `pure`: the region got no block at all.
+  const removals = [];
   for (let i = 0; i < p; i++) matchedOld.set(i, i);
   let regions = 0;
   let oi = p;
@@ -548,7 +550,7 @@ export function diffBlocks(oldBlocks, segs, nextId) {
     // ones, whose own old boundary maps to the same place: the earlier of
     // the two is the one kept (checkpoint-preservation.js).
     if (midOld) regionInputs.set(base.o, base.n);
-    if (midOld && !midNew) removedAt.push(base.n);
+    if (midOld > midNew) removals.push({ at: nEnd, oldFrom: base.o + shared, oldTo: oEnd, pure: !midNew });
     for (let i = 0; i < shared; i++) {
       const ob = oldBlocks[base.o + i];
       const sg = segs[base.n + i];
@@ -588,6 +590,7 @@ export function diffBlocks(oldBlocks, segs, nextId) {
           // its held galley would show another block's text, tex64-internal #103)
           exactHistory: midOld === midNew ? ob.exactHistory ?? null : null,
           stateVec: ob.stateVec,
+          defSig: ob.defSig ?? null,
           units: ob.units,
           rescued: ob.rescued,
           // (a box split for its place on the page and now typed into:
@@ -697,7 +700,8 @@ export function diffBlocks(oldBlocks, segs, nextId) {
     dirty,
     added,
     removed,
-    bounds: { prefixLen: p, oldSuffixStart: so, newSuffixStart: sn, boundaryMap, regions, changedOld, changedNew, removedAt },
+    bounds: { prefixLen: p, oldSuffixStart: so, newSuffixStart: sn, boundaryMap, regions, changedOld, changedNew,
+      removals, removedAt: removals.map((gone) => gone.at) },
   };
 }
 

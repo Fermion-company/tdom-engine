@@ -12,6 +12,7 @@ import { planPreamblePatch } from './preamble-patch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
 import { loseHeld } from './name-run.js';
+import { removalLeavesState } from './def-watch.js';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -30,7 +31,7 @@ export function recordFurniturePreamble(engine, preamble) {
   engine.preDigest = createHash('sha256').update(preamble).digest('hex');
 }
 
-export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, callbacks }) {
+export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, defRe = null, callbacks }) {
   const { opaqueUpdate, deferClosureUpdate, bootRoot, announceReset, scheduleStructuredReprobe, expandIncludes, unindexBlock } = callbacks;
   const text = engine.store.get(engine.file);
   const diagnostics = [];
@@ -302,6 +303,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
       preamble,
       blockTexts: engine.blocks.map((b) => b.text),
       packageText: projectPackageText(preamble, engine),
+      watch: engine.defWatch ?? [],
     });
     if (!patch.ok) {
       engine.diagnostics.push(`preamble patch refused: ${patch.reason}`);
@@ -414,6 +416,17 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // boundaries INSIDE the window die. Whether the suffix may be TRUSTED
   // is decided after the foreground walk (verdict): definition edits and
   // untracked-state leaks still kill and rebuild it, off the hot path.
+  // The boundary after removed blocks (none in their place) becomes the
+  // input of the block that follows them, and no job replaces it there. It
+  // stands for that only when the removed blocks left nothing behind that a
+  // job forked from it would not re-seed (def-watch.js): otherwise it dies,
+  // and the walk comes from the boundary before them, or an earlier one.
+  if (diff.bounds.boundaryMap) {
+    const watched = (engine.defWatch?.length ?? 0) > 0;
+    for (const gone of diff.bounds.removals ?? []) {
+      if (removalLeavesState(oldBlocks, gone, defRe, watched)) diff.bounds.boundaryMap.delete(gone.oldTo);
+    }
+  }
   const preserved = preserveCheckpointSuffix({
     checkpoints: engine.checkpoints,
     renderHold: engine.renderHold,

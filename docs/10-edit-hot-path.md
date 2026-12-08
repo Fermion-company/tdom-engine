@@ -152,7 +152,7 @@ body は `segmentBody()` と `#expandIncludes()` で block 列になる。`diffB
 - prefix 内の checkpoint はそのまま残す。
 - suffix と、離れた編集領域の間の未変更 block の入口は `boundaryMap` の新 index へ移動し、`vstale` として残す。
 - 置換領域の入口も残す。直前の未変更 block の出口なので、次の block の本文が変わっても入口まで捨てる必要はない。
-- 削除だけの領域（block が消えて代わりの block がない）では、消えた block の手前の境界と、その後ろに残った block の手前の境界が、新しい同じ境界へ移る。`preserveCheckpointSuffix()` は旧 index の小さい方の peer を残し、もう一方へ `DIE` を送る。手前の peer が今の文書のその境界の状態で、後ろの peer は消えた block が exit vector の外に残した変更（`\gdef` など）を持ったままだからである。
+- 削除だけの領域（block が消えて代わりの block がない）では、消えた block の手前の境界と、その後ろに残った block の手前の境界が、新しい同じ境界へ移る。`preserveCheckpointSuffix()` は旧 index の小さい方の peer を残し、もう一方へ `DIE` を送る。手前の peer が今の文書のその境界の状態で、後ろの peer は消えた block が exit vector の外に残した変更（`\gdef` など）を持ったままだからである。手前の peer が居ない場合に後ろの peer を残すかどうかは §10.5 の `removalLeavesState()` が決める。
 - 対応のない編集領域内部の checkpoint は `DIE` で捨てる。
 - `pendingChain`、`renderHold`、`editHold` も同じ index 移動に追従する。
 
@@ -172,7 +172,7 @@ block の入力 checkpoint（その block の `JOB`、または fallback の `@s
 | --- | --- |
 | `clean` | clean block を組み直して `galleyHash` と `stateVec` が一致した |
 | `counters` | galley は同じで counter などが動いた |
-| `leak` | galley divergence が budget を超えた、または definition edit で suffix を信用できない |
+| `leak` | galley divergence が budget を超えた、または definition edit・watch している名前の値の変化（§10.5）で suffix を信用できない |
 | `cold` | dirty block に届く前の clean prefix 再生が時間予算を超えた（§10.4a） |
 | `walked` | 文書末尾まで必要な foreground walk をした |
 
@@ -180,7 +180,7 @@ block の入力 checkpoint（その block の `JOB`、または fallback の `@s
 
 複数領域の編集では、途中の clean block の galley と exit state が一致し、定義変更・label 移動がなければ、次に必要な block の手前の保存済み checkpoint へ飛ぶ。実際に exact chunk が欠け、保持済み入口からの RENDER でも用意できない block だけが、このスキップを止める。編集ページ上にあるという理由だけで、描画済みの数式や graphics を再組版しない。state が変わった区間は引き続き順番に歩く。
 
-削除だけの領域の直後に残った block（`diffBlocks` の `bounds.removedAt`）は、本文が同じでも入口の状態が変わっているので dirty block と同じに扱う。walk はその block を必ず組み直し、手前の clean block からのスキップもその block で止める。削除が最後の変更なら、walk はその block まで進む。
+変更領域が得た block より失った block のほうが多いとき（削除だけの領域と、編集と削除が一続きになった領域）、失われた block の直後に残った block（`diffBlocks` の `bounds.removals` の `at`、`bounds.removedAt`）は、本文が同じでも入口の状態が変わっているので dirty block と同じに扱う。walk はその block を必ず組み直し、手前の clean block からのスキップもその block で止める。その領域の編集された block が galley と exit state を再現しても、そこでは `clean` にしない。削除が最後の変更なら、walk はその block まで進む。walk が時間予算や待っている打鍵で先に止まったとき（`cold`）は、その block を `engine.coldDirty` に入れて resume に渡す。
 
 ### 複数編集領域の計測
 
@@ -425,6 +425,34 @@ engine だけの計測（上の文書、行が増える打鍵）: 223 ms → 39�
 body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironment`、`\newcounter`、`\setlength`、`\catcode`、`\pagestyle` などは、下流 block の意味を state vector だけでは追えない可能性がある。
 
 そのため、編集 window の旧 text/new text に definition-bearing token がある場合、suffix trust は forfeited になり、verdict は `leak` 側へ寄る。rebuild は async chain に送られる。
+
+### 文書の定義が代入する名前（watch）
+
+本文に定義命令が現れなくても、文書自身の macro が実行時に別の名前へ代入することがある（`\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}`）。呼び出した block の galley も exit vector も動かないので、上の規則では見えない。`def-watch.js` の `scanDefWatch()` は、root の起動時に preamble と project 自身の package から次の名前を集める（`engine.defWatch`）。
+
+- 波括弧の中（定義の本体）で `\def`・`\gdef`・`\edef`・`\xdef`・`\let`・`\newcommand` 系・etoolbox の `\appto`／`\preto`／`\csdef`／`\cslet` 系（名前が literal のもの）・`\@namedef`・`\setlength` 系・`\advance`・`\global\name=`・expl3 の setter（N 変数と literal の c 変数）が代入する名前。
+- 文書が宣言した条件分岐すべて（`\newif`、etoolbox の `\newbool`・`\newtoggle`、`\bool_new:N`）。block は `\draftmodetrue` のように条件分岐自身の名前で値を変えられ、定義命令としては見えないため。
+
+preamble の最上位で宣言しただけの名前は集めない。`\@tempa`・`\next` など慣習上の作業用の名前も集めない。
+
+一覧は `tdom_boot()` の 4 番目の引数で daemon に渡る。daemon は JOB の終わり（`tdom_report`）に、一覧の名前が今持つ値の digest を galley の `defs` に入れる（`watch_digest`）。macro は meaning、register と内部パラメータは値、font は名前と大きさ、条件分岐と chardef はそれが指す primitive／数で表す。形は `<一覧の id>:<値の md5>` で、一覧が空なら `defs` は付かない。エラーになった JOB の報告にも付かない。
+
+text が chain で実行されなかった block（失敗した block、stale-first の rescue、isolated rescue の継続）は、chain がその block の後ろへ進むために走らせる `@state` JOB の digest を採る（`withStateDefs()`）。画面に残している galley が組まれたときの値は使わない。cold preview と、後から届いた isolated compile の採用では、block の `defSig` を前の値のまま残す。
+
+`adoptGalley()` は `defs` を `block.defSig` に写す。同じ一覧の digest が block の組み直し前後で違えば（`defsMoved()`）、後続 block は古い値で組まれている。
+
+- foreground walk はその block で止まらず（galley と exit state が同じでも `clean` にしない、未変更区間のスキップもしない）、verdict を `leak` にして、止まった位置から後ろを rebuild に送る。新しく入った block は、直前の block の digest（後続 block が組まれたときの入口の値）と比べる。名前を watch している文書で、text か入口が変わった block（dirty な block と、失われた block の直後の block）の比較ができないとき（どちらかの digest が無い）は、動いたものとして扱う。
+- chain pass の settle は、そういう block を通ったら文書末尾まで進む（`work.heldReleased`）。
+- 目次と後方参照の組み直し（`#retypesetChain`）は、digest が動いた block を「変わった」と数え、再現する block まで進む。
+- `#replayPrefix` の入力復元は、digest が違えば失敗として rebuild に上げる。
+
+block が失われた領域では、失われた block の後ろの境界の checkpoint が後続 block の入口になる（削除だけの領域では、そこを作り直す JOB もない）。`removalLeavesState()` が「失われた block が状態を残した」と判定したとき、`prepareUpdate()` はその境界を `boundaryMap` から外す。判定は、失われた text に定義命令がある場合と、名前を watch している文書で、失われた block の手前と最後の digest が違うか、どちらかが無い場合（文書の先頭、まだ組まれていない block）である。その checkpoint は `DIE` で終わり、walk は手前の境界、無ければさらに手前の checkpoint から再生する。何も watch していない文書で定義命令も無ければ残す。
+
+preamble の編集で一覧が変わる場合と、watch している名前の宣言自体が変わった場合（環境の宣言は `\name` と `\endname` の両方）は、`planPreamblePatch()` が patch を断り（`watched-names-changed`、`assigned-by-a-definition`）、root を再起動する。
+
+見えないもの：parameter から作る名前（`\csname item@#1\endcsname`）、`\global` を付けずに自分の名前で設定する register（`\tally=3`）、Lua 側に持つ状態、TeX システムの package が内部で代入する名前。digest は macro の meaning を TeX が表示する文字列で読むので、文字の category code だけが違う二つの meaning は区別しない。
+
+費用：digest は JOB ごとに一覧の全部の値を読み直す。値が長い macro（`\gappto` で溜めた一覧など）を watch していると、その長さぶん毎回かかる。作業用の macro を名前の慣習で見分けているので、慣習に合わない作業用の名前（`\def\workbuffer{#1}` を引数ごとに書き換える macro など）は watch に入り、その引数を打つたびに後続が rebuild に回る。
 
 ## 10.6 deferred chain
 

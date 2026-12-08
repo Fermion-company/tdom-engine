@@ -71,6 +71,7 @@ import { markShipPaint, placeShipPaint, shipPaintPages, textAsRead } from './shi
 import { expandIncludes, includeOnlyFromSource, watchInclude } from './include-expander.js';
 import { announceIncludeReads, announceResourceReads, inputReadCurrent } from './include-cache.js';
 import { needsRescue, projectPackageText } from './rescue-classifier.js';
+import { defsMoved } from './def-watch.js';
 import { betweenUpdates, discoverFurnitureReads, mapCurrent, rootKey, scheduleHeaders as scheduleHeadersHelper, usesCustomFurniture,
   wakeFurnitureUpdates } from './header-scheduler.js';
 import {
@@ -925,6 +926,7 @@ export class CheckpointEngine {
       port: this.port,
       workDir: this.workDir,
       counters: this.counters,
+      watch: this.defWatch ?? [],
     }));
     return buildDriverSource({
       preamble: edit.text,
@@ -1387,7 +1389,8 @@ export class CheckpointEngine {
       // (its fonts as adoption keys them: the hash is over stable keys)
       this.#normalizeGalleyFonts(galley);
       if (galleyIdentityHash(block, galley) !== before.hash ||
-          exitStateVec(galley, this.counters) !== before.state || witness(galley) !== before.metadata) {
+          exitStateVec(galley, this.counters) !== before.state || witness(galley) !== before.metadata ||
+          defsMoved(block.defSig, galley.defs)) {
         throw new Error(`replay input recovery diverged at ${j} for ${block.id}`);
       }
       // (a node list the replay kept for a block that wants no exact pixels,
@@ -1863,8 +1866,10 @@ export class CheckpointEngine {
       // Downstream blocks were typeset against the old exit state: keep it
       // (as the walk does for a preview it adopts, update-typeset-phase.js).
       const exitState = block.stateVec;
+      const exitDefs = block.defSig;
       this.#adoptGalley(block, galley);
       block.stateVec = exitState;
+      block.defSig = exitDefs;
       this.coldPreviewAdopted.set(blockId, run.seq);
       // still owes its own typeset in its own lineage (docs/10 §10.4a), or
       // its exact rescue (queued); a preview of text typed over since is
@@ -2320,7 +2325,7 @@ export class CheckpointEngine {
       if (shouldAbort?.()) return -(n + 1); // strictly negative: aborted
       const block = this.blocks[j];
       // a cold preview is no witness of the block's own typeset (docs/10 §10.4b)
-      const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash, state: block.stateVec };
+      const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash, state: block.stateVec, defs: block.defSig };
       // (a failed input recovery is not an early stop: it owes the rebuild)
       const g = await this.#typesetBlock(j, j < target ? replayToken : null).catch((err) => {
         if (err?.tdomInputRecovery) throw err;
@@ -2329,7 +2334,10 @@ export class CheckpointEngine {
       if (!g) break;
       this.#adoptGalley(block, g);
       n++;
-      const changed = block.galleyHash !== before.hash || block.stateVec !== before.state;
+      // (a watched name that holds something else after the block is read
+      // by the blocks after it, as a moved counter is: def-watch.js)
+      const changed = block.galleyHash !== before.hash || block.stateVec !== before.state ||
+        defsMoved(before.defs, block.defSig);
       onBlock?.(j, changed);
       if (j >= target && !changed) break;
     }
@@ -2690,6 +2698,7 @@ export class CheckpointEngine {
       editContext,
       coldIds,
       timer: t,
+      defRe: DEF_RE,
       callbacks: {
         deferClosureUpdate: (label, timer, closure) => {
           this.rev++;
@@ -3715,8 +3724,10 @@ export class CheckpointEngine {
     try { widthSp = JSON.parse(block.stateVec).at(-1) ?? 0; } catch { widthSp = 0; }
     if (JSON.stringify(trailingGlueSpec(iso, widthSp)) !== JSON.stringify(trailingGlueSpec(held, widthSp))) return false;
     const exit = block.stateVec;
+    const exitDefs = block.defSig;
     this.#adoptGalley(block, isoGalley(iso));
     block.stateVec = exit;
+    block.defSig = exitDefs;
     return true;
   }
 
