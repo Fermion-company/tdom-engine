@@ -21,6 +21,7 @@
 
 import { paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
+import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -283,6 +284,9 @@ export class CanonicalRenderer {
     // between passes for a newer edit; it lands, and the newer edit follows.
     displayMaxWaitMs = Number(process.env.TDOM_CANON_DISPLAY_MAX_WAIT ?? 1000),
     residentDisplayState = null,
+    // The clock a compile's cost is taken on. Time the process was suspended
+    // for is not part of that cost (awake-clock.js).
+    awakeNow = processAwakeNow,
   }) {
     const resolvedWorkDir = path.resolve(workDir);
     mkdirSync(resolvedWorkDir, { recursive: true });
@@ -310,6 +314,7 @@ export class CanonicalRenderer {
     // the viewer paints resident ink, or a revision goes undemanded).
     this.viewerWaitSince = null;
     this.residentDisplayState = residentDisplayState;
+    this.awakeNow = awakeNow;
     this.timer = null;
     this.timerDueAt = 0;
     this.running = null; // in-flight compile promise
@@ -2064,8 +2069,8 @@ export class CanonicalRenderer {
       err.tdomSuperseded = true;
       return err;
     };
-    const t0 = performance.now();
-    const compileStartedAt = performance.timeOrigin + t0;
+    const compileStartedAt = performance.timeOrigin + performance.now();
+    const awakeAtStart = this.awakeNow();
     const srcHash = this.#sourceHash(source, inputEpoch);
     const tex = path.join(this.workDir, 'canon.tex');
     writeFileSync(tex, source.replace(/\r\n?/g, '\n'), 'utf8');
@@ -2167,7 +2172,10 @@ export class CanonicalRenderer {
       paper: firstPaper ? { w: firstPaper.w, h: firstPaper.h } : null,
       papers,
       passes,
-      ms: Math.round(performance.now() - t0),
+      // The cost the next compile is paced by. A sleep in the middle of this
+      // one is not cost: counted in, it held the next exact paper back by up
+      // to the cooldown cap.
+      ms: Math.round(this.awakeNow() - awakeAtStart),
       furnitureMs,
       readers: 0,
       retired: false,
