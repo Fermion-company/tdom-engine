@@ -464,7 +464,7 @@ text が chain で実行されなかった block（失敗した block、stale-fi
 
 block が失われた領域では、失われた block の後ろの境界の checkpoint が後続 block の入口になる（削除だけの領域では、そこを作り直す JOB もない）。`removalLeavesState()` が「失われた block が状態を残した」と判定したとき、`prepareUpdate()` はその境界を `boundaryMap` から外す。判定は、失われた text に定義命令がある場合と、digest を報告する root で、失われた block の手前と最後の digest が違うか、どちらかが無い場合（文書の先頭、まだ組まれていない block）である。その checkpoint は `DIE` で終わり、walk は手前の境界、無ければさらに手前の checkpoint から再生する。digest を報告しない root で定義命令も無ければ残す。
 
-preamble の編集で `scanDefNames()` の結果（名前と三つの区分）が変わる場合と、集めた名前の宣言自体が変わった場合（環境の宣言は `\name` と `\endname` の両方）は、`planPreamblePatch()` が patch を断り（`watched-names-changed`、`assigned-by-a-definition`）、root を再起動する。
+preamble の編集で `scanDefNames()` の結果（三つの区分に入る名前と `dynamic`）が変わる場合と、集めた名前の宣言自体が変わった場合（環境の宣言は `\name` と `\endname` の両方）は、`planPreamblePatch()` が patch を断り（`watched-names-changed`、`assigned-by-a-definition`）、root を再起動する。
 
 見えないもの：parameter から作る名前（`\csname item@#1\endcsname`）、`\global` を付けずに自分の名前で設定する register（`\tally=3`）、Lua 側に持つ状態、TeX システムの package が内部で代入する名前。digest は macro の meaning を TeX が表示する文字列で読むので、文字の category code だけが違う二つの meaning は区別しない。watch する名前も作業用の名前も text で判定していて、token として読んではいない。定義命令や名前を引数に取って別のことをする命令（`\capture\newcommand\held` の `\capture`）は、見た目どおりの定義として読む。定義の本体が上の一覧に無い仕組みで中身を後へ回す場合、parameter から組み立てた名前を本文が単語として含まない形で読む場合、`\begin{document}` の時点で未定義で package が後から読む名前を同じ定義の中で設定して読んでいる場合は、作業用と判定する。box register の中身（`\sbox`）は digest に入らない。
 
