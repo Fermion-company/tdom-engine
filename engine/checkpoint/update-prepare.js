@@ -41,6 +41,13 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   engine.literalEnvs = bounds.literalEnvs;
   engine.documentConditionals = bounds.conditionals ?? null;
   const preHash = fnv1a(preamble);
+  // (a preamble edit, whether it reboots the root or is patched into it: a
+  // canonical paper of a revision up to this one is of another preamble,
+  // canonical-arrival.js readEarlierPaper)
+  if (engine.hfPaperPreamble !== preamble) {
+    engine.hfPaperPreamble = preamble;
+    engine.hfPaperAfter = engine.srcRev;
+  }
   // (the preamble a header job forked from: a reply made from another one
   // is not published, header-scheduler.js)
   if (!engine.opening) recordFurniturePreamble(engine, preamble);

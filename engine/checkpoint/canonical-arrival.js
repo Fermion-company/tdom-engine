@@ -566,19 +566,30 @@ function readPrint(engine, binding, map, geo) {
   if (gen.printRead || !geo || typeof engine.canonical?.pageTextBoxes !== 'function') return;
   if (binding.pages.values().next().value?.geometry !== geometryKey(geo)) return;
   gen.printRead = true;
+  void startReading(engine, binding, map, geo);
+}
+
+function startReading(engine, binding, map, geo) {
   const runs = new Map();
   for (const n of binding.pages.keys()) {
     const entry = map.get(n);
     runs.set(n, { h: slotPrint(entry, 'h', geo, engine.fonts), f: slotPrint(entry, 'f', geo, engine.fonts) });
   }
   const order = engine.hfPrintOrder = (engine.hfPrintOrder ?? 0) + 1;
-  void provePrint(engine, binding, { order, runs, bands: furnitureBands(geo), geometry: geometryKey(geo) }).catch(() => {});
+  return provePrint(engine, binding, { order, runs, bands: furnitureBands(geo), geometry: geometryKey(geo) }).catch(() => {});
 }
 
 async function provePrint(engine, binding, { order, runs, bands, geometry }) {
   const id = binding.gen.id;
-  // (a later binding's reading stands; one of a binding dropped since does not)
-  const live = () => !engine.closed && engine.hfBindings?.get(id) === binding && (engine.hfPrint?.order ?? 0) < order;
+  // (a later binding's reading stands; one of a binding dropped since does
+  // not, nor one of an earlier paper that another document, generation,
+  // root or project input has replaced, that has been bound since, or that
+  // a reading made meanwhile stands before)
+  const live = () => !engine.closed && (engine.hfPrint?.order ?? 0) < order && (binding.earlier
+    ? engine.hfEarlier === binding.earlier && !engine.opening && engine.canonical.info?.()?.id === id &&
+      binding.gen.root === rootKey(engine) && !engine.hfBindings?.has(id) && !printReading(engine) &&
+      engine.canonical.generationCertificate?.(id)?.inputEpoch === engine.canonical.inputEpoch
+    : engine.hfBindings?.get(id) === binding);
   const words = await engine.canonical.pageTextBoxes(id).catch(() => null);
   if (!words || !live()) return;
   const pages = new Map();
@@ -590,11 +601,14 @@ async function provePrint(engine, binding, { order, runs, bands, geometry }) {
     const template = templates.get(tpl) ?? { h: true, f: true };
     for (const which of ['h', 'f']) {
       const paper = bandPrint(words[n - 1], bands[which]);
-      page[which] = printVerdict(runs.get(n)?.[which], paper);
+      const verdict = printVerdict(runs.get(n)?.[which], paper);
+      // (the paper of an earlier revision: what it proves counts, and a
+      // letter it lacks may be one typed since)
+      page[which] = binding.earlier && verdict !== true ? null : verdict;
       // (proved: every page of the template printed the paper)
       if (page[which] !== true) template[which] = false;
       // (the folio the page would draw without its entry, and whether the paper's foot holds it)
-      if (which === 'f' && typeof paper === 'string' && Number.isInteger(rec.spec.folio)) {
+      if (!binding.earlier && which === 'f' && typeof paper === 'string' && Number.isInteger(rec.spec.folio)) {
         page.folio = formatFolio(rec.spec.folio, rec.spec.fmt);
         page.folioOnPaper = lettersOnPaper(printLetters(page.folio), paper);
       }
@@ -603,12 +617,14 @@ async function provePrint(engine, binding, { order, runs, bands, geometry }) {
     templates.set(tpl, template);
   }
   const before = engine.hfPrint;
-  const reading = { order, id, root: binding.gen.root, geometry, pages, templates };
+  const reading = { order, id, root: binding.gen.root, geometry, pages, templates, ...(binding.earlier ? { earlier: true } : {}) };
+  // (an earlier paper that proves no template changes no sheet: nothing is kept of it)
+  if (binding.earlier && !provesSome(reading)) return;
   // (the same paper read again, over another layout of its source: what one
   // reading of it could not prove stays unproved. Proving a template gives
   // its leading sheets another state and so the layout another signature,
   // which binds and reads the generation again)
-  if (before?.id === id && before.root === reading.root && before.geometry === geometry) {
+  if (before?.id === id && !before.earlier && before.root === reading.root && before.geometry === geometry) {
     for (const [tpl, template] of templates) {
       const earlier = before.templates.get(tpl);
       for (const which of ['h', 'f']) if (earlier && earlier[which] !== true) template[which] = false;
@@ -619,11 +635,47 @@ async function provePrint(engine, binding, { order, runs, bands, geometry }) {
       sameVerdicts(before.pages, pages) && sameVerdicts(before.templates, templates)) {
     before.order = order;
     before.id = id;
+    before.earlier = reading.earlier;
     return;
   }
-  if (!(await betweenUpdates(engine, live))) return;
+  if (!(await betweenUpdates(engine, live)) || !live()) return;
   engine.hfPrint = reading;
   binding.repaint?.();
+}
+
+const provesSome = (print) => [...print.templates.values()].some((template) => template.h === true && template.f === true);
+
+/**
+ * F8 for the paper of an earlier revision. A document typed in before its
+ * first canonical lands gets that generation for a revision it has passed:
+ * nothing binds to it (F3), and the next one starts when the typing pauses.
+ * Until then the runs of the layout the engine has now are read against that
+ * paper, page by page, when it is of this document, preamble and root (its
+ * revision is after `hfPaperAfter`: open-state.js, update-prepare.js,
+ * boot-root.js), of the project inputs as they are, of the paper size and
+ * of the page count the layout has. Only what it proves is kept: a page
+ * whose runs differ from it may differ by what was typed since. Once per
+ * generation (`engine.hfEarlier`), and only while no reading stands: a bound
+ * generation is read by its binding.
+ */
+export function readEarlierPaper(engine, repaint = () => {}) {
+  const canonical = engine.canonical;
+  const info = canonical?.info?.();
+  if (!info?.id || !(info.rev < engine.srcRev) || !(info.rev > (engine.hfPaperAfter ?? Infinity))) return;
+  if (engine.closed || engine.opening || engine.updating || engine.mode !== 'structured' ||
+      engine.previewPolicy !== 'structured' || engine.tateExact) return;
+  if (engine.hfEarlier?.id === info.id || typeof canonical.pageTextBoxes !== 'function') return;
+  if (engine.hfBindings?.has(info.id) || printReading(engine)) return;
+  if (canonical.generationCertificate?.(info.id)?.inputEpoch !== canonical.inputEpoch) return;
+  const noted = engine.currentSpecs;
+  const geo = engine.geometry;
+  if (!geo || noted?.pages !== engine.pages || engine.pages.length !== info.pageCount || !mapCurrent(engine, noted)) return;
+  if (canonicalGeometryMismatchReasons(geo, info).length) return;
+  // (`done`: the paper has been read, or will not be: engine-v3.js hfPending)
+  const earlier = engine.hfEarlier = { id: info.id, done: false };
+  const paper = { gen: { id: info.id, root: rootKey(engine) }, pages: new Map(), repaint, earlier };
+  for (const page of engine.pages) paper.pages.set(page.number, { spec: noted.specs[page.number - 1] ?? null });
+  void startReading(engine, paper, engine.hf, geo).finally(() => { earlier.done = true; });
 }
 
 /** The reading that stands for the root and geometry the engine has now. */
@@ -1229,6 +1281,10 @@ export function releaseFurniture(engine) {
   engine.hfFolioCut = null;
   engine.hfPdfText = null;
   engine.hfPrint = null;
+  engine.hfEarlier = null;
+  engine.hfMapPrint = null;
+  // (a canonical paper of a revision up to this one is not this document's: readEarlierPaper)
+  engine.hfPaperAfter = engine.srcRev;
   engine.hfProbeCache = null;
   engine.hfBindings = null;
   engine.hfSourceHash = null;

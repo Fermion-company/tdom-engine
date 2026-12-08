@@ -66,6 +66,9 @@ export async function bootRoot(
   // (a header job forks this root's checkpoint 0: what it made from another
   // root is not published, header-scheduler.js)
   engine.rootBoots = (engine.rootBoots ?? 0) + 1;
+  // (the revisions after this one are typeset from this root: a canonical
+  // paper of an earlier one is not of it, canonical-arrival.js readEarlierPaper)
+  engine.hfPaperAfter = engine.srcRev;
   writeFileSync(path.join(engine.workDir, 'driver.tex'), driverSource(preamble));
 
   // The aux family is a BYPRODUCT of the previous process tree, not state:

@@ -109,6 +109,7 @@ import {
   onCanonicalResult as onCanonicalResultHelper,
   cropCanonicalChunks as cropCanonicalChunksHelper,
   queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, entryShown, printReading, startProved,
+  readEarlierPaper,
   bindSettledFurniture, bindingDue, provisionalFolio, bandsApart, furnitureSourceKey,
   pumpCanonicalFurniture, placementVerified,
   verifyAgainstCanonical as verifyAgainstCanonicalHelper,
@@ -231,7 +232,7 @@ export class CheckpointEngine {
     // The body may still be establishing the page styles while furniture waits.
     return !this.closed && this.mode === 'structured' && !!(this.opening || this.hfScheduleQueued ||
       this.hfJob || this.hfRendering || this.hfCanonRunning || this.hfCanonRetry ||
-      (this.hfWitness && !this.hfWitness.settled) ||
+      (this.hfWitness && !this.hfWitness.settled) || (this.hfEarlier && !this.hfEarlier.done) ||
       this.hfBindings?.get(this.canonical.last?.id)?.checking || bindingDue(this));
   }
 
@@ -3076,6 +3077,9 @@ export class CheckpointEngine {
       }
     }
     if (!info?.error) this.#syncResidentIndex();
+    // (the paper of a revision the typing has passed: its runs are read
+    // against it once the header map is of the layout, #scheduleHeaders)
+    if (!info?.error && info.rev !== this.srcRev && this.mode === 'structured') this.#deferHeaders();
     // Canonical convergence supplies the exact checkpoint authority whenever
     // the current lineage cannot represent the source (initial boot,
     // structural edit, divergence, or failed chain). A healthy plain-edit
@@ -3153,6 +3157,8 @@ export class CheckpointEngine {
     const specs = pageSpecs(pages, this.blocks, style, { furniture: recordsFurniture, startProved: (tpl) => startProved(print, tpl) });
     const sig = fnv1a(JSON.stringify(specs.map(({ state, ...spec }) => state ? { ...spec, state: furnitureStateKey(state) } : spec)));
     this.currentSpecs = { pages, blocks: this.blocks, specs, sig, epoch, style, pre, recordsFurniture, print };
+    // (the reading the layout is noted under while the map is of it: #firstFurnitureMap)
+    if (mapCurrent(this, this.currentSpecs)) this.hfMapPrint = print ?? null;
     return this.currentSpecs;
   }
 
@@ -3751,9 +3757,15 @@ export class CheckpointEngine {
   }
 
   /** No header map of the current root has landed: no head or foot of its
-   * runs is shown yet. */
+   * runs is shown yet. Or the layout has been noted under a reading (F8) the
+   * map was not made with and is no longer the map's: the leading sheets of
+   * the templates just proved show no runs until the map of that layout
+   * lands, and an earlier paper is read while the typing goes on
+   * (canonical-arrival.js readEarlierPaper). */
   #firstFurnitureMap() {
-    return !this.hfIdentity || this.hfIdentity.root !== rootKey(this);
+    if (!this.hfIdentity || this.hfIdentity.root !== rootKey(this)) return true;
+    const noted = this.currentSpecs;
+    return !!noted && (noted.print ?? null) !== (this.hfMapPrint ?? null) && !mapCurrent(this, noted);
   }
 
   #witnessCurrent(witness) {
@@ -4115,6 +4127,7 @@ export class CheckpointEngine {
       this.furnitureChoices = null;
       this.#asyncRepaginate();
     } };
+    readEarlierPaper(this, binding.asyncRepaginate);
     if (!this.updating && !this.#bodyBusy() && !this.canonical.running) {
       const noted = noteSpecs(this.pages);
       pruneFurniture(this);
@@ -4171,8 +4184,11 @@ export class CheckpointEngine {
       // rule 3; and the latest generation's bands are cut for the pages that
       // draw, as v0.1.32 did)
       landed: (noted, made) => {
+        // (the reading its layout was noted under: #firstFurnitureMap)
+        this.hfMapPrint = noted.print ?? null;
         furnitureLanded(this, noted, made);
         bindSettledFurniture(this, binding);
+        readEarlierPaper(this, binding.asyncRepaginate);
         queueCanonicalFurniture(this, this.canonical.info(), helpers).catch(failed);
         // (a page whose drawn head or foot shows no band: the current
         // source's furniture, rendered: furniture-render.js)

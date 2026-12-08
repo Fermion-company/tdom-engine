@@ -16,7 +16,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { texReady } from './helpers/paper-compare.js';
-import { bindingDue, furnitureLanded, geometryKey, printReading, startProved } from '../engine/checkpoint/canonical-arrival.js';
+import { bindingDue, furnitureLanded, geometryKey, printReading, readEarlierPaper, startProved } from '../engine/checkpoint/canonical-arrival.js';
 import { rootKey } from '../engine/checkpoint/header-scheduler.js';
 
 function engineWith(overrides = {}) {
@@ -219,6 +219,115 @@ test('a reading stands for the root and geometry it was made with, and the lates
   assert.equal(startProved(print, 'odd'), false);
 });
 
+// F8 for the paper of an earlier revision (readEarlierPaper): a document
+// typed in before its first canonical lands has that generation for a
+// revision it has passed, and nothing binds to it.
+/** An engine at revision 5 whose latest generation (id 3) is of revision
+ * `paperRev`; the revisions after `paperAfter` are of its document, preamble
+ * and root; the header map is of the layout it has now. `engine.reads`: the
+ * times the paper's text was asked for. */
+function passedEngine(sheets, tpls, { paperRev = 2, paperAfter = 1 } = {}) {
+  const engine = { file: 'main.tex', rootBoots: 1, preDigest: 'p', geometry: paperGeo, fonts: new Map(), updating: false,
+    closed: false, opening: null, mode: 'structured', previewPolicy: 'structured', srcRev: 5, hfPaperAfter: paperAfter,
+    repaints: 0, reads: 0 };
+  engine.pages = sheets.map((_, i) => ({ number: i + 1 }));
+  engine.canonical = {
+    inputEpoch: 4,
+    info: () => ({ id: 3, rev: paperRev, pageCount: sheets.length, papers: sheets.map(() => ({ w: 612, h: 792 })) }),
+    generationCertificate: () => ({ inputEpoch: 4 }),
+    pageTextBoxes: async () => {
+      engine.reads++;
+      return sheets.map((s) => s.paper ?? s.words);
+    },
+  };
+  engine.currentSpecs = { pages: engine.pages, sig: 'L', specs: tpls.map((tpl, i) => ({ tpl, folio: i + 1, fmt: 'arabic' })) };
+  engine.hf = new Map(sheets.map((s, i) => [i + 1, s.entry]));
+  engine.hfSig = 'L';
+  engine.hfIdentity = { sig: 'L', rev: 5, root: rootKey(engine) };
+  return engine;
+}
+const repaint = (engine) => () => { engine.repaints++; };
+/** The earlier paper has been read, or was not to be. */
+const earlierRead = async (engine) => {
+  readEarlierPaper(engine, repaint(engine));
+  for (let i = 0; i < 50 && engine.hfEarlier && !engine.hfEarlier.done; i++) await new Promise((resolve) => setImmediate(resolve));
+  return printReading(engine);
+};
+const otherTitle = () => {
+  // (the title typed since: the runs print "Beta lesson" where that paper has "Alpha lesson")
+  const typed = sheet(['Beta lesson'], '1');
+  typed.paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('Sheet', 272, 689), word('9', 302, 689)];
+  return typed;
+};
+
+test('the paper of a revision the typing has passed proves the templates the runs print it in', async () => {
+  const engine = passedEngine([sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2'), sheet(['Alpha lesson'], '3')], ['odd', 'even', 'odd']);
+  const print = await earlierRead(engine);
+  assert.equal(print.earlier, true);
+  assert.equal(startProved(print, 'odd'), true);
+  assert.equal(startProved(print, 'even'), true);
+  assert.equal(engine.repaints, 1, 'the sheets are built again with what was proved');
+});
+
+test('an earlier paper says nothing of the sheets whose runs differ from it', async () => {
+  const engine = passedEngine([otherTitle(), sheet(['Alpha lesson'], '2')], ['odd', 'even']);
+  const print = await earlierRead(engine);
+  assert.deepEqual([print.pages.get(1).h, print.pages.get(1).f], [null, null], 'not known to differ: the letters may be the typing\'s');
+  assert.equal(print.pages.get(1).folioOnPaper, undefined, 'nor is the folio read against it');
+  assert.equal(startProved(print, 'odd'), false);
+  assert.equal(startProved(print, 'even'), true);
+});
+
+test('an earlier paper that proves no template leaves no reading, and is read once', async () => {
+  const engine = passedEngine([otherTitle(), otherTitle()], ['odd', 'even']);
+  assert.equal(await earlierRead(engine), null);
+  assert.deepEqual([engine.reads, engine.hfEarlier.done, engine.repaints], [1, true, 0]);
+  assert.equal(await earlierRead(engine), null);
+  assert.equal(engine.reads, 1, 'the generation is not read again');
+});
+
+test('an earlier paper is read only where it is of the document, inputs, paper size and page count the layout has', async () => {
+  const sheets = () => [sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2')];
+  const unread = async (engine, why) => {
+    assert.equal(await earlierRead(engine), engine.hfPrint ?? null, why);
+    assert.equal(engine.reads, 0, why);
+  };
+  await unread(passedEngine(sheets(), ['odd', 'even'], { paperRev: 2, paperAfter: 2 }), 'of a revision before the preamble or root the engine has');
+  await unread(passedEngine(sheets(), ['odd', 'even'], { paperRev: 5 }), 'the engine\'s own revision binds');
+  const longer = passedEngine(sheets(), ['odd', 'even']);
+  const info = longer.canonical.info();
+  longer.canonical.info = () => ({ ...info, pageCount: 3, papers: [...info.papers, info.papers[0]] });
+  await unread(longer, 'another page count');
+  const landscape = passedEngine(sheets(), ['odd', 'even']);
+  landscape.canonical.info = () => ({ ...info, papers: info.papers.map(() => ({ w: 792, h: 612 })) });
+  await unread(landscape, 'another paper size');
+  const inputs = passedEngine(sheets(), ['odd', 'even']);
+  inputs.canonical.inputEpoch = 5;
+  await unread(inputs, 'a project input changed since it was compiled');
+  const opening = passedEngine(sheets(), ['odd', 'even']);
+  opening.opening = { rev: 2 };
+  await unread(opening, 'the opening is not over');
+  const stale = passedEngine(sheets(), ['odd', 'even']);
+  stale.hfSig = 'K';
+  await unread(stale, 'the header map is of another layout');
+  const bound = passedEngine(sheets(), ['odd', 'even']);
+  bound.hfBindings = new Map([[3, {}]]);
+  await unread(bound, 'a bound generation is read by its binding');
+  const standing = passedEngine(sheets(), ['odd', 'even']);
+  standing.hfPrint = { order: 1, id: 2, root: rootKey(standing), geometry: geometryKey(paperGeo), pages: new Map(), templates: new Map() };
+  await unread(standing, 'a reading stands');
+});
+
+test('an earlier paper read for another document is not kept', async () => {
+  const engine = passedEngine([sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2')], ['odd', 'even']);
+  readEarlierPaper(engine, repaint(engine));
+  // (the document is opened again before the paper's text comes back: releaseFurniture)
+  engine.hfEarlier = null;
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(engine.hfPrint ?? null, null);
+  assert.equal(engine.repaints, 0);
+});
+
 // tex64-internal #139: a head or foot band is drawn only while the check of
 // the current source proves it (canonical-arrival.js bandShown), as in
 // ca21f57. A band the sheet had shown was kept after its check failed while
@@ -399,6 +508,65 @@ test('a head with a rule stays on every sheet at every key typed in the running 
   assert.equal(printed(engine, 1), 'Alphalesson');
   assert.equal(printed(engine, 1, 'f'), 'Sheet1');
   assert.ok(runsOn(engine, 1, 'h').some((c) => c.op === 'rule'), 'the head\'s rule is drawn');
+});
+
+// tex64-internal #139, its title: a document typed in from the moment it
+// opens. Its first canonical lands for the revision before the first key, so
+// nothing binds to it, and the next one starts when the typing pauses: no
+// sheet had a head until then, however long the typing went on. The runs are
+// read against that first paper (canonical-arrival.js readEarlierPaper).
+async function typedFromOpening(t, text, done, keys = 150) {
+  const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-hf-opening-'));
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  t.after(async () => {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  // (as the server opens a project: the first canonical starts beside the boot walk)
+  await engine.open(text, 'main.tex', { firstPaper: true });
+  let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+  for (let k = 0; k < keys; k++) {
+    await engine.edit(at, at, 'x');
+    at++;
+    if (done(engine, k + 1)) return { engine, keys: k + 1 };
+    await sleep(150);
+  }
+  return { engine, keys: null };
+}
+
+test('a document typed in from its opening draws its heads and feet while the typing goes on', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { engine, keys } = await typedFromOpening(t, lessons(), (e) => e.hfPrint?.earlier && !bare(e).length);
+  assert.ok(keys !== null, 'every sheet draws a head and a foot before the typing pauses');
+  t.diagnostic(`every sheet had its head and foot at key ${keys}`);
+  assert.ok(engine.canonical.info().rev < engine.srcRev, 'the only exact paper is of a revision the typing has passed');
+  assert.equal(printed(engine, 1), 'Alphalesson');
+  assert.equal(printed(engine, 1, 'f'), 'Sheet1');
+  assert.equal(printed(engine, engine.pages.length), 'Betalesson');
+  // (the paper of the typed source, bound, is read in its place)
+  await exactPaper(engine);
+  const print = await paperRead(engine);
+  assert.equal(print.earlier, undefined);
+  assert.deepEqual(bare(engine), []);
+});
+
+test('typed in from its opening, a document whose runs do not print its paper draws none of them on its leading sheets', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  // (the folio set before the body begins: the paper numbers its sheets from 7)
+  let seen = 0;
+  const wrong = [];
+  const { engine } = await typedFromOpening(t, ruled('\\setcounter{page}{7}\n'), (e, k) => {
+    for (const { number: n } of e.pages.slice(0, -1)) {
+      const drawn = printed(e, n, 'f');
+      if (/^Sheet[123]$/.test(drawn)) wrong.push(`key ${k}, sheet ${n}: "${drawn}"`);
+    }
+    // (twelve keys after that paper has been read)
+    if (e.hfEarlier?.done) seen++;
+    return seen >= 12;
+  });
+  assert.equal(engine.hfEarlier?.done, true, 'the first paper was read while the typing went on');
+  assert.ok(engine.canonical.info().rev < engine.srcRev, 'and no paper of a later revision has landed');
+  assert.equal(printReading(engine), null, 'it proved no template');
+  assert.deepEqual(wrong, []);
 });
 
 // (audit of #139) Where the runs job cannot stand in the page's place, its
