@@ -7,12 +7,13 @@ import {
   canonicalCropWitness, certifiedCanonicalCrop,
 } from './canonical-crop.js';
 import { cropSvgAt } from './util/svg.js';
-import { hfBandChunkKey, hfRenderChunkKey, hfSlotExtent } from './display-list.js';
+import { hfAnchors, hfBandChunkKey, hfRenderChunkKey, hfSlotExtent } from './display-list.js';
 import { slotFingerprint, pageHfSig } from './header-footer.js';
 import { betweenUpdates, mapCurrent, rootKey } from './header-scheduler.js';
 import { floatProbe, HF_FOLIO, HF_PARITY, HF_UNESTABLISHED, probeContext } from './page-metadata.js';
 import { formatFolio } from './util/tex.js';
 import { walkItemRuns } from './util/galley.js';
+import { remapText } from './mathmap.js';
 
 const PAPER_EPSILON_PT = 0.5;
 
@@ -428,7 +429,7 @@ function emptyEntry(entry) {
  * band whose ink is all there is that slot's alone: bandsApart), which pages
  * draw, c53846b's set among them, and the pages whose entry is empty where
  * the page's style is not (F5: their canonical bands are looked at for ink). */
-function fillFingerprints(binding, map, geo) {
+function fillFingerprints(engine, binding, map, geo) {
   if (binding.gen.filled) return;
   const c53 = c53Pages(map);
   for (const [n, rec] of binding.pages) {
@@ -445,6 +446,170 @@ function fillFingerprints(binding, map, geo) {
       (rec.spec?.state?.bridged || emptyEntry(entry)) && (rec.spec?.style !== 'empty' || rec.spec?.fl === 'p'));
   }
   binding.gen.filled = true;
+  readPrint(engine, binding, map, geo);
+}
+
+// F8: the runs job against the paper. The runs of a page are what the
+// resident's head and foot would print there, set apart from the page; the
+// paper is what TeX shipped. They differ where the job cannot stand in the
+// page's place: a folio set before the body began ("Sheet 1" for "Sheet
+// iv"), a head macro redefined inside a group that a page break falls in
+// ("Draft" for "Spring"), a box the head only uses (\usebox), \jobname, a
+// reference the job cannot resolve ("??"). So the two are read against each
+// other where both exist: on every page of a generation, between the runs of
+// the layout the generation was bound over (the job is made from the page
+// specs alone: the map of any source of that layout is that layout's) and
+// the words pdftotext finds in the page's two bands. Per slot, a page's runs
+// print the paper's letters and digits in the paper's order (true), print
+// other letters (false), or cannot be told (null: a glyph neither side
+// names, art, the same letters in another order).
+//
+// What follows from it for the pages of later sources: a template
+// (page-metadata.js pageSpecs `tpl`) all of whose pages printed the paper,
+// head and foot, is proved, and its leading sheets, those before the first
+// observation of the body's state, then stand on the body's start
+// (startProved). Unproved, they are as uncertain as before, and draw the
+// provisional folio. `engine.hfPrint` holds the latest generation's reading,
+// for the root and geometry it was made with.
+
+const PRINT_UNNAMED = /[\p{Co}\p{Cn}\p{Cc}\uFFFD]/u;
+const printLetters = (s) => s.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Text parts ({top, bottom, x, text}) as one string, line by line from the
+ * top, each line from the left; null when a part holds a glyph without a
+ * name. A part is of the line its middle stands in. */
+function printOrder(parts) {
+  const lines = [];
+  for (const part of [...parts].sort((a, b) => (a.top + a.bottom) - (b.top + b.bottom))) {
+    if (PRINT_UNNAMED.test(part.text)) return null;
+    const middle = (part.top + part.bottom) / 2;
+    const line = lines.at(-1);
+    if (line && middle >= line.top && middle <= line.bottom) line.parts.push(part);
+    else lines.push({ top: part.top, bottom: part.bottom, parts: [part] });
+  }
+  return printLetters(lines.map((line) => line.parts.sort((a, b) => a.x - b.x).map((part) => part.text).join('')).join(''));
+}
+
+/** What a slot's runs print, where paintHfItems puts them (display-list.js);
+ * null for a page without an entry and for a slot that holds art (its
+ * literals are not runs). */
+function slotPrint(entry, which, geo, fonts) {
+  if (!entry || entry[`${which}g`]) return null;
+  const parts = [];
+  let y = hfAnchors(geo)[which];
+  let first = true;
+  for (const it of entry[which] ?? []) {
+    if (it.k === 'glue' || it.k === 'kern') {
+      y += it.a ?? 0;
+    } else if (it.k === 'box') {
+      if (!first) y += it.h ?? 0;
+      for (const r of it.runs ?? []) {
+        if (typeof r?.t !== 'string' || !r.t) continue;
+        const font = fonts?.get(r.f);
+        const at = y + (Number(r.dy) || 0);
+        parts.push({ top: at - 6, bottom: at + 1, x: Number(r.x) || 0, text: font?.remap ? remapText(r.t, font.remap) : r.t });
+      }
+      y += it.d ?? 0;
+      first = false;
+    }
+  }
+  return printOrder(parts);
+}
+
+/** What the paper prints in a band (rows [top, bottom], bp): the words
+ * whose middle stands in it. */
+function bandPrint(words, band) {
+  const parts = [];
+  for (const word of words ?? []) {
+    const middle = (word.top + word.bottom) / 2;
+    if (middle >= band[0] && middle <= band[1]) parts.push({ top: word.top, bottom: word.bottom, x: word.left, text: word.text });
+  }
+  return printOrder(parts);
+}
+
+function printVerdict(runs, paper) {
+  if (typeof runs !== 'string' || typeof paper !== 'string') return null;
+  if (runs === paper) return true;
+  // (the same letters in another order: a head of several lines, a table)
+  return [...runs].sort().join('') === [...paper].sort().join('') ? null : false;
+}
+
+const sameVerdicts = (a, b) => a.size === b.size &&
+  [...a].every(([key, value]) => b.get(key)?.h === value.h && b.get(key)?.f === value.f && b.get(key)?.tpl === value.tpl);
+
+/** F8: the runs of the binding's layout (`map`, the runs job of a source of
+ * that layout), read once against the generation's paper. */
+function readPrint(engine, binding, map, geo) {
+  const gen = binding.gen;
+  if (gen.printRead || !geo || typeof engine.canonical?.pageTextBoxes !== 'function') return;
+  if (binding.pages.values().next().value?.geometry !== geometryKey(geo)) return;
+  gen.printRead = true;
+  const runs = new Map();
+  for (const n of binding.pages.keys()) {
+    const entry = map.get(n);
+    runs.set(n, { h: slotPrint(entry, 'h', geo, engine.fonts), f: slotPrint(entry, 'f', geo, engine.fonts) });
+  }
+  const order = engine.hfPrintOrder = (engine.hfPrintOrder ?? 0) + 1;
+  void provePrint(engine, binding, { order, runs, bands: furnitureBands(geo), geometry: geometryKey(geo) }).catch(() => {});
+}
+
+async function provePrint(engine, binding, { order, runs, bands, geometry }) {
+  const id = binding.gen.id;
+  // (a later binding's reading stands; one of a binding dropped since does not)
+  const live = () => !engine.closed && engine.hfBindings?.get(id) === binding && (engine.hfPrint?.order ?? 0) < order;
+  const words = await engine.canonical.pageTextBoxes(id).catch(() => null);
+  if (!words || !live()) return;
+  const pages = new Map();
+  const templates = new Map();
+  for (const [n, rec] of binding.pages) {
+    const tpl = rec.spec?.tpl;
+    if (tpl == null) continue;
+    const page = { tpl };
+    const template = templates.get(tpl) ?? { h: true, f: true };
+    for (const which of ['h', 'f']) {
+      page[which] = printVerdict(runs.get(n)?.[which], bandPrint(words[n - 1], bands[which]));
+      // (proved: every page of the template printed the paper)
+      if (page[which] !== true) template[which] = false;
+    }
+    pages.set(n, page);
+    templates.set(tpl, template);
+  }
+  const before = engine.hfPrint;
+  const reading = { order, id, root: binding.gen.root, geometry, pages, templates };
+  // (the same paper read again, over another layout of its source: what one
+  // reading of it could not prove stays unproved. Proving a template gives
+  // its leading sheets another state and so the layout another signature,
+  // which binds and reads the generation again)
+  if (before?.id === id && before.root === reading.root && before.geometry === geometry) {
+    for (const [tpl, template] of templates) {
+      const earlier = before.templates.get(tpl);
+      for (const which of ['h', 'f']) if (earlier && earlier[which] !== true) template[which] = false;
+    }
+  }
+  // (the same reading again changes no page: the choices made with it stand)
+  if (before && before.root === reading.root && before.geometry === geometry &&
+      sameVerdicts(before.pages, pages) && sameVerdicts(before.templates, templates)) {
+    before.order = order;
+    before.id = id;
+    return;
+  }
+  if (!(await betweenUpdates(engine, live))) return;
+  engine.hfPrint = reading;
+  binding.repaint?.();
+}
+
+/** The reading that stands for the root and geometry the engine has now. */
+export function printReading(engine) {
+  const print = engine.hfPrint;
+  return print && print.root === rootKey(engine) && print.geometry === geometryKey(engine.geometry) ? print : null;
+}
+
+/** F8: whether the leading sheets of template `tpl` stand on the body's
+ * start (page-metadata.js pageSpecs): its runs printed the paper, head and
+ * foot, on every page the reading has of it. */
+export function startProved(print, tpl) {
+  const template = print?.templates.get(tpl);
+  return !!template && template.h === true && template.f === true;
 }
 
 /**
@@ -475,7 +640,7 @@ export function bindCanonicalFurniture(engine, info, { noteSpecs, asyncRepaginat
     id: info.id, rev: info.rev, srcHash: engine.canonical.compilationIdentity(source).srcHash, srcLength: source.length,
     root, layoutSig: noted.sig, breaks, folioCut: folioUnknownFrom(engine), filled: false,
   };
-  const binding = { gen, pages: new Map(), layout: noted.pages, checking: true };
+  const binding = { gen, pages: new Map(), layout: noted.pages, checking: true, repaint: asyncRepaginate };
   const geometry = geometryKey(engine.geometry);
   const c53 = c53Pages(engine.hf);
   for (const page of engine.pages) {
@@ -486,7 +651,8 @@ export function bindCanonicalFurniture(engine, info, { noteSpecs, asyncRepaginat
     });
   }
   const made = engine.hfIdentity;
-  if (mapCurrent(engine, noted) && made?.rev === info.rev) fillFingerprints(binding, engine.hf, engine.geometry);
+  if (mapCurrent(engine, noted) && made?.rev === info.rev) fillFingerprints(engine, binding, engine.hf, engine.geometry);
+  else if (mapCurrent(engine, noted)) readPrint(engine, binding, engine.hf, engine.geometry);
   // (the same generation's bands, cut for its previous layout, are the same
   // pixels of the same sheets: they stand for this binding's pages)
   if (prior) {
@@ -960,8 +1126,11 @@ export function furnitureLanded(engine, noted, { map = engine.hf, identity = eng
   if (identity) identity.geometry ??= geometryKey(engine.geometry);
   for (const binding of engine.hfBindings?.values() ?? []) {
     const gen = binding.gen;
-    if (gen.filled || !identity || gen.layoutSig !== identity.sig || gen.rev !== identity.rev || gen.root !== identity.root) continue;
-    fillFingerprints(binding, map, engine.geometry);
+    if (!identity || gen.layoutSig !== identity.sig || gen.root !== identity.root) continue;
+    // (F8 reads the runs of the binding's layout, of whichever source)
+    readPrint(engine, binding, map, engine.geometry);
+    if (gen.filled || gen.rev !== identity.rev) continue;
+    fillFingerprints(engine, binding, map, engine.geometry);
   }
 }
 
@@ -1013,6 +1182,7 @@ export function releaseFurniture(engine) {
   engine.hfFailedSig = null;
   engine.hfFolioCut = null;
   engine.hfPdfText = null;
+  engine.hfPrint = null;
   engine.hfProbeCache = null;
   engine.hfBindings = null;
   engine.hfSourceHash = null;

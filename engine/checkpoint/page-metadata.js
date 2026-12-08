@@ -67,6 +67,8 @@ function furnitureState(values, guarded = false, uncertain = [], covered = null)
   return { values: values ?? [], uncertain, ...(guarded ? { guarded: true } : {}), ...(covered ? { covered } : {}) };
 }
 
+const BODY_START = furnitureState([]);
+
 const observedStates = new WeakMap();
 function stateFromWitness(witness, values, covered) {
   let state = values && observedStates.get(values);
@@ -193,7 +195,7 @@ export function computeToc(pages, blocks, initialStyle) {
  * float state (probeContext), which of the other components its head and
  * foot change with (docs/10 §10.7a F2).
  */
-export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}) {
+export function pageSpecs(pages, blocks, initialStyle, { furniture = true, startProved = null } = {}) {
   // events ride the node stream as markers, so each page's event list
   // (page.evs) is exact even when one block spans several pages
   const blockById = new Map(blocks.map((b) => [b.id, b]));
@@ -332,8 +334,11 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
     const state = observed[index];
     if (state && !state.covered) right = state;
   }
-  let before = null;
+  // The body starts in the state the deltas are taken from: the observation
+  // to the left of the pages before the first recorded one.
+  let before = BODY_START;
   let left = null;
+  const unknown = furnitureState([], false, ['$font', '$color'], []);
   for (let i = 0; i < pageWitnesses.length;) {
     const { record, guarded } = pageWitnesses[i];
     if (record) {
@@ -350,10 +355,13 @@ export function pageSpecs(pages, blocks, initialStyle, { furniture = true } = {}
     let end = i + 1;
     while (end < specs.length && !pageWitnesses[end].record) end++;
     const after = observed[end];
-    const state = before && after
-      ? agreeingState(before, after)
-      : furnitureState([], false, ['$font', '$color'], []);
+    const agreed = before && after ? agreeingState(before, after) : unknown;
+    // That start is taken, not observed: nothing was sampled to the left of
+    // the leading sheets. They stand on it only in a template whose runs
+    // have printed the paper (canonical-arrival.js F8, `startProved`).
+    const leading = before === BODY_START;
     for (; i < end; i++) {
+      const state = leading && !startProved?.(specs[i].tpl) ? unknown : agreed;
       if (pageWitnesses[i].guarded) specs[i].state = { ...state, guarded: true };
       else if (state.guarded || state.values.length || state.uncertain.length || state.covered || state.bridged) specs[i].state = state;
     }

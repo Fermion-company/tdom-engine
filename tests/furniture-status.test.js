@@ -8,12 +8,15 @@
 // not, so the status never waits for a binding nobody will make.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { texReady } from './helpers/paper-compare.js';
-import { bindingDue } from '../engine/checkpoint/canonical-arrival.js';
+import { bindingDue, furnitureLanded, geometryKey, printReading, startProved } from '../engine/checkpoint/canonical-arrival.js';
 import { rootKey } from '../engine/checkpoint/header-scheduler.js';
 
 function engineWith(overrides = {}) {
@@ -62,6 +65,134 @@ test('a generation bound for this layout is not due again', async () => {
   assert.equal(bindingDue(engine), true, 'bound for another layout: it binds again');
 });
 
+// tex64-internal #139, F8: the runs job read against the paper. A generation
+// bound over a layout takes the runs of that layout (the header map of any
+// source of it) and the words of its own pages' two bands; a template all of
+// whose pages printed the paper, head and foot, is proved, and only then do
+// its leading sheets stand on the body's start (page-metadata.js pageSpecs).
+const paperGeo = { paperwidth: 612, paperheight: 792, topmargin: 0, headheight: 12, headsep: 25, textheight: 550, footskip: 30,
+  oddsidemargin: 0, evensidemargin: 0, textwidth: 468 };
+// (head baseline 84, foot baseline 689; the bands are [0, 109] and [659, 792])
+const line = (...parts) => [{ k: 'box', h: 8, d: 2, runs: parts.map(([t, x]) => ({ t, x, f: 'F1' })) }];
+const word = (text, left, baseline) => ({ text, left, right: left + 6 * text.length, top: baseline - 9, bottom: baseline + 3 });
+const sheet = (head, folio) => ({
+  entry: { h: line(...head.map((t, i) => [t, 40 * i])), f: line(['Sheet ', 200], [folio, 230]) },
+  words: [...head.map((t, i) => word(t.trim(), 72 + 40 * i, 84)), word('Sheet', 272, 689), word(folio, 302, 689),
+    word('body', 72, 300)],
+});
+
+/** An engine holding one generation bound over layout `L` at revision 7, its
+ * sheets' entries as the header map of revision `mapRev` has them and their
+ * paper's words; `tpls[i]`: sheet i+1's template. */
+function boundEngine(sheets, tpls, { mapRev = 7, id = 3 } = {}) {
+  const engine = { file: 'main.tex', rootBoots: 1, preDigest: 'p', geometry: paperGeo, fonts: new Map(), updating: false,
+    closed: false, repaints: 0 };
+  engine.canonical = { pageTextBoxes: async () => sheets.map((s) => s.paper ?? s.words) };
+  const gen = { id, rev: 7, root: rootKey(engine), layoutSig: 'L', filled: false };
+  const binding = { gen, pages: new Map(), repaint: () => { engine.repaints++; } };
+  sheets.forEach((s, i) => binding.pages.set(i + 1, { gen, n: i + 1, geometry: geometryKey(paperGeo), spec: { tpl: tpls[i] } }));
+  engine.hfBindings = new Map([[id, binding]]);
+  const map = new Map(sheets.map((s, i) => [i + 1, s.entry]));
+  const land = () => furnitureLanded(engine, null, { map, identity: { sig: 'L', rev: mapRev, root: rootKey(engine) } });
+  return { engine, binding, land };
+}
+const settled = async (engine, id = 3) => {
+  for (let i = 0; i < 50 && engine.hfPrint?.id !== id; i++) await new Promise((resolve) => setImmediate(resolve));
+  return printReading(engine);
+};
+
+test('a template whose runs printed the paper on every sheet is proved', async () => {
+  const { engine, land } = boundEngine([sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2'), sheet(['Alpha lesson'], '3')], ['odd', 'even', 'odd']);
+  assert.equal(printReading(engine), null, 'nothing is read before a header map of the layout lands');
+  land();
+  const print = await settled(engine);
+  assert.deepEqual([...print.pages.values()].map((v) => [v.h, v.f]), [[true, true], [true, true], [true, true]]);
+  assert.equal(startProved(print, 'odd'), true);
+  assert.equal(startProved(print, 'even'), true);
+  assert.equal(startProved(print, 'another'), false, 'a template the reading has no sheet of');
+  assert.equal(engine.repaints, 1, 'the sheets are built again with what was proved');
+});
+
+test('the runs of a later source of the same layout are read against the paper', async () => {
+  // (a key typed before the opening's header map landed: the map that lands is revision 8's)
+  const { engine, land } = boundEngine([sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2')], ['odd', 'even'], { mapRev: 8 });
+  land();
+  assert.equal(startProved(await settled(engine), 'odd'), true);
+});
+
+test('a template is not proved where a sheet\'s runs print other letters than its paper', async () => {
+  const spring = sheet(['Draft'], '1');
+  spring.paper = [word('Spring', 72, 84), word('Sheet', 272, 689), word('1', 302, 689)];
+  const { engine, land } = boundEngine([spring, sheet(['Draft'], '2'), sheet(['Draft'], '3')], ['odd', 'even', 'odd']);
+  land();
+  const print = await settled(engine);
+  assert.equal(print.pages.get(1).h, false, '"Draft" where the paper prints "Spring"');
+  assert.equal(print.pages.get(1).f, true);
+  assert.equal(startProved(print, 'odd'), false, 'sheet 3 is of the template sheet 1 failed in');
+  assert.equal(startProved(print, 'even'), true);
+});
+
+test('a folio the paper numbers otherwise is not proved', async () => {
+  const sheets = [sheet(['Alpha lesson'], '1'), sheet(['Alpha lesson'], '2')];
+  sheets[0].paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('Sheet', 272, 689), word('7', 302, 689)];
+  sheets[1].paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('Sheet', 272, 689), word('8', 302, 689)];
+  const { engine, land } = boundEngine(sheets, ['odd', 'even']);
+  land();
+  const print = await settled(engine);
+  assert.deepEqual([print.pages.get(1).f, print.pages.get(2).f], [false, false]);
+  assert.equal(startProved(print, 'odd'), false);
+});
+
+test('what cannot be read as text proves nothing', async () => {
+  // the same letters in another order ("iv" for "vi"), a glyph without a
+  // name, a slot that holds art, a sheet without an entry
+  const order = sheet(['Alpha lesson'], 'iv');
+  order.paper = [word('Alpha', 72, 84), word('lesson', 112, 84), word('Sheet', 272, 689), word('vi', 302, 689)];
+  const unnamed = sheet(['Alpha \u{F0041}'], '2');
+  const art = sheet(['Alpha lesson'], '3');
+  art.entry.hg = 1;
+  const none = sheet(['Alpha lesson'], '4');
+  none.entry = undefined;
+  const { engine, land } = boundEngine([order, unnamed, art, none], ['a', 'b', 'c', 'd']);
+  land();
+  const print = await settled(engine);
+  assert.deepEqual([print.pages.get(1).f, print.pages.get(2).h, print.pages.get(3).h, print.pages.get(4).h], [null, null, null, null]);
+  for (const tpl of ['a', 'b', 'c', 'd']) assert.equal(startProved(print, tpl), false, tpl);
+});
+
+test('a head of several lines is read line by line, each from the left', async () => {
+  const two = sheet(['Alpha lesson'], '1');
+  // (the runs: the right part first, then a second line; the paper's words in pdftotext's own order)
+  two.entry.h = [{ k: 'box', h: 8, d: 2, runs: [{ t: 'Field notes', x: 300, f: 'F1' }, { t: 'Alpha', x: 0, f: 'F1' }] },
+    { k: 'box', h: 10, d: 2, runs: [{ t: 'Second line', x: 0, f: 'F1' }] }];
+  two.paper = [word('Second', 72, 96), word('line', 112, 96), word('Field', 372, 84), word('notes', 408, 84), word('Alpha', 72, 84),
+    word('Sheet', 272, 689), word('1', 302, 689)];
+  const { engine, land } = boundEngine([two], ['odd']);
+  land();
+  assert.equal(startProved(await settled(engine), 'odd'), true);
+});
+
+test('a reading stands for the root and geometry it was made with, and the latest binding\'s stands', async () => {
+  const { engine, binding, land } = boundEngine([sheet(['Alpha lesson'], '1')], ['odd']);
+  land();
+  assert.equal(startProved(await settled(engine), 'odd'), true);
+  engine.preDigest = 'q';
+  assert.equal(printReading(engine), null, 'another preamble');
+  engine.preDigest = 'p';
+  engine.geometry = { ...paperGeo, textheight: 500 };
+  assert.equal(printReading(engine), null, 'another geometry');
+  engine.geometry = paperGeo;
+  // (a later generation bound over the same layout: its paper prints another head)
+  const gen = { id: 4, rev: 7, root: binding.gen.root, layoutSig: 'L', filled: false };
+  const later = { gen, pages: new Map([[1, { ...binding.pages.get(1), gen }]]), repaint: binding.repaint };
+  engine.hfBindings.set(4, later);
+  engine.canonical.pageTextBoxes = async () => [[word('Beta', 72, 84), word('Sheet', 272, 689), word('1', 302, 689)]];
+  land();
+  const print = await settled(engine, 4);
+  assert.equal(print.id, 4);
+  assert.equal(startProved(print, 'odd'), false);
+});
+
 // tex64-internal #139: a head or foot band is drawn only while the check of
 // the current source proves it (canonical-arrival.js bandShown), as in
 // ca21f57. A band the sheet had shown was kept after its check failed while
@@ -91,25 +222,102 @@ async function openWithHead(t, text) {
   const until = Date.now() + 600_000;
   while ((engine.opening || engine.hfPending || engine.canonical.info()?.rev !== engine.srcRev || !head()) && Date.now() < until) await sleep(200);
   assert.ok(head(), 'the head of sheet 1 is shown from the exact page before the typing');
-  return { engine, head };
+  return { engine, head, root };
 }
 
-// What typing in the running text does to a head with a rule, as it is
-// (tex64-internal #139 stays open): the band the opening's exact page drew
-// goes with the first key, as in ca21f57, and is drawn again only when a
-// check of the typed source proves it. Measured in Astra audit 5's round, on
-// ca21f57 and here alike: no key of the 12 had the band, nor had the sheet
-// 180 s after the exact paper of the typed source landed. While a band the
-// sheet had shown was kept, it stayed through the keys.
-test('a head band with a rule goes with the first key typed in the running text, as in ca21f57', { skip: !texReady && 'lualatex not installed' }, async (t) => {
-  const text = String.raw`\documentclass{article}
+/** The exact paper of the source the engine holds has landed and what it
+ * does to the heads and feet is done. */
+async function exactPaper(engine, timeout = 300_000) {
+  const until = Date.now() + timeout;
+  for (let quiet = 0; Date.now() < until; await sleep(200)) {
+    const info = engine.canonical.info();
+    quiet = !engine.opening && !engine.hfPending && !info?.inFlight && info?.rev === engine.srcRev ? quiet + 1 : 0;
+    if (quiet >= 4) return info;
+  }
+  return assert.fail('the exact paper of the source did not land');
+}
+
+/** The runs job has been read against the exact paper the engine holds
+ * (canonical-arrival.js F8). */
+async function paperRead(engine, timeout = 60_000) {
+  const until = Date.now() + timeout;
+  const id = () => engine.canonical.info()?.id;
+  while (engine.hfPrint?.id !== id() && Date.now() < until) await sleep(100);
+  assert.equal(engine.hfPrint?.id, id(), 'the runs job was read against the exact paper');
+  return engine.hfPrint;
+}
+
+/** The generation each band drawn on sheet `n` was cut from, by slot. */
+const bandsOn = (engine, n) => Object.fromEntries((engine.getDisplayLists()[n - 1]?.commands ?? [])
+  .filter((c) => c.op === 'chunk' && /^__hf-\d+-[hf]$/.test(c.chunk)).map((c) => [c.hfSlot, c.hfGeneration]));
+
+/** The resident's own runs of slot `which` on sheet `n` (drawn where no
+ * band of an exact page is), and the text they print. */
+const runsOn = (engine, n, which) => (engine.getDisplayLists()[n - 1]?.commands ?? [])
+  .filter((c) => c.src === '_hf' && c.op !== 'chunk' && c.hfSlot === which);
+const printed = (engine, n, which = 'h') => runsOn(engine, n, which).map((c) => c.text ?? '').join('').normalize('NFKC');
+/** The sheets that draw no head or no foot, by either means. */
+const bare = (engine) => engine.pages.map((page) => page.number).filter((n) => {
+  const bands = bandsOn(engine, n);
+  return !(bands.h != null || runsOn(engine, n, 'h').length) || !(bands.f != null || runsOn(engine, n, 'f').length);
+});
+
+/** Waits until both bands of sheet `n` are cut from generation `id`. */
+async function bandsFrom(engine, n, id, timeout = 120_000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    const bands = bandsOn(engine, n);
+    if (bands.h === id && bands.f === id) return true;
+    await sleep(200);
+  }
+  return false;
+}
+
+/** A Build of the engine's source as the app runs it (lualatex, job name
+ * `main`, in a folder of its own), taken by the engine as its exact paper
+ * (server.js /canonical/build-import). */
+async function importBuild(engine, root) {
+  const dir = path.join(root, 'build');
+  mkdirSync(dir, { recursive: true });
+  const source = engine.getSource();
+  const rev = engine.srcRev;
+  const main = path.join(dir, 'main.tex');
+  writeFileSync(main, source);
+  const lease = engine.canonical.acquireBuildLease('build:1', 120_000);
+  assert.ok(lease.acquired, 'the Build holds the lease');
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      await promisify(execFile)('lualatex', ['-interaction=nonstopmode', '-halt-on-error', '-synctex=1', 'main.tex'], { cwd: dir });
+    }
+    const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+    const pdf = path.join(dir, 'main.pdf');
+    const synctex = path.join(dir, 'main.synctex.gz');
+    const prepared = await engine.canonical.prepareBuildGeneration({
+      requestId: 'build:1', token: lease.token, source, rev,
+      pdf, pdfHash: hash(pdf), synctex, synctexHash: hash(synctex),
+      syncInputMap: [{ logicalPath: path.join(engine.canonical.workDir, 'canon.tex'), recordedPath: main }],
+      seedFiles: { aux: readFileSync(path.join(dir, 'main.aux'), 'utf8') },
+    });
+    engine.canonical.schedule(source, rev);
+    return await engine.canonical.commitBuildGeneration(prepared, source, rev);
+  } finally {
+    engine.canonical.releaseBuildLease('build:1', lease.token);
+  }
+}
+
+// What typing in the running text does to a head with a rule. The band a
+// sheet's exact page drew goes with the first key, as in ca21f57 (a band
+// kept through the keys showed the head of the source before them in every
+// rule tried, Astra audits 1 to 5). The resident's own head and foot are
+// drawn in its place: the sheet is never without them.
+const ruled = (head = '') => String.raw`\documentclass{article}
 \usepackage{fancyhdr}
 \pagestyle{fancy}
 \fancyhf{}
 \renewcommand{\headrulewidth}{0.4pt}
 \renewcommand{\sectionmark}[1]{\markboth{#1}{#1}}
 \fancyhead[L]{\leftmark}
-\fancyfoot[C]{Sheet \thepage}
+${head}\fancyfoot[C]{Sheet \thepage}
 \begin{document}
 \section{Alpha lesson}
 ${lorem('a', 30)}
@@ -119,18 +327,175 @@ ${lorem('b', 20)} TYPEHERE ${lorem('c', 10)}
 ${lorem('d', 40)}
 \end{document}
 `;
-  const { engine, head } = await openWithHead(t, text);
+
+/** The reproduction of #139: the same head and foot over two sections, six
+ * sheets. A Build of it taken as the exact paper puts its own bands on the
+ * sheets. */
+const lessons = (head = '') => ruled(head).replace('\\end{document}', String.raw`\section{Beta lesson}
+${lorem('e', 30)} ${lorem('f', 30)}
+
+${lorem('g', 40)}
+\end{document}`);
+
+/** Types `keys` letters after TYPEHERE. `missing`: the keys after which sheet
+ * 1 had no band; `unfurnished`: those after which a sheet drew no head or no
+ * foot at all. */
+async function typeAtMark(engine, head, keys = 12) {
   const missing = [];
+  const unfurnished = [];
   let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
-  for (let k = 0; k < 12; k++) {
+  for (let k = 0; k < keys; k++) {
     await engine.edit(at, at, 'x');
     at++;
     if (!head()) missing.push(`TYPEHERE+${k + 1}`);
+    if (bare(engine).length) unfurnished.push(`TYPEHERE+${k + 1}: sheet ${bare(engine).join(', ')}`);
     await sleep(150);
   }
-  t.diagnostic(`keys without the head: ${missing.length ? missing.join(' ') : 'none'}`);
-  assert.equal(missing[0], 'TYPEHERE+1', 'the band goes with the first key, as in ca21f57 (tex64-internal #139)');
+  return { missing, unfurnished };
+}
+
+// tex64-internal #139: after the first key the sheets had no head and no foot
+// (the reproduction: fancyhdr, three sheets; no key of the 12 had them, nor
+// had the sheet 180 s after the exact paper of the typed source, here and on
+// ca21f57 alike). The sheets before the first block that ends on a later one
+// had no furniture state to their left, so their own runs counted as not
+// established (page-metadata.js pageSpecs): only the band could draw them.
+// They stand on the body's start once the runs job has printed the paper on
+// every sheet of their template (canonical-arrival.js F8).
+test('a head with a rule stays on every sheet at every key typed in the running text', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { engine, head } = await openWithHead(t, ruled());
+  const print = await paperRead(engine);
+  assert.deepEqual([...print.pages.values()].map((v) => [v.h, v.f]), [[true, true], [true, true], [true, true]],
+    'the runs job prints each sheet\'s head and foot as the paper has them');
+  const { missing, unfurnished } = await typeAtMark(engine, head);
+  assert.equal(missing[0], 'TYPEHERE+1', 'the band of the source before the key goes with the first key');
+  assert.deepEqual(unfurnished, [], 'every sheet draws a head and a foot after every key');
+  assert.equal(printed(engine, 1), 'Alphalesson');
+  assert.equal(printed(engine, 1, 'f'), 'Sheet1');
+  assert.ok(runsOn(engine, 1, 'h').some((c) => c.op === 'rule'), 'the head\'s rule is drawn');
 });
+
+// (audit of #139) Where the runs job cannot stand in the page's place, its
+// runs print other letters than the paper: "Sheet 1" for a folio set before
+// the body begins, the head without the box it only uses, \jobname as the
+// resident has it, the head macro as it is outside the group a page break
+// falls in. The leading sheets, which have no observation of their own, then
+// keep the provisional folio, as before; they never draw those runs.
+const firstGroup = String.raw`\documentclass{article}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\newcommand{\editionname}{Draft}
+\fancyhead[L]{\editionname}
+\fancyfoot[C]{Sheet \thepage}
+\begin{document}
+{\def\editionname{Spring} ${lorem('g', 60)}\par}
+
+${lorem('b', 20)} TYPEHERE ${lorem('c', 10)}
+
+${lorem('d', 40)}
+\end{document}
+`;
+const unprintable = [
+  ['a folio set before the body begins', ruled('\\setcounter{page}{7}\n'), 'f', (text) => /^Sheet[123]$/.test(text)],
+  ['a box the head only uses', ruled('\\newsavebox{\\headbox}\n\\fancyhead[R]{Report \\usebox{\\headbox}}\n')
+    .replace('\\section{Alpha lesson}', '\\sbox{\\headbox}{BOXTEXT}\n\\section{Alpha lesson}'), 'h',
+  (text) => text.includes('Report') && !text.includes('BOXTEXT')],
+  ['\\jobname', ruled('\\fancyhead[R]{File \\jobname}\n'), 'h', (text) => text.includes('File') && !text.includes('canon')],
+  ['a head macro redefined inside a group a page break falls in', firstGroup, 'h', (text, n) => n === 1 && text.includes('Draft')],
+];
+for (const [name, text, which, wrong] of unprintable) {
+  test(`the leading sheets draw no runs the paper does not print: ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const { engine } = await openWithHead(t, text);
+    const print = await paperRead(engine);
+    assert.ok([...print.pages.values()].some((v) => v[which] === false), 'the runs job prints other letters than the paper');
+    const check = (when) => {
+      for (const { number: n } of engine.pages.slice(0, -1)) {
+        const drawn = printed(engine, n, which);
+        t.diagnostic(`${when}: sheet ${n} "${drawn}"`);
+        assert.ok(!wrong(drawn, n), `${when}, sheet ${n} draws "${drawn}"`);
+      }
+    };
+    let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+    await engine.edit(at, at, 'x');
+    at++;
+    check('with the key');
+    await sleep(1200);
+    check('with the runs of the typed source');
+    await exactPaper(engine);
+    await paperRead(engine);
+    await engine.edit(at, at, 'y');
+    check('with a key after the exact paper of the typed source');
+    await sleep(1200);
+    check('with its runs');
+  });
+}
+
+// What was proved is the root's: a folio set in the preamble after the
+// reading makes "Sheet 1" the wrong foot, and the leading sheets stop drawing
+// it with the edit, before any paper of the new preamble has been read.
+test('the leading sheets stop drawing their runs when the preamble changes', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const { engine } = await openWithHead(t, ruled());
+  await paperRead(engine);
+  let at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+  await engine.edit(at, at, 'x');
+  assert.equal(printed(engine, 1, 'f'), 'Sheet1', 'proved, the leading sheet draws its foot');
+  const pre = engine.getSource().indexOf('\\fancyfoot[C]');
+  const check = (when) => {
+    for (const { number: n } of engine.pages.slice(0, -1)) {
+      const drawn = printed(engine, n, 'f');
+      t.diagnostic(`${when}: sheet ${n} "${drawn}"`);
+      assert.ok(!/^Sheet[123]$/.test(drawn), `${when}, sheet ${n} draws "${drawn}"`);
+    }
+  };
+  await engine.edit(pre, pre, '\\setcounter{page}{7}\n');
+  check('with the preamble edit');
+  await exactPaper(engine);
+  const print = await paperRead(engine);
+  assert.ok([...print.pages.values()].every((v) => v.f === false), 'the paper numbers its sheets from 7');
+  check('with the exact paper of the new preamble');
+  at = engine.getSource().indexOf('TYPEHERE') + 'TYPEHERE'.length;
+  await engine.edit(at, at, 'y');
+  check('with a key in the running text');
+  await sleep(1200);
+  check('with its runs');
+});
+
+// A Japanese class: the head and foot are read as the same letters on both
+// sides (luatexja's glyphs carry their own names), so the leading sheets draw
+// them at every key.
+const japaneseReady = texReady && spawnSync('kpsewhich', ['ltjsarticle.cls']).status === 0;
+const japanese = String.raw`\documentclass{ltjsarticle}
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{数学演習 第3回}
+\fancyfoot[C]{― \thepage ―}
+\begin{document}
+\section{極限と連続}
+${Array.from({ length: 70 }, (_, i) => `これは${i + 1}番目の文で、関数の極限について長めに述べて行を埋めます。`).join('')} TYPEHERE ${Array.from({ length: 70 }, (_, i) => `続きの${i + 1}番目の文で、連続性について長めに述べて行を埋めます。`).join('')}
+
+${Array.from({ length: 90 }, (_, i) => `最後の段落の${i + 1}番目の文で、微分について述べます。`).join('')}
+\end{document}
+`;
+test('a Japanese head and foot stay on every sheet at every key', { skip: !japaneseReady && 'lualatex with ltjsarticle not installed' }, async (t) => {
+  const { engine, head } = await openWithHead(t, japanese);
+  const print = await paperRead(engine);
+  assert.ok([...print.pages.values()].every((v) => v.h === true && v.f === true), 'the runs job prints the paper\'s head and foot');
+  const { unfurnished } = await typeAtMark(engine, head, 6);
+  assert.deepEqual(unfurnished, [], 'every sheet draws a head and a foot after every key');
+  assert.equal(printed(engine, 1), '数学演習第3回');
+  assert.equal(printed(engine, 2, 'f'), '―2―');
+});
+
+/** The head the resident draws on sheet 1, where it draws one, is not the
+ * head of the source before the edit. */
+function notStale(t, engine, stale, when) {
+  const text = printed(engine, 1);
+  t.diagnostic(`${when}: band ${JSON.stringify(bandsOn(engine, 1))} runs "${text}"`);
+  assert.ok(!stale(text), `${when}, sheet 1 reads "${text}": the head of the source before the edit`);
+}
+const springStale = (text) => text.includes('Spring') && !text.includes('Springfield');
 
 // (Astra audit of #139) letters typed in the argument of a command that may
 // store them rather than print them: `\issuedfor{Spring}` → `{Springfield}`,
@@ -159,6 +524,11 @@ ${lorem('b', 40)}
   const at = text.indexOf('{Spring}') + '{Spring'.length;
   await engine.edit(at, at, 'field');
   assert.equal(head(), false, 'the head reading the argument is withdrawn at once');
+  notStale(t, engine, springStale, 'with the keystroke');
+  // (#139) the exact paper of the typed source brings its own head
+  const info = await exactPaper(engine);
+  notStale(t, engine, springStale, 'with the exact paper');
+  assert.deepEqual(bandsOn(engine, 1), { h: info.id, f: info.id }, 'the band is the typed source\'s ("Springfield")');
 });
 
 // (Astra audit 2 of #139) letters in a starred command's argument, in an
@@ -194,6 +564,8 @@ for (const [name, text, anchor, typed] of storedCases) {
     const at = text.indexOf(anchor) + anchor.length;
     await engine.edit(at, at, typed);
     assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+    // (the third case leaves the head as it was: "Spring" is right there)
+    notStale(t, engine, typed === 'field' ? springStale : () => false, 'with the keystroke');
   });
 }
 
@@ -233,6 +605,7 @@ for (const [name, text] of titleCases) {
     const at = text.indexOf('Spring') + 'Spring'.length;
     await engine.edit(at, at, 'field');
     assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+    notStale(t, engine, springStale, 'with the keystroke');
   });
 }
 
@@ -264,6 +637,7 @@ test('a head band goes when a later sheet\'s title an earlier head prints is typ
   const at = laterTitle.indexOf('{Spring}') + '{Spring'.length;
   await engine.edit(at, at, 'field');
   assert.equal(head(), false, 'the band of sheet 1 is withdrawn with the keystroke');
+  notStale(t, engine, springStale, 'with the keystroke');
 });
 
 const provisional = String.raw`\documentclass{article}
@@ -290,6 +664,7 @@ test('a head band goes when a character is deleted, as an active one may be', { 
   const at = provisional.indexOf('Spring*') + 'Spring'.length;
   await engine.edit(at, at + 1, '');
   assert.equal(head(), false, 'the band is withdrawn with the keystroke');
+  notStale(t, engine, (text) => text.includes('Provisional'), 'with the keystroke');
 });
 
 // (Astra audit 5 of #139) two insertions of plain prose kept a head of the
@@ -354,14 +729,17 @@ ${survey(9)}
 `);
 const inventoryProse = ' The crew also inspected the old stone wall along the north field. They measured the distance between markers and checked the inscriptions against the map. At the second gate the foundations were visible beneath the roots of a fallen tree. Both courses of stone continued east of the path. The lower course could be traced as far as the bend in the stream. Farther downstream the bank had collapsed and the water covered the remaining stones. On the return walk the crew photographed the gate from the lane and from the meadow. The photographs include a scale and a card giving the date of the visit. The plan in the archive shows a second entrance near the orchard. No trace of that entrance was visible from the lane. Access from the orchard will be needed to establish its position.';
 const auditFive = [
-  ['a letter is typed in the first word an \\everypar hook stores for the head', stationRegister, 'Kaiserslauter', 'n'],
-  ['typed prose moves the label a head\'s \\pageref reads to the next sheet', inventoryPages, 'in Spring on each of the old boundary stones.', inventoryProse],
+  ['a letter is typed in the first word an \\everypar hook stores for the head', stationRegister, 'Kaiserslauter', 'n',
+    (text) => text.includes('Kaiserslauter') && !text.includes('Kaiserslautern')],
+  ['typed prose moves the label a head\'s \\pageref reads to the next sheet', inventoryPages, 'in Spring on each of the old boundary stones.', inventoryProse,
+    (text) => /page1$/.test(text)],
 ];
-for (const [name, text, anchor, typed] of auditFive) {
+for (const [name, text, anchor, typed, stale] of auditFive) {
   test(`a head band goes when ${name}`, { skip: !texReady && 'lualatex not installed' }, async (t) => {
     const { engine, head } = await openWithHead(t, text);
     const at = text.indexOf(anchor) + anchor.length;
     await engine.edit(at, at, typed);
     assert.equal(head(), false, 'the band of sheet 1 is withdrawn with the keystroke');
+    notStale(t, engine, stale, 'with the keystroke');
   });
 }

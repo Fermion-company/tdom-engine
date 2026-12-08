@@ -108,7 +108,7 @@ import { buildClosureDeferredResponse } from './update-response.js';
 import {
   onCanonicalResult as onCanonicalResultHelper,
   cropCanonicalChunks as cropCanonicalChunksHelper,
-  queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, entryShown,
+  queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, entryShown, printReading, startProved,
   bindSettledFurniture, bindingDue, provisionalFolio, bandsApart, furnitureSourceKey,
   pumpCanonicalFurniture, placementVerified,
   verifyAgainstCanonical as verifyAgainstCanonicalHelper,
@@ -3140,7 +3140,9 @@ export class CheckpointEngine {
     const style = this.initialStyle;
     const pre = this.preDigest;
     const recordsFurniture = !!this.hfWatchVersion && !this.hfLiteralRoot;
+    const print = printReading(this);
     if (noted?.epoch === epoch && noted.style === style && noted.pre === pre && noted.recordsFurniture === recordsFurniture &&
+        noted.print === print &&
         ((noted.pages === pages && noted.blocks === this.blocks) ||
           (sameLayout && noted.pages === this.pages && noted.blocks.length === this.blocks.length &&
             noted.blocks.at(-1)?.id === this.blocks.at(-1)?.id))) {
@@ -3148,9 +3150,9 @@ export class CheckpointEngine {
       noted.blocks = this.blocks;
       return noted;
     }
-    const specs = pageSpecs(pages, this.blocks, style, { furniture: recordsFurniture });
+    const specs = pageSpecs(pages, this.blocks, style, { furniture: recordsFurniture, startProved: (tpl) => startProved(print, tpl) });
     const sig = fnv1a(JSON.stringify(specs.map(({ state, ...spec }) => state ? { ...spec, state: furnitureStateKey(state) } : spec)));
-    this.currentSpecs = { pages, blocks: this.blocks, specs, sig, epoch, style, pre, recordsFurniture };
+    this.currentSpecs = { pages, blocks: this.blocks, specs, sig, epoch, style, pre, recordsFurniture, print };
     return this.currentSpecs;
   }
 
