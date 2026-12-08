@@ -92,6 +92,12 @@ export function resetOpenState(engine, text, file) {
   engine.tocOwed = false;
   engine.hf = new Map();
   engine.hfSig = null;
+  engine.shipPaintNames = null;
+  engine.shipPaintUsed = false;
+  engine.shipPaintAt = null;
+  engine.shipPaintDefs = null;
+  engine.shipPaintStray = false;
+  engine.shipPaintMarked = false;
   // (what each page's head and foot were made from, from the first source change on: engine-v3.js #noteFurnitureInputs)
   engine.hfInputs = null;
   engine.hfInputsSpecs = null;

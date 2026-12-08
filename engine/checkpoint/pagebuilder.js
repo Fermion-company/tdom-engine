@@ -1560,6 +1560,8 @@ export function reconcile(newPages, oldPages, sameFurniturePage = null) {
 
 function sameIdentity(a, b) {
   if (a.folio !== b.folio) return false;
+  // (whether the page waits for paint added at shipout: ship-paint.js)
+  if ((a.shipPaint ?? null) !== (b.shipPaint ?? null)) return false;
   const pa = a.pendingExact ?? [];
   const pb = b.pendingExact ?? [];
   if (pa.length !== pb.length || pa.some((bid, i) => bid !== pb[i])) return false;

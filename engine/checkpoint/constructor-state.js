@@ -99,6 +99,15 @@ export function initializeEngineState(
   engine.retiredInputs = new Map(); // boundary -> { why, pid, at } of its last retirement (#restoreInput)
   engine.hf = new Map(); // page number -> {h: items, f: items} TeX-typeset header/footer
   engine.hfSig = null; // page-spec signature of the layout the hf map was built for (engine-v3.js #noteSpecs)
+  // paint blocks add at shipout (ship-paint.js): the document's names that
+  // may reach such a call, whether the body uses one, and whether the exact
+  // paper showed such paint on a page no block accounts for
+  engine.shipPaintNames = null;
+  engine.shipPaintUsed = false;
+  engine.shipPaintAt = null;
+  engine.shipPaintDefs = null;
+  engine.shipPaintStray = false;
+  engine.shipPaintMarked = false;
   engine.hfJob = null; // the header job in flight, its owner (header-scheduler.js)
   engine.hfWitness = null; // the furniture witness replay owed (chain-pass.js runWitnessPass)
   engine.hfCanon = null; // the canonical generation whose bands are being cut (canonical-arrival.js)

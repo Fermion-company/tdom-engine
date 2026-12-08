@@ -7,6 +7,8 @@
 // This is deliberately not a TeX expander: it follows only balanced local
 // definitions and propagates known page-building sinks to a fixed point.
 
+import { fnv1a } from '../hash.js';
+
 const STRUCTURAL_ENVIRONMENTS = new Set([
   'multicols',
   'multicols*',
@@ -75,6 +77,23 @@ const DOCUMENT_GLOBAL_SINKS = new Set([
   'tokenization-change',
   'page-geometry-change',
 ]);
+
+// Code added to shipout/background or shipout/foreground paints behind or
+// over a page that is already built: it adds no page, discards none and
+// moves no line, so the resident layout stays the document's. The pages
+// from the one open at such a call wait for their exact paper
+// (ship-paint.js). The other shipout hooks may discard or rebuild the page
+// box and stay document-global.
+export const SHIPOUT_PAINT_SINK = 'shipout-paint';
+const SHIPOUT_PAINT_HOOK_RE = /^shipout\/(?:background|foreground)$/;
+
+/** The sink of the structural command `control` names at its place in `source`. */
+function structuralCommandSink(source, control) {
+  const sink = STRUCTURAL_COMMANDS.get(control.name);
+  if (sink !== 'output-hook-change' || (control.name !== 'AddToHook' && control.name !== 'AddToHookNext')) return sink;
+  const hook = readBalanced(source, control.end);
+  return hook && SHIPOUT_PAINT_HOOK_RE.test(hook.value.trim()) ? SHIPOUT_PAINT_SINK : sink;
+}
 
 // These commands/environments have a stable LaTeX meaning that does not
 // grant access to the output routine. Local redefinitions still win: the
@@ -551,7 +570,8 @@ export function collectDefinitions(source) {
 
 function documentGlobalSinksIn(body) {
   const sinks = new Set();
-  if (/\\(?:AddToHook|AddToHookNext)\s*\{\s*shipout(?:\/[^}]*)?\s*\}/.test(body) ||
+  if ([...body.matchAll(/\\(?:AddToHook|AddToHookNext)\s*\{\s*(shipout(?:\/[^}]*)?)\s*\}/g)]
+        .some((hook) => !SHIPOUT_PAINT_HOOK_RE.test(hook[1].trim())) ||
       /\\At(?:BeginShipout(?:Next)?|EndShipout|BeginDvi|EndDvi)\b/.test(body)) {
     sinks.add('output-hook-change');
   }
@@ -593,7 +613,7 @@ function inspectDefinition(record, defs) {
       }
       // A source-local definition is the binding this scanner can inspect;
       // do not assign the primitive/built-in meaning merely from its name.
-      const direct = defs.has(`\\${control.name}`) ? null : STRUCTURAL_COMMANDS.get(control.name);
+      const direct = defs.has(`\\${control.name}`) ? null : structuralCommandSink(body, control);
       if (direct) record.direct.add(direct);
       if (control.name === 'begin' || control.name === 'end') {
         const env = readBalanced(body, control.end);
@@ -731,9 +751,10 @@ function exactCommandEffect(
       i++;
       continue;
     }
-    const commandSink = defs.has(`\\${control.name}`) ? null : STRUCTURAL_COMMANDS.get(control.name);
+    const commandSink = defs.has(`\\${control.name}`) ? null : structuralCommandSink(body, control);
     if (commandSink) {
-      effects.push({ kind: 'command', sink: commandSink });
+      // (paint at shipout is no effect on the segments)
+      if (commandSink !== SHIPOUT_PAINT_SINK) effects.push({ kind: 'command', sink: commandSink });
       covered.add(commandSink);
       i = control.end;
       continue;
@@ -809,6 +830,7 @@ function exactCommandEffect(
       }
       effects.push(...nested);
       for (const effect of nested) covered.add(effect.sink);
+      if (dependency.may.has(SHIPOUT_PAINT_SINK)) covered.add(SHIPOUT_PAINT_SINK);
     } else if (controlNeedsProof(control.name)) {
       // Certification is intentionally much narrower than hazard
       // discovery. Unknown commands may have an output-routine meaning at
@@ -845,7 +867,7 @@ function selfContainedCommand(key, defs, memo = new Map(), active = new Set()) {
   if (memo.has(key)) return memo.get(key);
   const record = defs.get(key);
   if (!record || record.definitionKind !== 'command' || !record.bodies.length || active.has(key) ||
-      ![...record.may].every((sink) => SELF_CONTAINED_SINKS.has(sink))) {
+      ![...record.may].every((sink) => sink === SHIPOUT_PAINT_SINK || SELF_CONTAINED_SINKS.has(sink))) {
     memo.set(key, false);
     return false;
   }
@@ -989,6 +1011,12 @@ function maskSpans(source, spans) {
   return applyBlank(source, blank);
 }
 
+// A definition that reaches nothing but paint at shipout builds no page and
+// opens no box: for the segments and the pages it is any other macro, and
+// its use is recorded only so the engine watches the hooks.
+const paintOnly = (record) => record?.may.size === 1 && record.may.has(SHIPOUT_PAINT_SINK);
+const paintUse = (key, at) => ({ key, at, sinks: [SHIPOUT_PAINT_SINK], effects: [], exact: true, scoped: false, unresolved: [] });
+
 function usedStructuralAliases(bodyInfo, defs) {
   const found = [];
   // (a use is only ever recorded for a definition that may reach a sink:
@@ -1000,7 +1028,8 @@ function usedStructuralAliases(bodyInfo, defs) {
       break;
     }
   }
-  if (!reaching) return found;
+  // (and a call that adds paint at shipout, written out, names its hook)
+  if (!reaching && !bodyInfo.masked.includes('shipout/')) return found;
   const source = maskSpans(bodyInfo.masked, bodyInfo.spans);
   const exactMemo = new Map();
   const unresolvedMemo = new Map();
@@ -1018,7 +1047,9 @@ function usedStructuralAliases(bodyInfo, defs) {
       if (env) {
         const key = `env:${env.value.trim()}`;
         const record = defs.get(key);
-        if (record?.may.size) {
+        if (paintOnly(record)) {
+          if (control.name === 'begin') found.push(paintUse(key, i));
+        } else if (record?.may.size) {
           const unresolved = unresolvedDefinitionCommands(key, defs, unresolvedMemo);
           // The custom environment's own literal begin/end already gives the
           // raw segmenter an exact nesting boundary. It only needs to carry
@@ -1043,7 +1074,12 @@ function usedStructuralAliases(bodyInfo, defs) {
     }
     const key = `\\${control.name}`;
     const record = defs.get(key);
-    if (record?.may.size) {
+    if (paintOnly(record)) {
+      found.push(paintUse(key, i));
+    } else if (!record && structuralCommandSink(source, control) === SHIPOUT_PAINT_SINK) {
+      // (the call written out: recorded so the exact paper is asked for its account)
+      found.push(paintUse(key, i));
+    } else if (record?.may.size) {
       const exact = exactCommandEffect(key, defs, exactMemo);
       const unresolved = exact ? [] : unresolvedDefinitionCommands(key, defs, unresolvedMemo);
       // An uncertified command that still opens and closes its boxes within
@@ -1088,7 +1124,7 @@ export function classifyStructuralAliases(preamble, body) {
 // a 389-page book re-read 1.6 MB of source, about 80 ms). A block is scanned
 // on its own, which is what the joined text gives too: blocks are joined by a
 // blank line and each closes its own groups.
-let blockScan = null; // { infos: Map(text -> info), signature, uses: Map(text -> found) }
+let blockScan = null; // { infos: Map(text -> info), signature, uses: Map(text -> found), defsHash }
 export function classifyStructuralAliasesOfBlocks(preamble, texts) {
   const preInfo = collectDefinitions(preamble);
   const infos = new Map();
@@ -1131,6 +1167,7 @@ export function classifyStructuralAliasesOfBlocks(preamble, texts) {
   const kept = blockScan?.signature === signature ? blockScan.uses : null;
   const usesByText = new Map();
   const uses = [];
+  let paintAt = null;
   let offset = 0;
   for (const text of texts) {
     let found = usesByText.get(text);
@@ -1139,19 +1176,59 @@ export function classifyStructuralAliasesOfBlocks(preamble, texts) {
       usesByText.set(text, found);
     }
     for (const use of found) uses.push(offset ? { ...use, at: use.at + offset } : use);
+    if (found.length && !paintAt?.has(text)) {
+      const at = paintCallsOf(found);
+      if (at) (paintAt ??= new Map()).set(text, at);
+    }
     offset += text.length + 2;
   }
-  blockScan = { infos, signature, uses: usesByText };
-  return classification(defs, preambleUses, uses);
+  // (the body's definitions as one value, for a document that has such a
+  // call: what each defines, not the prose of the blocks they stand in)
+  let defsHash = null;
+  if (paintAt) {
+    defsHash = blockScan?.signature === signature && blockScan.defsHash != null ? blockScan.defsHash : null;
+    if (defsHash === null) {
+      let made = '';
+      for (const text of defining) {
+        for (const [key, record] of infos.get(text).defs) made += `${key}\u0000${record.definitionKind}\u0000${[...record.direct].join(',')}\u0000${record.bodies.join('\u0000')}\u0001`;
+      }
+      defsHash = fnv1a(made);
+    }
+  }
+  blockScan = { infos, signature, uses: usesByText, defsHash };
+  const verdict = classification(defs, preambleUses, uses);
+  // Beside the verdict, which is the joined text's: where, in the text of
+  // each block that has one, a call that may add paint at shipout begins
+  // (null when no block has one), and the definitions those calls are read
+  // against, as one value (ship-paint.js).
+  Object.defineProperty(verdict, 'shipoutPaintAt', { value: paintAt, enumerable: false });
+  Object.defineProperty(verdict, 'shipoutPaintDefs', { value: defsHash, enumerable: false });
+  return verdict;
+}
+
+// (one array per scan of a block: the same object while the scan is kept)
+const PAINT_CALLS = new WeakMap();
+function paintCallsOf(found) {
+  let at = PAINT_CALLS.get(found);
+  if (at === undefined) {
+    at = found.filter((use) => use.sinks.includes(SHIPOUT_PAINT_SINK)).map((use) => use.at);
+    PAINT_CALLS.set(found, (at = at.length ? at : null));
+  }
+  return at;
 }
 
 function classification(defs, preambleUses, uses) {
   const implicitPageBindings = [...defs.values()].filter((record) =>
     ['\\output', '\\shipout', '\\RawShipout'].includes(record.key)
   );
+  // (paint added by the preamble is on every page, or on the first: the
+  // resident sets no block that would show where)
+  const preamblePaint = preambleUses.filter((use) => use.sinks.includes(SHIPOUT_PAINT_SINK))
+    .map((use) => ({ ...use, sinks: use.sinks.map((sink) => (sink === SHIPOUT_PAINT_SINK ? 'output-hook-change' : sink)) }));
   const unsafeUses = [
-    ...preambleUses.filter((use) =>
-      !use.exact || use.sinks.some((sink) => DOCUMENT_GLOBAL_SINKS.has(sink))
+    ...preamblePaint,
+    ...preambleUses.filter((use) => !use.sinks.includes(SHIPOUT_PAINT_SINK) &&
+      (!use.exact || use.sinks.some((sink) => DOCUMENT_GLOBAL_SINKS.has(sink)))
     ),
     ...uses.filter((use) =>
       !use.exact || use.sinks.some((sink) => DOCUMENT_GLOBAL_SINKS.has(sink))
@@ -1171,7 +1248,9 @@ function classification(defs, preambleUses, uses) {
   const segmentEvents = uses
     .filter((use) => use.exact && use.effects.length &&
       !use.sinks.some((sink) => DOCUMENT_GLOBAL_SINKS.has(sink)))
-    .map((use) => ({ at: use.at, key: use.key, sinks: use.sinks, effects: use.effects }));
+    // (paint at shipout is no boundary for the segments: ship-paint.js)
+    .map((use) => ({ at: use.at, key: use.key, sinks: use.sinks.filter((sink) => sink !== SHIPOUT_PAINT_SINK),
+      effects: use.effects }));
   const open = [];
   for (const event of segmentEvents) {
     for (const effect of event.effects) {
@@ -1199,7 +1278,7 @@ function classification(defs, preambleUses, uses) {
       : (use.unresolved?.length ?? 0) > 0 ||
           use.sinks.some((sink) => SUFFIX_SCOPED_SINKS.has(sink))
         ? 'suffix'
-        : use.sinks.some((sink) => SHIPPING_EXACT_SINKS.has(sink))
+        : use.sinks.some((sink) => SHIPPING_EXACT_SINKS.has(sink) || sink === SHIPOUT_PAINT_SINK)
           ? 'page'
           : 'block',
     authority: !use.exact || use.sinks.some((sink) => DOCUMENT_GLOBAL_SINKS.has(sink))
@@ -1207,9 +1286,11 @@ function classification(defs, preambleUses, uses) {
       : ((use.unresolved?.length ?? 0) > 0 ||
           use.sinks.some((sink) => SHIPPING_EXACT_SINKS.has(sink)))
         ? 'shipping'
-        : use.sinks.some((sink) => RESCUE_REQUIRED_SINKS.has(sink))
-          ? 'rescue'
-          : 'resident',
+        : use.sinks.includes(SHIPOUT_PAINT_SINK)
+          ? 'canonical'
+          : use.sinks.some((sink) => RESCUE_REQUIRED_SINKS.has(sink))
+            ? 'rescue'
+            : 'resident',
     unresolved: use.unresolved ?? [],
   }));
   return {
@@ -1226,6 +1307,10 @@ function classification(defs, preambleUses, uses) {
     requiresShippingExact: shippingExactUses.length > 0,
     shippingExactUses,
     scopes,
+    // whether the body, as this scan reads it, may add paint at shipout, and
+    // the document's own names that may (ship-paint.js)
+    shipoutPaintUsed: uses.some((use) => use.sinks.includes(SHIPOUT_PAINT_SINK)),
+    shipoutPaint: [...defs.values()].filter((record) => record.may.has(SHIPOUT_PAINT_SINK)).map((record) => record.key),
     aliases: new Map([...defs].map(([key, value]) => [key, [...value.may]])),
   };
 }

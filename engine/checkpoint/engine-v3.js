@@ -67,6 +67,7 @@ import { computeToc, furnitureGalleyKey, furnitureStateKey, pageSpecs, hfJobBody
 import { chunkTargets } from './chunk-targets.js';
 import { editPageRenderIds, focusRescueIds, hasDefinitionEdit } from './update-helpers.js';
 import { paginateNow, rebuildUnits } from './units.js';
+import { markShipPaint, placeShipPaint, shipPaintPages, textAsRead } from './ship-paint.js';
 import { expandIncludes, includeOnlyFromSource, watchInclude } from './include-expander.js';
 import { announceIncludeReads, announceResourceReads, inputReadCurrent } from './include-cache.js';
 import { needsRescue, projectPackageText } from './rescue-classifier.js';
@@ -258,6 +259,8 @@ export class CheckpointEngine {
     const source = this.store.get(file);
     const reserved = this.srcRev + 1;
     this.canonical.restoreProjectSeeds(file, source, { place: canonicalBaseline && projectSeeds });
+    // (it starts before the gate has read the source: ship-paint.lua)
+    this.canonical.shipPaintWatch = true;
     if (canonicalBaseline && process.env.TDOM_CANON_EARLY_BASELINE !== '0') {
       this.canonical.schedule(source, reserved, { firstPaper });
     }
@@ -805,6 +808,7 @@ export class CheckpointEngine {
     const bodyContext = `${this.closureDeferred?.residentSrcRev ?? this.srcRev}/${this.pages.length}`;
     for (const page of this.pages) {
       if (!page.dl || (page.dl.hfKey ?? page.dl.hfSig) !== this.furnitureSig(page.number, page) ||
+          (page.dl.shipPaint ?? null) !== (page.shipPaint ?? null) ||
           displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], bodyContext)) {
         page.dl = this.#displayList(page, bodyContext);
       }
@@ -1046,7 +1050,12 @@ export class CheckpointEngine {
         this.hfWatchVersion;
       const watchNames = this.hfWatchNames;
       const trackFolio = !this.opening;
-      const flags = (keystroke ? 'K' : '') + (trackFolio ? 'F' : '') + (watchFurniture ? `W${watchFurniture}` : '');
+      // R: the job reports what TeX made of its lines as it read them
+      // (ship-paint.js; only for a text the gate read paint at shipout in)
+      const watchRead = (!override || override.text != null) &&
+        !!this.shipPaintAt?.has(override?.text ?? block.text);
+      const flags = (keystroke ? 'K' : '') + (trackFolio ? 'F' : '') + (watchFurniture ? `W${watchFurniture}` : '') +
+        (watchRead ? 'R' : '');
       ck.send(`${advance ? 'STEP' : 'JOB'} ${jobId} ${idx + 1} ${body.length} ${capture} ${calibrate ? 'C' : interactive ? 'F' : 'B'} ${liveFloor}${flags ? ' ' + flags : ''}\n`);
       ck.sendRaw(body);
       // The block this edit changed ships its exact RENDER beside its JOB,
@@ -1102,6 +1111,14 @@ export class CheckpointEngine {
         }
       }
       const [galley, nextCheckpoint] = await Promise.all([galleyP, ckptP]);
+      if (galley.tdomRead) {
+        if (watchRead) {
+          const text = override?.text ?? block.text;
+          galley.tdomReadAs = textAsRead(text, jobPrelude, galley.tdomRead,
+            { at: this.shipPaintAt?.get(text), names: this.shipPaintNames });
+        }
+        delete galley.tdomRead;
+      }
       if (watchFurniture && Number(galley.furniture?.watch) === watchFurniture) {
         galley.furniture.covered = watchNames;
       }
@@ -1646,6 +1663,11 @@ export class CheckpointEngine {
         g.tdomRefVals = refSnapshot;
         g.refs = [...new Set([...(g.refs ?? []), ...Object.keys(refSnapshot)])];
       }
+      if (g.tdomRead) {
+        // (read from an older checkpoint: ship-paint.js addsShipPaint)
+        g.tdomReadAs = textAsRead(block.text, prelude, g.tdomRead, null, true);
+        delete g.tdomRead;
+      }
       // its exact render forks the same peer with the same prelude
       g.tdomColdPreview = { peer: ck, prelude, text: block.text, early };
       return g;
@@ -1680,7 +1702,7 @@ export class CheckpointEngine {
       }
       this._reject(key, new Error('cold preview unused'));
     };
-    ck.send(`JOB ${jobId} -1 ${payload.length} - F 0\n`);
+    ck.send(`JOB ${jobId} -1 ${payload.length} - F 0${this.shipPaintAt?.has(block.text) ? ' R' : ''}\n`);
     ck.sendRaw(payload);
     // The first keystroke after a pause also sends the exact RENDER the pump
     // would send once the preview is adopted (same peer, prelude and text),
@@ -3044,8 +3066,47 @@ export class CheckpointEngine {
 
   // ------------------------------------- canonical arrival + verification
 
+  /**
+   * The exact paper's own account of the pages painted at shipout
+   * (ship-paint.lua) against the pages the blocks account for. Paint on
+   * another page was added where no call of a block accounts for it (a
+   * class, an \everypar, a file the next run reads): nothing places it, and
+   * every page waits for its exact paper until an exact paper of the current
+   * source shows none there. Returns whether that changed. Only for a source
+   * the gate read such a call in (the opened source's compile keeps the
+   * account whatever the gate says), and never inside an update: its blocks
+   * are the new source's while the revision is still the paper's. Nor while
+   * an update is put off (an unfinished construct): the paper is the typed
+   * source's, the blocks and pages the one before it. `placed`: where the
+   * blocks put such paint on `pages` (placeShipPaint).
+   */
+  #settleShipPaintStray(pages, placed = placeShipPaint(pages, this.blocks, this)) {
+    const last = this.canonical?.last;
+    const paint = last?.shipPaint;
+    if (!paint || this.updating || this.closureDeferred || this.mode !== 'structured' || last.rev !== this.srcRev ||
+        last.pageCount !== pages.length) return false;
+    const accounted = shipPaintPages(pages, placed);
+    if (!this.shipPaintUsed && !this.shipPaintStray && accounted.size === 0) return false;
+    const stray = paint.pages.filter((n) => !accounted.has(n));
+    if ((stray.length > 0) === !!this.shipPaintStray) return false;
+    this.shipPaintStray = stray.length > 0;
+    this.diagnostics.push(stray.length
+      ? `paint added at shipout on page ${stray.join(', ')} is not placed by a block: every page waits for its exact paper`
+      : 'paint added at shipout is placed by its blocks again');
+    return true;
+  }
+
   #onCanonicalResult(info) {
     const opening = this.opening;
+    if (!info.error && !this.closed && this.canonical?.last?.shipPaint) {
+      // (an update in flight ends first: the account is compared with the
+      // pages of the source it was made from, or not at all)
+      const settle = () => {
+        if (!this.closed && this.#settleShipPaintStray(this.pages)) this.#asyncRepaginate();
+      };
+      if (!this.updating) settle();
+      else void this.#locked(async () => settle());
+    }
     const body = onCanonicalResultHelper(this, info, {
       verifyAgainstCanonical: (canonicalInfo) => this.#verifyAgainstCanonical(canonicalInfo),
       cropCanonicalChunks: (canonicalInfo) => this.#cropCanonicalChunks(canonicalInfo),
@@ -4061,6 +4122,14 @@ export class CheckpointEngine {
       pageRun: this._pageRun,
     });
     this._pageRun = pageRun;
+    // the pages that may carry paint a block adds at shipout wait for their
+    // exact paper (ship-paint.js)
+    if (this.shipPaintUsed || this.shipPaintStray || this.shipPaintMarked) {
+      const placed = placeShipPaint(pages, this.blocks, this);
+      this.#settleShipPaintStray(pages, placed);
+      this.shipPaintMarked = markShipPaint(pages, placed, this.blocks, this, !!this.shipPaintStray);
+    }
+    if (this.canonical) this.canonical.shipPaintWatch = !!this.shipPaintMarked || !!this.shipPaintUsed;
     return pages;
   }
 

@@ -36,7 +36,7 @@ block にする。ブロックは stale-first を保ったまま exact rescue / 
 background audit に限定する。証明不能な新 generation は page tree を公開せず last-known-good を保持する。
 解析は source generation ごとに作り直し、未使用の危険定義は structured のままにする。
 
-**KKluaverb の literal の中身も gate はコードとして読む（既知の制限）**（tex64-internal #150）。KKluaverb は `\KKcodeS` … `\KKcodeE` を、TeX が行を読む前に process_input_buffer の scanner で literal の文字にするが、gate はその中身を TeX が実行するものとして読む。このため 435 ページの expl3 の本は、章のデモコードの `\AddToHookNext{shipout/background}`（literal の中にあり、本はそれを実行しない）のために全体が opaque になる。scanner の読み方が確かな文書でだけ literal を空白にして gate に渡す方式を試したが、Astra の監査 9〜12 で毎回、TeX が実行するコードを gate から隠す文書が見つかったので、すべて戻した（`update-prepare.js`、`rescue-classifier.js`、`engine-v3.js`、engine の状態は 46ce0df と同じ。`kkluaverb.js`・`kkluaverb-probe.js` は消した）。試したもの：
+**KKluaverb の literal の中身も gate はコードとして読む（既知の制限）**（tex64-internal #150）。KKluaverb は `\KKcodeS` … `\KKcodeE` を、TeX が行を読む前に process_input_buffer の scanner で literal の文字にするが、gate はその中身を TeX が実行するものとして読む。435 ページの expl3 の本は、章のデモコードの `\AddToHookNext{shipout/background}`（literal の中にあり、本はそれを実行しない）のために全体が opaque になっていた。この呼び出しは document-global ではなくなり、literal の行を TeX がコードとして読まなかったことを job が報告する（§10.2b）。literal の中にあるほかの document-global な効果は今も同じ扱いである。scanner の読み方が確かな文書でだけ literal を空白にして gate に渡す方式を試したが、Astra の監査 9〜12 で毎回、TeX が実行するコードを gate から隠す文書が見つかったので、すべて戻した（`update-prepare.js`、`rescue-classifier.js`、`engine-v3.js`、engine の状態は 46ce0df と同じ。`kkluaverb.js`・`kkluaverb-probe.js` は消した）。試したもの：
 - 本文が始まるときの scanner の状態をソースから推測する（6f61c0b・c5d889a・08fe1db）。読み込みを飛ばしうるものの手前でだけ数え、ファイルを読みうる命令を名前で探して決まった形の `\input` だけを辿り、辿ったファイルを時刻と大きさ、のちに SHA-256 で照合した。条件分岐の中の読み込みと括弧の無い `\input`（監査 9）、expl3 の任意の input とコメントを挟んだ `\input`、子の profile の変更（監査 10）、`\CatchFileDef` で読んだ profile と同じ大きさ・同じ時刻の差し替え（監査 11）を見落とした。
 - preamble を LuaLaTeX で組ませ、`\begin{document}` の後の scanner の状態を Lua に報告させる（35a9193）。probe は preamble をもう一度実行するので、preamble の画像変換がプロジェクトの `seal.pdf` を上書きした。ほかに、overlay で変えた preamble の入力を digest から落として前の版の判定を使い、本文のマクロが読む print profile を見ず、probe の job 名（`tdom-kkprobe`）が job 名で選ぶ版を変えた（監査 12）。
 
@@ -91,6 +91,57 @@ exact replay する。replay deadline は 700ms を下限とし、直近の cano
 replay が拒否された時点で待機を解除し、完成した complete PDF は別の表示期限内に全ページを読み込んでから
 原子的に昇格する。期限を越えた edit は exact tree を昇格せず、Phase B の `VisualCut` が入るまでは旧 exact
 pixels を保持する。source acceptance と新しい文字の即時描画は同義ではない。
+
+### 10.2b shipout で足される描画（`shipout/background`・`shipout/foreground`）
+
+本文の `\AddToHook` / `\AddToHookNext` がこの二つの hook に足す描画は、LaTeX が組み終えたページの後ろか上に絵を置くだけで、行を動かさない。gate はこの呼び出しを document-global として扱わない（`structural-aliases.js` の `shipout-paint` sink、`safety.js` の `UNSAFE_BODY`）。preamble での呼び出し、`shipout/before`・`shipout/after`・hook 名が `shipout` だけのもの、`\AtBeginShipout` 系は今までどおり document-level unsafe である（tex64-internal #150）。
+
+resident はページを shipout しないので、この描画を出せない。描画が載りうるページの display list にはページ全面の `canon` 命令（`src: '_shipout'`、`paint` はページの印、`display-list.js`）を入れ、その版の正規の紙面が届くまで viewer が確定表示にしない。ほかのページは通常どおり打鍵に追従する。
+
+**待たせるページ**は、呼び出しを TeX が読んだときに開いているページから文書の終わりまでである（`ship-paint.js` `placeShipPaint`）。TeX が読んだコードがページを変えられるのは、それより後の shipout だけである。描画そのもの、hook が持ち続けるコードや足し直すコード、そのコードが行う代入のどれも、すでに shipout されたページには届かない。後ろのどのページに載るかはソースから決められないので、後ろは全部待たせる。開いているページは次のように決める。
+
+- その block より前の内容が終わるページと、block の最初の行のページのうち早いほうとする。
+- 前の block との間に空行が無い block は、前の block の段落が閉じる前に読まれうる（文書が定義し直した見出し命令が、段落を閉じる前に描画を足す場合）。その段落の行はまだどのページにも置かれていないので、空行で区切られた block までさかのぼり、そこから数える（`parted`。block の `start`・`end` と本文の末尾の改行で判定する。別ファイルの block どうしと、複数ファイルにまたがる block は区切られていないものとして扱う）。
+- TeX がその 1 ページ前をまだ shipout していない場合（読み終えた最後の行が次のページの先頭になる場合）があるので、1 ページ前から待たせる。
+- float と脚注は、ソースを読んだ位置ではなく LaTeX が置いた位置に出るので、行の位置に数えない。行を持たない block は前の block の終わりに置く。まだ組めていない block（`pendingExact`。全ページに印が付く）も位置を決めない。
+
+行は block の順にページへ並ぶので、待ちの始まりを決めるのは描画を足す最初の block である。ページはその block のページまでしか読まない。ページ組みのたびに一度だけ求め、正規版の記録との照合と印付けの両方に使う（`engine-v3.js` `#paginateNow`）。
+
+ページの印 `page.shipPaint` は `<block の id>:<描画の元の hash>` である。hash は、描画を足す block すべての本文、本文の中の定義（`classifyStructuralAliasesOfBlocks` の `shipoutPaintDefs`。定義ごとの名前・種類・本体で、同じ block の散文は入らない。`engine.shipPaintDefs`）、preamble（`engine.preHash`）から作る。印は `canon` 命令の `paint` と、ページの本文の署名（`dl.body`、`display-list.js`）の両方に入る。viewer は、display list が変わっていないページ（`web/app.js` `coldFresh`）と、本文の署名が前の版と同じページ（`canonicalShowsBody`）の正規の紙面を有効として扱うので、どちらにも入っていないと、行が動かなかったページは前の描画の紙面を確定として見せ続ける。描画のコードか定義を変えた編集では、待っているページすべての display list が変わる。印が変わったページは `reconcile` が前のページ object を使い回さない（`pagebuilder.js` `sameIdentity`）。
+
+**数える呼び出し**は gate が block の本文に読んだものである（`classifyStructuralAliasesOfBlocks` の `shipoutPaintAt`。block の本文ごとの、呼び出しが始まる位置）。定義の中、コメントの中、gate が知っている literal 環境の中は呼び出しではない。`\AtEndDocument{…}` のような引数の中は呼び出しに数える。`shipoutPaintAt` と `shipoutPaintDefs` は verdict の列挙されない項目で、verdict そのものは本文を連結して判定した結果と同じである。engine の `shipPaintNames`・`shipPaintUsed`・`shipPaintAt`・`shipPaintDefs` は、更新を保留しうる最後の判定（閉じていない構文）の後で書き換える（`update-prepare.js`）。保留された更新は前の block を残すので、前の block と新しい gate の結果が組にならない。
+
+本が見せるだけで実行しないコードは、名前から推測せず、resident がその block を読んだときの観測で外す（`daemon.lua` `tdom_read_observe` / `tdom_read_changes`、JOB の flag `R`）。job の間だけ、LuaTeX が `process_input_buffer` で呼ぶ関数を、もとの関数を呼んでその結果を記録する関数に替える。記録するのは job の本文ファイルの行だけである。報告のときにもとの関数へ戻し、`callback.find` で戻ったことを確かめる。ltluatex が持つ callback の一覧には触れない。一覧に足した関数は文書が宣言した順序の規則（`declare_callback_rule`）で並べ替えられ、後ろへ回った callback の結果を見られない。LuaTeX の `callback.register` は ltluatex が内部に持ち、公開の場所にはエラーを出す関数を置いているので、`luatexbase.uninstall` が戻したものを一度だけ読み、`callback.register` と `luatexbase` をその場で元に戻す。
+
+| 記録 | 意味 | 使い方 |
+| --- | --- | --- |
+| `changed`（本文の行番号、書かれた行、TeX が読んだ行） | callback が行を書き換えた（KKluaverb は `\KKcodeS` … `\KKcodeE` の行を hex の文字にする） | 呼び出しのある行が書き換えられ、読んだ行に呼び出しの名前が残っていなければ数えない |
+| `literal`（行の範囲） | 行を取り出した時点で、その行のどの文字も escape 文字ではなく、次の行を取り出した時点でも backslash が escape 文字ではない（文書が定義した verbatim 環境） | 呼び出しのある行がこの範囲にあれば数えない |
+| `quiet` | job の前後で二つの hook の `__hook`・`__hook_toplevel`・`__hook_next` が同じ | 偽なら、文字として読まれたコードが同じ job の中で実行されたとみなし、block の呼び出しを全部数える |
+
+`engine-v3.js` は galley を受け取ったときにこれを block の本文の行に対応づけて `galley.tdomReadAs` に入れる（`ship-paint.js` `textAsRead`）。行末に印が付いただけの行（LuaTeX-ja）は書かれたとおりに読まれた行である。観測が無い block は書かれたとおりに読まれたものとして数える。該当するのは、job がエラーで止まった block、別の本文の galley を持つ block、隔離組版で組む block、job の中で callback が登録し直された job（空の一覧に最初の関数を足した、最後の関数を外した）、callback が行ではない値を返した job、本文ファイルを最後まで読まなかった job、`luatexbase.uninstall` から登録関数を得られなかった process である。flag `R` は、gate が呼び出しを読んだ本文の job にだけ付ける（`engine.shipPaintAt` にその本文がある block。cold preview も同じ）。
+
+cold preview は古い checkpoint から block を読み、間の block を実行しない（間の block が scanner を切っていても、そこではまだ入っている）。cold preview の観測（`tdomReadAs.cold`）は、その block の直前の本文を最後まで組んだ job が「どの呼び出しも命令として読まれなかった」と報告していたとき（`block.previousGalley` の `tdomReadAs.counted === false`）にだけ使う。それ以外は書かれたとおりに数える。
+
+**正規版の記録**は網として残す。`ship-paint.lua` が canonical の shipout のたびに、本文の開始時に無かった内容が hook にあるページを `canon.log` の `TDOMPAINT P <n>` に書き、世代の `shipPaint.pages` になる（`canonical.js` `#readShipPaint`）。待たせているページの外に描画のあるページがあれば `engine.shipPaintStray` を立て、全ページを正規の紙面待ちにする（`engine-v3.js` `#settleShipPaintStray`）。この間の印は `*:<ソース全体の hash>`（preamble と、各 block のファイル・位置・本文）で、どの編集でも全ページの display list が変わる（どの部分がその描画を作るのか分からないため）。現在の版の正規版でそのページが無くなれば戻る。照合は正規版が届いたときと更新の外で行う再ページ組みのときだけで、更新の途中（block は新しい本文、版番号は前の紙面のまま）と、閉じていない構文で更新を保留している間（紙面は打った本文、block とページはその前の本文）には行わない。照合するのは gate が本文にこの呼び出しを読んだ文書だけである。開いた直後の正規版は gate より先に始まるので、記録は常に取る。
+
+制限は次のとおり。
+
+- 実行される呼び出しがあるページから後ろでは、打った文字はその版の正規の紙面（shipping chain か canonical）と一緒に出る。それまでは前の正確な紙面を保つ。打鍵の途中で届いた前の版の canonical はそのページに出ない（viewer が structured で出すのは、その版の hit map を持つ紙面だけである：`web/app.js` `keptGeneration`）。shipping wave は期限（`shipping-manager.js` `usefulShippingCutoffMs`）を過ぎると捨てられ、その版は canonical を待つ。描画を足す block の本文を編集すると、散文だけの編集でも、待っているページすべてが次の正規の紙面を待つ。
+- resident は hook のコードを実行しない。hook のコードが本文の組み方を変える大域代入（`\global\leftskip` など）をすると、待っているページの仮表示は正規の紙面と行がずれる。待っていないページには届かない。
+- 隔離組版で組む block（breakable な `tcolorbox`、`longtable` など）の中の呼び出しは、見せるだけのコードでも数える。
+- 別ファイルの block との境界と、複数ファイルにまたがる block の境界は、空行があっても区切られていないものとして 1 block 分さかのぼる（`\include` の `\clearpage` も見ない）。待つページが前に 1 block 分広がる。
+- 空行が段落を閉じない文書（空行を別の文字に置き換える callback など）では、さかのぼりが足りない。block を空行で分ける engine 全体の前提と同じである。
+- 文字として読まれたコードを後で実行する文書は、gate にも観測にも見えない。verbatim で保存したファイルを別の block が `\input` する場合と、行を書き換える callback が呼び出しを `\AtEndDocument` の中の `\csname` に置き換える場合がこれに当たる。正規版の記録が届くまで、描画のあるページを待たせない。
+- gate が読めない呼び出し（`\csname AddToHookNext\endcsname`）と、`.aux` を通じて次の run の前のページに載る描画も、正規版の記録だけが拾う。gate が読める呼び出しが本文に一つも無い文書では照合しない（この変更の前と同じ）。
+- 正規版の記録は hook の中身が本文の開始時と違うページを数える。hook が呼ぶマクロの定義だけを本文が変えた描画は数えない。描画しないコードを足しただけのページは数える。
+- 正規版の記録は `shipout/before`・`shipout/after` などに自分のコードを足す（柱の記録 `furniture-state.lua` と同じ）。preamble がこれらの hook が空かどうかで分岐する文書では、記録を付けた正規版の組み方が変わる。
+- 観測を付けた job の間は `callback.find('process_input_buffer')` が関数を返す。この callback の有無で分岐するコードは、観測を付けた job でだけ別の分岐に入る。
+- resident と正規版のページ数が違う版、Build から取り込んだ世代（記録を持たない）は照合しない。
+- 前の block が Lua の状態を変えて同じ本文の読まれ方が変わる場合（scanner を切り替えるフラグ）、本文が同じ block の観測は前のまま残る。正規版の記録が拾う。
+- 描画が、gate の読む定義以外の内容に依存する場合（別の block の `\setlength`、柱、カウンタ）、その内容を変えた編集で行が動かなかったページは、次の正規の紙面が届くまで前の紙面を見せる（`canon` 命令一般の扱いと同じ）。
+- `shipout/before` のコードが正規版の記録の後で足す描画は記録に現れない。
+- package が内部で使う同じ仕組みは gate が読まない（`eso-pic` などは §8.4 のとおり package 名で unsafe にしている）。
 
 ## 10.3 diff と checkpoint rekey
 

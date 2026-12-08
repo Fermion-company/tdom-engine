@@ -105,7 +105,7 @@ pass ループの fixpoint 判定は `canon.*` しか見ないので、子 aux �
 現在 document-level unsafe に入るもの:
 
 - `flowfram`、`eso-pic`、`everypage`、`background`、`xwatermark`、`draftwatermark`、`atbegshi` などの shipout/page paint 系 package。
-- custom `\output`、raw `\shipout`、shipout hook、`\AtBeginDvi`。
+- custom `\output`、raw `\shipout`、shipout hook、`\AtBeginDvi`。本文の `\AddToHook` / `\AddToHookNext` で `shipout/background`・`shipout/foreground` に足す描画は除く（呼び出しを TeX が読むページから後ろだけが正規の紙面を待つ。docs/10 §10.2b）。
 - 列状態だけでは表現できない独自の出力ルーチン変更。
 - `\newgeometry`、`\enlargethispage`。
 - `\balance`。

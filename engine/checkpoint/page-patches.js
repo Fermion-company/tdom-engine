@@ -40,6 +40,8 @@ export function buildPagePatches(pages, prevPages, hfSig, displayList,
   const dirtyPages = [];
   const sigOf = typeof hfSig === 'function' ? hfSig : () => hfSig;
   const stale = (page) => !page.dl || (page.dl.hfKey ?? page.dl.hfSig) !== sigOf(page) ||
+    // (whether the page waits for paint added at shipout: ship-paint.js)
+    (page.dl.shipPaint ?? null) !== (page.shipPaint ?? null) ||
     (bodyContext !== undefined && page.dl.bodyContext !== undefined &&
       (bodyChanged ? bodyChanged(page, bodyContext) : page.dl.bodyContext !== bodyContext));
   const owed = (page) => !!page.owed && page.owed.number === page.number;

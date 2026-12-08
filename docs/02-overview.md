@@ -61,6 +61,7 @@ canonical は aux fixed point を最大 3 pass で追う。`GET /pdf` は checkp
 | 種類 | 例 | 何が起きるか |
 | --- | --- | --- |
 | document-level unsafe | output routine を根本的に変える package、shipout hook、page builder を大域的に壊す body token | structured checkpoint 表示を避け、canonical/opaque 表示へ寄せる |
+| page-level の正規版待ち | 本文で `shipout/background`・`shipout/foreground` に足す描画 | 呼び出しを TeX が読むページから後ろだけ、その版の正規の紙面が届くまで確定表示にしない。見せるだけのコードは待たせない（docs/10 §10.2b） |
 | block-level rescue | `multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`、`\includepdf` | 該当 block を構造化せず exact chunk として扱う |
 
 tabularray の `longtblr`・`longtabs` は、TeX が本文の中で組んだ box がページに収まらないときだけ block-level rescue になる（docs/06 §6.4）。

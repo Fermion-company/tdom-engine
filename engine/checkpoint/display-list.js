@@ -178,6 +178,14 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
   const evenSide = !!Number(geo.twoside) && folio % 2 === 0 && Math.abs(Number(geo.evenshift) || 0) > 0.01;
   const commands = [];
   const bodyOverhang = [];
+  if (page.shipPaint != null) {
+    // A block may add paint to this page at shipout (ship-paint.js): only
+    // the exact paper has it, wherever on the page it is drawn. `paint` is
+    // what that paint is made from: when it changes, this list does, and
+    // the page waits for an exact paper made since.
+    commands.push({ op: 'canon', x: 0, y: 0, w: r2(geo.paperwidth ?? 0), h: r2(geo.paperheight ?? 0), src: '_shipout',
+      paint: page.shipPaint });
+  }
   for (const src of page.pendingExact ?? []) {
     // The absent block has no geometry yet; the signal is deliberately
     // page-wide and contributes no fabricated coordinates or dimensions.
@@ -399,6 +407,8 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
   // (what the list is checked against: the head and foot with the revision
   // since which their inputs held, engine-v3.js furnitureSig; not sent)
   if (hfSince) Object.defineProperty(dl, 'hfKey', { value: `${hfSig}@${hfSince}`, enumerable: false });
+  // (the mark the list was built with: page-patches.js; not sent)
+  if (page.shipPaint != null) Object.defineProperty(dl, 'shipPaint', { value: page.shipPaint, enumerable: false });
   if (galleyOf) {
     let reads = 0;
     if (readsPageState) {
@@ -416,6 +426,10 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       state = context.state;
       BODY_CONTEXTS.set(dl, context);
     }
+    // (the paint a page waits for is part of what the page is: an exact page
+    // of an earlier source is not kept for it once that paint's code changed,
+    // web/app.js canonicalShowsBody)
+    if (page.shipPaint != null) state += `|paint:${page.shipPaint}`;
     dl.body = bodySignature(page, galleyOf, state, [L, T, geo.textwidth, geo.textheight, geo.paperwidth, geo.paperheight]);
   }
   // What the viewer needs to decide on an exact page of an earlier source it

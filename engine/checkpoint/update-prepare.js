@@ -150,6 +150,21 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     }
     engine.closureMemo = { literalEnvs: bounds.literalEnvs, conditionals: bounds.conditionals, byText };
   }
+  {
+    // (after the last point where this update can be put off: these are
+    // read with engine.blocks, and an update put off leaves the old blocks)
+    // the document's own names through which a block may paint at shipout
+    // (ship-paint.js; the same array while they are the same names)
+    const names = [...new Set([...rawStructuralGate.shipoutPaint, ...expandedStructuralGate.shipoutPaint])].sort();
+    if (names.join('\n') !== (engine.shipPaintNames ?? []).join('\n')) engine.shipPaintNames = names;
+    // (the exact paper then says which pages carried such paint: ship-paint.lua)
+    engine.shipPaintUsed = rawStructuralGate.shipoutPaintUsed || expandedStructuralGate.shipoutPaintUsed;
+    // where each block's text has such a call (by the block's text)
+    engine.shipPaintAt = expandedStructuralGate.shipoutPaintAt ?? null;
+    // (and the definitions they are read against, as one value)
+    engine.shipPaintDefs = expandedStructuralGate.shipoutPaintDefs ?? null;
+    if (engine.shipPaintUsed && engine.canonical) engine.canonical.shipPaintWatch = true;
+  }
   const diff = diffBlocks(engine.blocks, segs, () => engine.idSeq++);
   engine.blocks = diff.blocks;
   for (const id of diff.removed) engine.blocksById.delete(id);
