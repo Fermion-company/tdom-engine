@@ -59,3 +59,11 @@ test('everything else reboots', () => {
   assert.equal(refused(pre(['\\newcommand{\\foo}{B}']), { blockTexts: ['\\newcommand{\\baz}{\\foo}'] }), 'used-in-body-definition');
   assert.equal(refused(pre(['\\newcommand{\\foo}{B'])), 'unreadable-declaration');
 });
+
+test('a declaration that uses a changed one as a default argument is reached', () => {
+  const before = pre(['\\newcommand{\\recordtitle}{Alpha}', '\\newcommand{\\report}[1][\\recordtitle]{#1}']);
+  const p = plan(before, before.replace('{Alpha}', '{Beta}'));
+  assert.equal(p.ok, true);
+  assert.ok(p.touches('Read: \\report.'), 'the block that reads it through the default');
+  assert.ok(p.dirtyRe.test('Read: \\report.'));
+});

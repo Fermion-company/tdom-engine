@@ -76,7 +76,7 @@ function readOptional(text, i) {
     if (ch === '%') { k = skipComment(text, k) - 1; continue; }
     if (ch === '{') depth++;
     else if (ch === '}') depth--;
-    else if (ch === ']' && depth === 0) return { end: k + 1 };
+    else if (ch === ']' && depth === 0) return { end: k + 1, inner: text.slice(at + 1, k) };
   }
   return null;
 }
@@ -142,6 +142,8 @@ export function scanPreamble(preamble) {
       for (let o = 0; o < 2; o++) {
         const opt = readOptional(preamble, k);
         if (!opt) break;
+        // (a default argument is part of what the declaration expands to)
+        groups.push(opt.inner);
         k = opt.end;
       }
       const need = kind === 'command' ? 1 : 2;
