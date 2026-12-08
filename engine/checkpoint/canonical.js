@@ -2084,6 +2084,8 @@ export class CanonicalRenderer {
     let passes = 0;
     let log = '';
     let furnitureMs = 0;
+    // (whether this compile says which pages carried paint added at shipout: ship-paint.lua)
+    const shipPaintWatch = !!this.shipPaintWatch;
     const furnitureWatch = this.furnitureWatch ?? '';
     const furnitureWatchFile = furnitureWatch ? path.join(this.workDir, 'canon.furniture-watch') : null;
     if (furnitureWatchFile) writeFileSync(furnitureWatchFile, furnitureWatch);
@@ -2093,7 +2095,7 @@ export class CanonicalRenderer {
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
-      log = await this.#runLatex(tex, background, furnitureWatchFile);
+      log = await this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch);
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
@@ -2176,6 +2178,7 @@ export class CanonicalRenderer {
       // cannot be reconstructed from the renderer's scalar label table.
       seedFiles,
       furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch) : null,
+      shipPaint: shipPaintWatch ? this.#readShipPaint(pageCount) : null,
     };
     if (this.disposed || compileEpoch !== this.compileEpoch) {
       this.#deleteGenerationFiles(generation);
@@ -2257,9 +2260,14 @@ export class CanonicalRenderer {
     return changed;
   }
 
-  async #runLatex(tex, background, furnitureWatchFile) {
+  async #runLatex(tex, background, furnitureWatchFile, shipPaintWatch = false) {
     let out = '';
     try {
+      // The recorders are installed before the document's first line, and the
+      // document is then read as it is.
+      const recorders =
+        (furnitureWatchFile ? String.raw`local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; ` : '') +
+        (shipPaintWatch ? String.raw`local okp,p=pcall(dofile,os.getenv('TDOM_SHIP_PAINT_MODULE')); if okp then p.canonical() end; ` : '');
       const latexArgs = [
         '-synctex=1',
         '-recorder',
@@ -2268,8 +2276,8 @@ export class CanonicalRenderer {
         '-jobname=canon',
         '-output-directory',
         this.workDir,
-        furnitureWatchFile
-          ? String.raw`\directlua{local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
+        recorders
+          ? String.raw`\directlua{` + recorders + String.raw`tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
           : texMainFile(tex, this.workDir),
       ];
       const command = background ? 'nice' : 'lualatex';
@@ -2292,6 +2300,7 @@ export class CanonicalRenderer {
           env: withProjectInputs({
             ...process.env,
             TDOM_FURNITURE_MODULE: fileURLToPath(new URL('./furniture-state.lua', import.meta.url)),
+            TDOM_SHIP_PAINT_MODULE: fileURLToPath(new URL('./ship-paint.lua', import.meta.url)),
             // (the bare name, found in the output directory: texMainFile)
             TDOM_FURNITURE_INPUT: texMainFile(tex, this.workDir),
             TDOM_FURNITURE_WATCH: furnitureWatchFile ?? '',
@@ -2317,6 +2326,22 @@ export class CanonicalRenderer {
   typesetEstimateMs() {
     // Replay deadlines add this estimate to an integer epoch timestamp.
     return Math.max(0, Math.round((this.last?.ms ?? 0) - (this.last?.furnitureMs ?? 0)));
+  }
+
+  /** The pages of the last pass that carried paint added at shipout, as the
+   * compile logged them (ship-paint.lua); null when it did not say. */
+  #readShipPaint(pageCount) {
+    let content;
+    try { content = readFileSync(path.join(this.workDir, 'canon.log'), 'utf8'); } catch { return null; }
+    // (TeX goes on writing its own log on the same line)
+    if (!/^TDOMPAINT T(?= |$)/m.test(content)) return null;
+    const pages = new Set();
+    for (const [, index] of content.matchAll(/^TDOMPAINT P (\d+)(?= |$)/gm)) {
+      const n = Number(index);
+      if (n < 1 || n > pageCount) return null;
+      pages.add(n);
+    }
+    return { pages: [...pages].sort((a, b) => a - b) };
   }
 
   #readFurnitureState(pageCount, watch) {
