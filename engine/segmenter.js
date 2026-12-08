@@ -584,6 +584,9 @@ export function diffBlocks(oldBlocks, segs, nextId) {
           stateVec: ob.stateVec,
           units: ob.units,
           rescued: ob.rescued,
+          // (a box split for its place on the page and now typed into:
+          // typeset-dispatch.js asks whether the split stands for the new text)
+          contextSplit: ob.contextRescue != null || ob.contextSplit === true,
           pageOffset: ob.pageOffset,
           pageTop: ob.pageTop,
           fidelity: ob.fidelity,

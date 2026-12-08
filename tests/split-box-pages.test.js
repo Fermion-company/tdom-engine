@@ -944,3 +944,96 @@ test('a \\label\'led tabularray table grown past the foot of its page is split a
     assert.deepEqual(pictureMisses(engine, exact, ['Scenario1X', 'Scenario48X']), [], pictures.join(' '));
   });
 });
+
+// tex64-internal #148: the same table, split for its place on the page and
+// typed into. Two things kept the letters off the paper until the exact one
+// came.
+// Set in the chain with every keystroke, the table was one box until its
+// isolated compile came: the page after it showed the whole table again
+// from its head, the document was a page longer, and each key held the lock
+// for as long as TeX took to set the table. The table keeps its last split
+// while its new text is compiled in isolation (typeset-dispatch.js).
+// An isolated compile the next key overtook was dropped, and the one of the
+// text typed meanwhile was never started for a table: each compile is shown
+// as it lands and the next follows at once (engine-v3.js #asyncRescueOne,
+// #followColdRescuePreview).
+const tablePictureText = (engine) => engine.getDisplayLists().flatMap((dl) => dl.commands.filter((c) => isTablePicture(engine, c)))
+  .map((c) => engine.chunks.get(c.chunk))
+  .filter((m) => m?.editPdf)
+  .map((m) => execFileSync('pdftotext', ['-f', String(m.editPage ?? 1), '-l', String(m.editPage ?? 1), '-', '-'], { input: m.editPdf }).toString())
+  .join('\n').replace(/\s+/g, '');
+
+test('a tabularray table split across the page keeps its split while it is typed into, and the letters reach the paper while the typing goes on (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-typed-'));
+  process.env.TDOM_ISO_REAL_FORK = '1';
+  let engine;
+  try {
+    engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
+  } finally {
+    delete process.env.TDOM_ISO_REAL_FORK;
+  }
+  engine.canonical.schedule = () => {};
+  try {
+    await engine.open(labelledTable(48));
+    await drain(engine, 120_000);
+    const sheets = engine.pages.length;
+    assert.ok(tablePictures(engine).length >= 2, 'split across the page on open');
+    const shownBefore = engine.coldPreviews ?? 0;
+    // keys 150 ms apart with no pause, until two compiles of text typed
+    // meanwhile have reached the page (TeX takes about a second for each)
+    let at = engine.getSource().indexOf('Scenario 20X') + 'Scenario 20'.length;
+    let typed = '';
+    const until = Date.now() + 45_000;
+    while ((engine.coldPreviews ?? 0) - shownBefore < 2) {
+      assert.ok(Date.now() < until, `nothing typed reached the paper while the typing went on (${typed.length} keys)`);
+      const key = String.fromCharCode(97 + typed.length % 26);
+      const started = Date.now();
+      await engine.edit(at, at, key);
+      at += 1;
+      typed += key;
+      assert.ok(Date.now() - started < 600, `key ${typed.length} is not held for the table's compile (${Date.now() - started} ms)`);
+      assert.equal(engine.pages.length, sheets, `key ${typed.length}: the document is not a page longer`);
+      assert.ok(tablePictures(engine).length >= 2, `key ${typed.length}: the table is still split (${tablePictures(engine).join(' ')})`);
+      await sleep(Math.max(0, 150 - (Date.now() - started)));
+    }
+    assert.match(tablePictureText(engine), new RegExp(`Scenario20${typed.slice(0, 1)}`), 'a compile of text typed meanwhile is on the paper');
+    // the exact rescue of the last text replaces what was shown meanwhile
+    await drain(engine, 120_000);
+    const settle = Date.now() + 60_000;
+    while (Date.now() < settle && (engine.coldRescuePreviews?.size || tableBlock(engine).galley?.tdomColdPreview || tableBlock(engine).sourceChanged)) {
+      await sleep(50);
+      await drain(engine, 60_000);
+    }
+    const block = tableBlock(engine);
+    assert.ok(block.rescued && !block.galley.tdomStale && !block.galley.tdomColdPreview && !block.sourceChanged,
+      'the split on the paper is the last text\'s own');
+    assert.ok(tablePictureText(engine).includes(`Scenario20${typed}X`), 'with every letter typed');
+    const exact = exactLines(path.join(root, 'exact'), engine.getSource());
+    const pages = provisionalLines(engine);
+    assert.equal(pages.length, exact.length, dumpLines(pages));
+    assert.deepEqual(pictureMisses(engine, exact, ['Scenario1X', `Scenario20${typed}X`, 'Scenario48X']), [], tablePictures(engine).join(' '));
+    assert.deepEqual(samePages(pages, exact, ['PARA-C', 'ENDMARK']), [], dumpLines(pages));
+  } finally {
+    await engine.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The table that kept its split fits again once rows are taken out: the walk
+// sets TeX's own box, as the same table opened that short has it.
+test('a tabularray table that kept its split through an edit goes back to TeX\'s box once enough rows are deleted (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  const typedInto = labelledTable(48).replace('Scenario 20X', 'Scenario 20 editedX');
+  await registerStages([['open', labelledTable(48)], ['typed', typedInto], ['short', labelledTable(10)]], (stage, engine, pages, exact) => {
+    assert.equal(pages.length, exact.length, `${stage}: pages\n${dumpLines(pages)}`);
+    assert.deepEqual(samePages(pages, exact, ['PARA-C', 'ENDMARK']), [], `${stage}\n${dumpLines(pages)}`);
+    const pictures = tablePictures(engine);
+    if (stage === 'short') {
+      assert.deepEqual(pictures, [], 'TeX\'s own box again');
+      assert.ok(!tableBlock(engine).rescued && tableBlock(engine).contextRescue == null);
+      assert.deepEqual(samePages(pages, exact, ['Scenario1X', 'Scenario10X']), [], dumpLines(pages));
+    } else {
+      assert.ok(pictures.length >= 2, `${stage}: split across the page in isolation (${pictures.join(' ')})`);
+      assert.deepEqual(pictureMisses(engine, exact, ['Scenario1X', stage === 'typed' ? 'Scenario20editedX' : 'Scenario20X', 'Scenario48X']), [], pictures.join(' '));
+    }
+  });
+});

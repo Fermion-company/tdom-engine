@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { fnv1a } from '../hash.js';
 import { stripComments } from './safety.js';
 import { noteAcceptedVersion } from './name-run.js';
+import { keepsContextSplit } from './rescue-offsets.js';
 
 // Float environments by name, for a block whose galley has not shown its
 // floats yet (holdsFloats below).
@@ -120,6 +121,18 @@ export async function typesetBlock(engine, idx, callbacks) {
     const g = await rescueSafely('output-routine environment needs a real page');
     TRACE?.('rescue(env)', T0);
     return g;
+  }
+  // A long table split for its place on the page and typed into keeps that
+  // split (rescue-offsets.js keepsContextSplit): its last split stays on the
+  // paper while the new text is compiled in isolation, as for a longtable.
+  // Set in the chain first, the table of every keystroke was one box taller
+  // than the page until its isolated compile came: the page after it showed
+  // the whole table again from its head, running past the foot, the document
+  // was a page longer, and the walk held the lock for as long as TeX took to
+  // set the table (1.2 s for 48 rows; tex64-internal #148).
+  if (block.contextSplit) {
+    block.contextSplit = false;
+    if (block.contextRescue == null && keepsContextSplit(engine, idx)) block.contextRescue = sig;
   }
   // a package-declared breakable box that did not fit from its entry
   // offset (queueMovedOffsets): the real run splits it

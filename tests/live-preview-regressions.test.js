@@ -952,6 +952,60 @@ test('a tabularray table is found behind the marks a \\label leaves before its b
   assert.equal(block.contextRescue, fnv1a(text));
 });
 
+// A long table that kept its split while it was typed into
+// (typeset-dispatch.js contextSplit) has no box of TeX's own to be measured
+// by. Its isolated compile is the measure: set whole at its place, the walk
+// sets TeX's box again, as the same table opened that short has it; and so
+// it does once the body sets what an isolated compile has not (#148).
+test('a tabularray table that kept its split through an edit goes back to TeX\'s box where it fits whole (#148)', () => {
+  const text = '\\begin{longtblr}{colspec={ll}}a & b\\\\\n\\end{longtblr}';
+  const sig = fnv1a(text);
+  const iso = (more = {}) => ({ h: 300, d: 0, items: [{ k: 'box', h: 300 }], tdomPageOff: 142.75, tdomSplit: true,
+    tdomPaintSourceHash: 'now', ...more });
+  const table = { id: 'table', text, hash: 'now', rescued: true, contextRescue: sig, pageOffset: 142.75, galley: iso() };
+  const blocks = [{ id: 'lead', text: 'Lead paragraph.', galley: { h: 20, d: 0, items: [{ k: 'box', h: 20 }] } }, table];
+  const engine = { mode: 'structured', blocks, geometry: { textheight: 481.89, topskip: { w: 9.96 } }, rescueQueue: new Map(),
+    lastPreamble: '\\documentclass{article}\n\\usepackage{tabularray}' };
+  const run = () => {
+    engine.rescueQueue.clear();
+    queueMovedOffsets(engine, {
+      paginateNow: () => Object.assign([], { blockEntry: new Map([['lead', 0], ['table', 142.75]]) }),
+      rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+      pumpRescues: () => {},
+    });
+    return [...engine.rescueQueue.keys()];
+  };
+  const split = () => Object.assign(table, { contextRescue: sig, contextNativeOwed: null, contextFlips: null });
+  table.galley = iso({ tdomStale: true });
+  assert.deepEqual(run(), [], 'the split it still shows is of an earlier text');
+  table.galley = iso({ tdomPaintSourceHash: 'before' });
+  assert.deepEqual(run(), []);
+  table.galley = iso({ h: 560, items: [{ k: 'box', h: 330 }, { k: 'eject' }, { k: 'box', h: 230 }] });
+  assert.deepEqual(run(), [], 'split across the page, it stays so');
+  assert.equal(table.contextRescue, sig);
+  table.galley = iso({ h: 360 });
+  assert.deepEqual(run(), [], 'its box does not fit below its place');
+  table.galley = iso();
+  assert.deepEqual(run(), ['table'], 'whole at its place: the walk sets the table again');
+  assert.equal(table.contextRescue, null);
+  assert.equal(table.contextNativeOwed, sig, 'TeX\'s own box is owed (engine-v3.js #asyncRescueOne)');
+  // a definition typed above it: TeX's box, though the table runs past the foot
+  split();
+  table.galley = iso({ h: 560, items: [{ k: 'box', h: 330 }, { k: 'eject' }, { k: 'box', h: 230 }] });
+  blocks[0].text = 'Lead paragraph.\n\\newcommand{\\gaugeunit}{cm}';
+  assert.deepEqual(run(), ['table']);
+  assert.equal(table.contextNativeOwed, sig);
+  // two states that keep moving each other stop after a few changes
+  blocks[0].text = 'Lead paragraph.';
+  table.galley = iso();
+  split();
+  for (let round = 0; round < 3; round++) {
+    assert.deepEqual(run(), ['table'], `change ${round + 1}`);
+    Object.assign(table, { contextRescue: sig, contextNativeOwed: null });
+  }
+  assert.deepEqual(run(), [], 'and then it keeps its split');
+});
+
 // (Astra 22) A manual showing a table's source in a verbatim block opened no
 // table; split in isolation, its example moved to the next page and lost the
 // \small the body had set. Only what TeX executes opens a table.

@@ -1741,7 +1741,13 @@ export class CheckpointEngine {
     };
   }
 
-  #startColdRescueCompile(block, idx) {
+  /**
+   * `pump`: the exact rescue's own compile (#asyncRescueOne), run as the
+   * block's flight. Its result is the exact one while the text stands; typed
+   * over while it ran, it is shown like a preview's and the text typed
+   * meanwhile is compiled next.
+   */
+  #startColdRescueCompile(block, idx, pump = false) {
     // the fork runners only (a follow-up compile checks again)
     if (!this.realRoot?.pid || this.isoForkBroken.has(block.id)) return null;
     const key = this.#rescueCacheKey(block, idx);
@@ -1751,12 +1757,14 @@ export class CheckpointEngine {
     const seq = ++this.coldPreviewSeq;
     // the galley it may replace: the one on the block now (a stale-first copy
     // of it counts as it: tdomKeptOf), or a preview adopted since
-    const run = { seq, key, text, base: block.galley?.tdomKeptOf ?? block.galley, unused: false, again: false, galley: null };
-    this.coldRescuePreviews.set(block.id, run);
+    const run = { seq, key, text, base: block.galley?.tdomKeptOf ?? block.galley, unused: false, again: false, galley: null, pump };
+    (this.coldRescuePreviews ??= new Map()).set(block.id, run);
     const cached = this.#isoCacheGet(key);
     const compiled = cached != null ? Promise.resolve(cached)
-      : withReplaceablePreviewJob(this, 'cold-rescue-preview',
-        () => this.#isoCompile(block, idx, 'cold preview', false, { noCold: true, expectKey: key }))
+      // (the pump compiles as it always did, inside the preview job it holds)
+      : (pump ? this.#isoCompile(block, idx, 'async exact rescue', false, { expectKey: key })
+        : withReplaceablePreviewJob(this, 'cold-rescue-preview',
+          () => this.#isoCompile(block, idx, 'cold preview', false, { noCold: true, expectKey: key })))
         .then((iso) => {
           if (iso) this.#isoCacheSet(key, iso, baseKey);
           return iso;
@@ -1774,6 +1782,8 @@ export class CheckpointEngine {
       run.done = true;
       run.result = galley;
       if (this.coldRescuePreviews.get(block.id) === run) this.coldRescuePreviews.delete(block.id);
+      // the pump adopts its own compile while the text it compiled stands
+      if (run.pump && this.blocks.find((b) => b.id === block.id)?.text !== text) run.unused = run.again = true;
       if (galley && run.unused) this.#adoptLateColdPreview(block.id, run, galley);
       else if (run.again) this.#followColdRescuePreview(block.id, text);
     }).catch((err) => this.diagnostics.push(`cold preview of ${block.id}: ${err?.message ?? err}`));
@@ -1855,9 +1865,11 @@ export class CheckpointEngine {
         !this.coldPreviewEnabled || this.previewPolicy !== 'structured' || (this.chainTimeouts ?? 0) > 0) return;
     const idx = this.blocks.findIndex((b) => b.id === blockId);
     const block = this.blocks[idx];
+    // (a long table kept split while it is typed into is compiled in
+    // isolation by its text's mark, not by its environment: typeset-dispatch.js)
     if (!block || block.text === compiledText || !(this.coldDirty.has(blockId) || block.sourceChanged) ||
         this.poisoned.get(block.id) === fnv1a(block.text) ||
-        !this.#needsRescue(block.text, block.structuralSinks)) return;
+        !(this.#needsRescue(block.text, block.structuralSinks) || block.contextRescue === fnv1a(block.text))) return;
     const run = this.#startColdRescueCompile(block, idx);
     if (run) run.unused = true;
   }
@@ -3411,8 +3423,23 @@ export class CheckpointEngine {
     const owesNative = (b) => b.contextNativeOwed != null && b.contextNativeOwed === fnv1a(b.text);
     // a cold preview compiling these very inputs caches its result: wait for
     // it instead of paying the same compile twice
-    const previewing = this.coldRescuePreviews?.get(bid);
+    let previewing = this.coldRescuePreviews?.get(bid);
+    // The compile of a block that was typed into runs as that block's flight
+    // (#startColdRescueCompile): keys typed while it runs are compiled next,
+    // and a result they overtook is shown instead of dropped. Dropped, the
+    // first letters typed after a pause into a table TeX takes 1.3 s to set
+    // came a whole compile later than they had to (tex64-internal #148).
+    let ownFlight = false;
+    if (!previewing && block.sourceChanged && block.galley?.state && !owesNative(block) &&
+        this.coldPreviewEnabled && this.previewPolicy === 'structured' && this.#isoCacheGet(key) === undefined) {
+      previewing = this.#startColdRescueCompile(block, idx, true);
+      ownFlight = !!previewing;
+    }
     if (previewing?.key === key) await previewing.galley;
+    if (ownFlight && this.#isoCacheGet(key) !== undefined) {
+      rescueCached = false;
+      rescueCompileMs = performance.now() - rescueStartedAt;
+    }
     if (!owesNative(block) && this.#isoCacheGet(key) === undefined) {
       rescueCached = false;
       // the disk index of the inputs the key names (read before the compile

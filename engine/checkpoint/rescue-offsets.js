@@ -141,6 +141,19 @@ export function isolationRisk(engine, c) {
   return state.risk ?? readsTargets(targets, state, memo.defs);
 }
 
+/**
+ * Whether block `c`, split for its place on the page and edited since, keeps
+ * that split for its new text: a tabularray long table whose isolated compile
+ * provably sets it as the body does (isolationRisk), with a last galley to
+ * show meanwhile. The split that fits again is found by queueMovedOffsets
+ * from the isolated compile's own galley.
+ */
+export function keepsContextSplit(engine, c) {
+  const block = engine.blocks[c];
+  return !!block?.galley?.state &&
+    tabularrayLongTables(block.text, block.structuralSinks, engine.literalEnvs) > 0 && !isolationRisk(engine, c);
+}
+
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
   if (engine.mode !== 'structured') return;
   const prov = paginateNow();
@@ -220,6 +233,31 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
         block.contextRescue = null;
         block.contextNative = null;
         block.contextNativeOwed = native.sig;
+        block.pageOffset = at;
+        engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
+        queued = true;
+        continue;
+      }
+    }
+    // A table that kept its split through an edit (keepsContextSplit) has
+    // no box of TeX's own for its text. It goes back to that box where the
+    // body's state now reaches it, and where the isolated compile of its
+    // text fits its place whole (rows deleted, or the page above it
+    // shortened): the walk sets it in the chain as above.
+    if (!native && block.contextRescue != null && th > 0 && entry.has(block.id) &&
+        block.contextRescue === fnv1a(block.text) &&
+        tabularrayLongTables(block.text, block.structuralSinks, engine.literalEnvs) > 0) {
+      const sig = block.contextRescue;
+      const at = Math.round(entry.get(block.id) * 4) / 4;
+      const g = block.galley;
+      const whole = !!g?.tdomSplit && g.tdomPaintSourceHash === block.hash && !g.tdomStale &&
+        Math.abs((g.tdomPageOff ?? 0) - at) <= 0.001 &&
+        !g.items.some((it) => it.k === 'eject') && (g.h ?? 0) + (g.d ?? 0) <= th - at + 0.5;
+      const flips = block.contextFlips?.sig === sig ? block.contextFlips.n : 0;
+      if (flips < CONTEXT_FLIPS && (whole || isolationRisk(engine, c))) {
+        block.contextFlips = { sig, n: flips + 1 };
+        block.contextRescue = null;
+        block.contextNativeOwed = sig;
         block.pageOffset = at;
         engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
         queued = true;
