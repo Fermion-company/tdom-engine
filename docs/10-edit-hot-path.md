@@ -180,6 +180,8 @@ block の入力 checkpoint（その block の `JOB`、または fallback の `@s
 
 複数領域の編集では、途中の clean block の galley と exit state が一致し、定義変更・label 移動がなければ、次に必要な block の手前の保存済み checkpoint へ飛ぶ。実際に exact chunk が欠け、保持済み入口からの RENDER でも用意できない block だけが、このスキップを止める。編集ページ上にあるという理由だけで、描画済みの数式や graphics を再組版しない。state が変わった区間は引き続き順番に歩く。
 
+削除だけの領域の直後に残った block（`diffBlocks` の `bounds.removedAt`）は、本文が同じでも入口の状態が変わっているので dirty block と同じに扱う。walk はその block を必ず組み直し、手前の clean block からのスキップもその block で止める。削除が最後の変更なら、walk はその block まで進む。
+
 ### 複数編集領域の計測
 
 複数領域の変更も文書順に処理する。キャレット warming は保存地点と exact pixel の準備に使い、編集領域の順番は変えない。未変更区間を飛ばす上記の条件は、warming の有無によらず同じである。

@@ -175,6 +175,84 @@ test('multi-locus: a real state ripple must cross clean blocks before skipping',
   assert.deepEqual(visited, [2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17]);
 });
 
+// 20 blocks of which `removed` are gone and `edited` changed, the walk's
+// callbacks as in multiLocusFixture, and only `held` old boundaries resident
+function removalFixture({ removed, edited = [], held = null }) {
+  const oldBlocks = Array.from({ length: 20 }, (_, index) => ({
+    id: `b${index}`, text: `Paragraph ${index}.`, hash: `h${index}`,
+    start: index * 100, end: index * 100 + 99,
+    galley: { closure: 'native', items: [], labels: [] },
+    galleyHash: `g${index}`, stateVec: '[0,0,0,0]', closure: { native: true },
+  }));
+  const segs = oldBlocks.filter((_, index) => !removed.includes(index)).map((block) => {
+    const index = Number(block.id.slice(1));
+    return edited.includes(index) ? { ...block, text: block.text + 'x', hash: block.hash + 'x' } : block;
+  });
+  const diff = diffBlocks(oldBlocks, segs, () => { throw new Error('unexpected new block'); });
+  const checkpoints = new Map((held ?? oldBlocks.map((_, index) => index)).map((index) => [index, { was: index, send() {} }]));
+  const preserved = preserveCheckpointSuffix({ checkpoints, renderHold: new Map(), editHold: [], bounds: diff.bounds });
+  const engine = { blocks: diff.blocks, ...preserved, pages: [], previewPolicy: 'structured',
+    coldDirty: new Set(), pendingChain: null, chunks: new Map(), maxCheckpoints: 8,
+    labelTable: new Map(), hrefTable: new Map(), labelCount: new Map(), vanishedLabels: new Set(),
+    refIndex: new Map(), tocHash: 'toc', foregroundRenderIds: new Set(diff.dirty), diagnostics: [] };
+  const visited = [];
+  const queued = [];
+  const galleyOf = (block) => ({ ...block.galley, hash: block.galleyHash, stateVec: block.stateVec });
+  const callbacks = {
+    nearestCheckpoint: (index) => Math.max(...[...engine.checkpoints.keys()].filter(key => key <= index)),
+    typesetBlock: async (index) => {
+      visited.push(engine.blocks[index].id);
+      engine.checkpoints.set(index + 1, { send() {} });
+      const block = engine.blocks[index];
+      return diff.dirty.has(block.id) ? { ...galleyOf(block), hash: block.galleyHash + 'x' } : galleyOf(block);
+    },
+    adoptGalley: (block, galley) => {
+      block.galley = galley;
+      block.galleyHash = galley.hash;
+      block.stateVec = galley.stateVec;
+      block.defSig = galley.defs ?? null;
+      engine.coldDirty.delete(block.id);
+    },
+    queueChainWork: (kind, from) => queued.push([kind, from]),
+    retypesetChain: () => { throw new Error('unexpected dependency'); },
+    paginateNow: () => [], computeToc: () => ({ hash: 'toc' }), queueMovedOffsets() {},
+  };
+  let firstDirty = 0;
+  while (firstDirty < segs.length && oldBlocks[firstDirty].hash === segs[firstDirty].hash) firstDirty++;
+  const options = { oldBlocks, diff, dirtySource: diff.dirty, firstDirty,
+    timer: { lap() {} }, defRe: /\\def\b/, callbacks };
+  return { engine, options, visited, queued, diff };
+}
+
+test('the block after removed ones is typeset again from the boundary before them', async () => {
+  // every boundary resident: the block that followed the removed one, alone
+  let run = removalFixture({ removed: [9] });
+  assert.deepEqual(run.diff.bounds.removedAt, [9]);
+  assert.equal(run.engine.checkpoints.get(9).was, 9);
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+  // only two boundaries resident (as after an idle retirement): the replay from
+  // the first does not pass over that block to the boundary kept after it
+  run = removalFixture({ removed: [9], held: [0, 15] });
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b0', 'b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+  // the last blocks removed: nothing follows them
+  run = removalFixture({ removed: [18, 19] });
+  assert.deepEqual(run.diff.bounds.removedAt, [18]);
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, []);
+});
+
+test('a removal after another change: the walk goes on to the block that follows it', async () => {
+  const run = removalFixture({ removed: [9], edited: [2] });
+  assert.deepEqual(run.diff.bounds.removedAt, [9]);
+  await runUpdateTypesetPhase(run.engine, run.options);
+  assert.deepEqual(run.visited, ['b2', 'b3', 'b10']);
+  assert.equal(run.engine._typesetResult.verdict, 'clean');
+});
+
 test('multi-locus native edits drain to a fresh engine after an intervening keystroke', opts, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-multi-locus-'));
   const paragraphs = Array.from({ length: 24 }, (_, index) =>

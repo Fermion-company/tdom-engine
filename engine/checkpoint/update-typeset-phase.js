@@ -93,6 +93,14 @@ export async function runUpdateTypesetPhase(engine, {
       break;
     }
   }
+  // The block that follows removed ones (none stands in their place) is
+  // read in another state than its galley was typeset in, as the block
+  // after an edited one is, but no block before it is dirty: the walk
+  // typesets it as it does a dirty block, and does not pass over it on the
+  // way to one (it kept "Hourly plot" from a removed block's \gdef,
+  // tex64-internal #151).
+  const removedAt = new Set((diff.bounds?.removedAt ?? []).filter((k) => k < engine.blocks.length));
+  for (const k of removedAt) lastDirty = Math.max(lastDirty, k);
   // The page swaps atomically. A clean galley below the edited box is not
   // a usable stopping point while later exact pixels on that page are cold.
   let firstDisplay = firstDirty;
@@ -340,7 +348,7 @@ export async function runUpdateTypesetPhase(engine, {
       if (wasClean && !changed && !defEdit && !released && !changedLabels.size && !preview) {
         let next = i;
         while (next < engine.blocks.length && !dirtySource.has(engine.blocks[next].id) &&
-          engine.blocks[next].galley && !displayReplay.has(next)) next++;
+          engine.blocks[next].galley && !displayReplay.has(next) && !removedAt.has(next)) next++;
         // the nearest kept boundary at or before that block (the walk
         // replays from it up to the dirty block, as from its start)
         let to = Math.min(next, engine.blocks.length - 1);
