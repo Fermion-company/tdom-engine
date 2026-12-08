@@ -17,17 +17,40 @@ export function preserveCheckpointSuffix({
   const rekeyed = new Map();
   let kept = 0;
   let died = 0;
+  const drop = (peer) => {
+    peer.send('DIE\n');
+    if (peer.pid) dyingPids?.add(peer.pid);
+    died++;
+  };
+  // Two old boundaries meet at one new boundary where every block between
+  // them was removed and none stands in their place (diffBlocks): the one
+  // before the first removed block, and the one before the block kept after
+  // them. The earlier is the state the document has there now. The later
+  // still holds what the removed blocks did outside the state vector (a
+  // \gdef, a conditional set globally), which #volatilePrelude does not
+  // re-seed: it is told to die. (Left in the map under the same key, the
+  // later one replaced the earlier, which stayed alive with its spare
+  // continuation and was never told to die: tex64-internal #151.)
+  const from = new Map();
   for (const [idx, peer] of checkpoints) {
     const to = move(idx);
-    if (to) {
-      if (!to.exact) peer.vstale = true;
-      rekeyed.set(to.to, peer);
-      kept++;
-    } else {
-      peer.send('DIE\n');
-      if (peer.pid) dyingPids?.add(peer.pid);
-      died++;
+    if (!to) {
+      drop(peer);
+      continue;
     }
+    const taken = from.get(to.to);
+    if (taken !== undefined && taken.idx < idx) {
+      drop(peer);
+      continue;
+    }
+    if (taken !== undefined) {
+      drop(taken.peer);
+      kept--;
+    }
+    if (!to.exact) peer.vstale = true;
+    rekeyed.set(to.to, peer);
+    from.set(to.to, { idx, peer });
+    kept++;
   }
   const holds = new Map();
   for (const [idx, id] of renderHold) {

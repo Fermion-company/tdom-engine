@@ -540,9 +540,11 @@ export function diffBlocks(oldBlocks, segs, nextId) {
     if (midOld || midNew) regions++;
     const shared = Math.min(midOld, midNew);
     const base = { o: oi, n: ni };
-    // Pure deletion has no new input: its boundary would collide with the
-    // following kept block's mapping and orphan one of the resident peers.
-    if (midOld && midNew) regionInputs.set(base.o, base.n);
+    // The boundary before the region is the input of what stands there now.
+    // After a pure deletion that is the kept block that followed the removed
+    // ones, whose own old boundary maps to the same place: the earlier of
+    // the two is the one kept (checkpoint-preservation.js).
+    if (midOld) regionInputs.set(base.o, base.n);
     for (let i = 0; i < shared; i++) {
       const ob = oldBlocks[base.o + i];
       const sg = segs[base.n + i];
@@ -665,6 +667,8 @@ export function diffBlocks(oldBlocks, segs, nextId) {
   // Prefix boundaries (k <= prefixLen) hold exactly the old
   // state; the others follow an edit and survive as volatile-stale, the
   // rule the suffix always had. The end of the document follows the end.
+  // (Where blocks were removed and none stands in their place, the boundary
+  // before them and the one after them map to the same new boundary.)
   const boundaryMap = new Map();
   for (let k = 0; k <= nOld; k++) {
     if (k <= p) boundaryMap.set(k, { to: k, exact: true });

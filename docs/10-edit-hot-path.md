@@ -151,7 +151,8 @@ body は `segmentBody()` と `#expandIncludes()` で block 列になる。`diffB
 
 - prefix 内の checkpoint はそのまま残す。
 - suffix と、離れた編集領域の間の未変更 block の入口は `boundaryMap` の新 index へ移動し、`vstale` として残す。
-- 置換領域の入口も残す。直前の未変更 block の出口なので、次の block の本文が変わっても入口まで捨てる必要はない。削除だけの領域には入口を追加せず、後続 block の対応と衝突させない。
+- 置換領域の入口も残す。直前の未変更 block の出口なので、次の block の本文が変わっても入口まで捨てる必要はない。
+- 削除だけの領域（block が消えて代わりの block がない）では、消えた block の手前の境界と、その後ろに残った block の手前の境界が、新しい同じ境界へ移る。`preserveCheckpointSuffix()` は旧 index の小さい方の peer を残し、もう一方へ `DIE` を送る。手前の peer が今の文書のその境界の状態で、後ろの peer は消えた block が exit vector の外に残した変更（`\gdef` など）を持ったままだからである。
 - 対応のない編集領域内部の checkpoint は `DIE` で捨てる。
 - `pendingChain`、`renderHold`、`editHold` も同じ index 移動に追従する。
 

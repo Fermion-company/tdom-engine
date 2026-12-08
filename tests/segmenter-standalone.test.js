@@ -94,14 +94,38 @@ test('diffBlocks keeps the unchanged blocks between two changed regions (#96)', 
   assert.deepEqual(d.bounds.changedNew, [1, 2, 9]);
 });
 
-test('a later pure deletion adds no competing checkpoint input', async () => {
+test('the boundaries on both sides of a pure deletion map to the place of the removed blocks', async () => {
   const { diffBlocks } = await import('../engine/segmenter.js');
+  const { preserveCheckpointSuffix } = await import('../engine/checkpoint/checkpoint-preservation.js');
   const blocks = text => text.split('').map((hash, index) => ({ id: `b${index}`, hash, text: hash, start: index, end: index + 1 }));
-  const diff = diffBlocks(blocks('abcdefghij'), blocks('aBcdfghiJ'), () => 99);
-  assert.equal(diff.bounds.boundaryMap.has(4), false, 'deleted e has no replacement input');
-  assert.deepEqual(diff.bounds.boundaryMap.get(5), { to: 4, exact: false });
-  const targets = [...diff.bounds.boundaryMap.values()].map(boundary => boundary.to);
-  assert.equal(new Set(targets).size, targets.length, 'no peer is overwritten by the new input mapping');
+  const old = blocks('abcdefghij');
+  for (const [next, before, after, to, exact] of [
+    ['aBcdfghiJ', 4, 5, 4, false], // e removed between two other changes
+    ['abcdfghij', 4, 5, 4, true], // e removed, nothing else changed
+    ['abcghij', 3, 6, 3, true], // d, e and f removed
+  ]) {
+    const diff = diffBlocks(old, blocks(next), () => 99);
+    assert.deepEqual(diff.bounds.boundaryMap.get(before), { to, exact }, `${next}: the boundary before the removed blocks`);
+    assert.deepEqual(diff.bounds.boundaryMap.get(after), { to, exact: false }, `${next}: the boundary after them`);
+    // the peer of the earlier one is kept there, whichever the map lists first
+    for (const order of [(a, b) => a - b, (a, b) => b - a]) {
+      const sent = [];
+      const dyingPids = new Set();
+      const checkpoints = new Map(old.map((_, index) => index).concat(old.length).sort(order)
+        .map(index => [index, { was: index, pid: 100 + index, send: line => sent.push([index, line]) }]));
+      const kept = preserveCheckpointSuffix({ checkpoints, renderHold: new Map(), editHold: [], bounds: diff.bounds, dyingPids });
+      assert.equal(kept.checkpoints.get(to).was, before, `${next}: the state before the removed blocks stands there`);
+      assert.equal(!!kept.checkpoints.get(to).vstale, !exact);
+      assert.ok(sent.some(([index, line]) => index === after && line === 'DIE\n'), `${next}: the one after them is told to die`);
+      assert.ok(dyingPids.has(100 + after));
+      const alive = new Set([...kept.checkpoints.values()].map(peer => peer.was));
+      for (const index of checkpoints.keys()) {
+        assert.equal(alive.has(index) || sent.some(([dead]) => dead === index), true, `${next}: peer ${index} is kept or told to die`);
+      }
+      assert.equal(kept.kept, kept.checkpoints.size);
+      assert.equal(kept.kept + kept.died, checkpoints.size);
+    }
+  }
 });
 
 test('a group that ends in a line break and a brace closes', () => {
