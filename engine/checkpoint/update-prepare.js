@@ -265,11 +265,15 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // blocks persists. This also closes the old gate's include blindness:
   // \input'ed content arrives here as expanded blocks and is scanned like
   // any other block, where the old whole-body scan saw only the main file.
+  let workNamed = false;
   for (const b of engine.blocks) {
     if (!dirtySource.has(b.id)) continue;
     const why = classifyBodyBlock(b.text);
     if (why) engine.unsafeBodyBlocks.set(b.id, why);
     else engine.unsafeBodyBlocks.delete(b.id);
+    // a work name of one definition that the body now names is read across
+    // blocks: the root is booted again, to report it (def-watch.js)
+    if (engine.defWorkRe?.test(b.text)) workNamed = true;
   }
   if (engine.unsafeBodyBlocks.size) {
     const reasons = [...new Set(engine.unsafeBodyBlocks.values())].map((r) => `safety gate: ${r}`);
@@ -290,6 +294,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // A native-only update skipped resident jobs, so its checkpoint suffix
   // cannot carry state back into structured layout after a direction edit.
   if (wasTate && !engine.tateExact) engine.preHash = null;
+  if (workNamed) engine.preHash = null;
   // A preamble edit that only changes the body of a macro or environment
   // the document declares re-runs that declaration in front of the jobs
   // that use it, instead of rebooting the root (tex64-internal #93).
@@ -303,7 +308,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
       preamble,
       blockTexts: engine.blocks.map((b) => b.text),
       packageText: projectPackageText(preamble, engine),
-      watch: engine.defWatch ?? [],
+      defNames: engine.defNames ?? null,
     });
     if (!patch.ok) {
       engine.diagnostics.push(`preamble patch refused: ${patch.reason}`);
@@ -422,7 +427,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
   // job forked from it would not re-seed (def-watch.js): otherwise it dies,
   // and the walk comes from the boundary before them, or an earlier one.
   if (diff.bounds.boundaryMap) {
-    const watched = (engine.defWatch?.length ?? 0) > 0;
+    const watched = engine.defsReported === true;
     for (const gone of diff.bounds.removals ?? []) {
       if (removalLeavesState(oldBlocks, gone, defRe, watched)) diff.bounds.boundaryMap.delete(gone.oldTo);
     }

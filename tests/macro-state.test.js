@@ -10,7 +10,9 @@
 // A name the document's own definitions assign (def-watch.js): a block after
 // which it holds something else leaves every block after it to be typeset
 // again, also one far below that no walk of the edit reaches, and also when
-// the block's own galley and exit state did not move.
+// the block's own galley and exit state did not move. A work name of one
+// definition is no such name: text typed into the argument it holds moves
+// nothing after the block, until a block of the body names it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -264,4 +266,83 @@ test('a document whose definitions assign nothing reports no digest', opts, asyn
   assert.deepEqual(s.engine.defWatch, []);
   assert.ok(s.engine.blocks.every((block) => block.defSig == null));
   assert.ok(s.engine.blocks.every((block) => !('defs' in block.galley)));
+});
+
+const ledger = String.raw`\documentclass{article}
+\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}
+\newcommand{\currenttitle}{}
+\newcommand{\recordtitle}[1]{\renewcommand{\currenttitle}{#1}\emph{\currenttitle}}
+\newcommand{\attachment}{None}
+\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}
+\begin{document}
+Opening remarks of the survey office. \formatline{Station ledger} \recordtitle{Hourly readings}
+
+NOTES
+
+Requested attachment: \attachment.
+
+Closing remarks of the survey office.
+\end{document}
+`.replace('NOTES', notes);
+
+test('text typed into the argument a work name holds moves nothing after the block', opts, async (t) => {
+  const s = await session(t, ledger);
+  // (\workbuffer and \currenttitle are set before they are read, every time)
+  assert.deepEqual(s.engine.defWatch, ['attachment']);
+  assert.deepEqual(s.engine.defMaybe, ['workbuffer']);
+  assert.ok(s.engine.blocks.every((block) => typeof block.defSig === 'string'), 'every block reports the watched names');
+  const boots = s.engine.rootBoots;
+  for (const [from, to] of [['Station ledger', 'Station ledgers'], ['Hourly readings', 'Hourly reading']]) {
+    await s.replace(from, to);
+    assert.ok(['clean', 'verify'].includes(s.engine.lastWalkTrace.verdict), JSON.stringify(s.engine.lastWalkTrace));
+    assert.notEqual(s.engine.pendingChain?.kind, 'rebuild');
+    await drain(s.engine, 120_000);
+  }
+  assert.equal(s.count('Stationledgers'), 1);
+  assert.equal(s.count('Hourlyreading'), 1);
+  assert.equal(s.engine.rootBoots, boots);
+});
+
+test('a work name a block of the body comes to name is watched from then on', opts, async (t) => {
+  const s = await session(t, ledger);
+  const boots = s.engine.rootBoots;
+  // (the paragraph reads what the call in the first one left)
+  await s.replace('Closing remarks', 'Held: \\workbuffer. Closing remarks');
+  await drain(s.engine, 120_000);
+  assert.equal(s.engine.rootBoots, boots + 1, 'the root is booted again, to report the name');
+  assert.deepEqual(s.engine.defWatch, ['attachment', 'workbuffer']);
+  assert.deepEqual(s.engine.defMaybe, []);
+  assert.equal(s.count('Held:Stationledger.'), 1);
+  await s.replace('Station ledger', 'Station register');
+  await drain(s.engine, 120_000);
+  assert.equal(s.count('Held:Stationregister.'), 1);
+  assert.equal(s.count('Held:Stationledger.'), 0);
+  assert.equal(s.engine.rootBoots, boots + 1);
+});
+
+test('a work name that means something at \\begin{document} is watched by the daemon', opts, async (t) => {
+  const source = String.raw`\documentclass{article}
+\newcommand{\tightlines}{\setlength{\parindent}{0pt}\hspace*{\parindent}}
+\begin{document}
+Opening remarks of the survey office.
+
+NOTES
+
+Closing remarks of the survey office, long enough to fill more than a single line of the page so that the first line of the paragraph is told apart from the ones that follow it.
+\end{document}
+`.replace('NOTES', notes);
+  const s = await session(t, source);
+  // (a parameter of the format: every block after a call reads it)
+  assert.deepEqual(s.engine.defWatch, []);
+  assert.deepEqual(s.engine.defMaybe, ['parindent']);
+  assert.ok(s.engine.blocks.every((block) => typeof block.defSig === 'string'), 'the daemon reports the name');
+  const closing = () => s.engine.blocks.find((block) => block.text.includes('Closing remarks'));
+  const before = closing().galleyHash;
+  await s.replace('survey office.\n', 'survey office.\\tightlines\n');
+  await drain(s.engine, 120_000);
+  assert.notEqual(closing().galleyHash, before, 'the paragraph far below is typeset without its indent');
+  await s.replace('office.\\tightlines', 'office.');
+  await drain(s.engine, 120_000);
+  assert.equal(closing().galleyHash, before);
+  assert.equal(s.engine.rootBoots, 1);
 });

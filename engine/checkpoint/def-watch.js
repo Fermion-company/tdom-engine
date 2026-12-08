@@ -29,6 +29,16 @@ import { stripComments } from './safety.js';
  * block changes it without a definition command of its own, and
  * preamble-patch.js re-runs such declarations in front of single jobs.
  *
+ * Nor is a work name of one definition (scanDefNames `scratch` and `own`):
+ * `\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}`
+ * sets `\workbuffer` before it reads it, every time, and nothing else names
+ * it, so what it holds after a block is read by no other block; watched, it
+ * would send the rest of the document to a rebuild with every letter typed
+ * into the argument. Such a name is watched after all when a block of the
+ * body names it (boot-root.js, update-prepare.js), or when it is defined at
+ * \begin{document} without the preamble having declared it as a new name
+ * (it is someone else's, `\parindent`: daemon.lua tdom_boot).
+ *
  * Not seen: a name built from a parameter (`\csname item@#1\endcsname`),
  * a register set without `\global` by its own name (`\tally=3`), state
  * kept in Lua, and what the packages of the TeX system assign. The digest
@@ -48,7 +58,7 @@ const CS_EXPL = String.raw`\\([A-Za-z@_:]+)`;
 const LITERAL = String.raw`\{\s*([A-Za-z@_:.*-]+)\s*\}`;
 // definition commands followed by the control sequence they assign
 const ASSIGN_CS = new RegExp(String.raw`\\(?:[gex]?def|let|[gex]?appto|[gex]?preto|g?undef|advance|multiply|divide` +
-  String.raw`|(?:re|provide)?newcommand\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand` +
+  String.raw`|(?:(?:re)?new|provide)command\*?|DeclareRobustCommand\*?|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand` +
   String.raw`|setlength|addtolength|settowidth|settoheight|settodepth)\s*\{?\s*` + CS, 'g');
 // ... by a name in braces, or between \csname and \endcsname
 const ASSIGN_NAME = new RegExp(String.raw`\\(?:cs[gex]?def|cslet|csletcs|cs[gex]?appto|cs[gex]?preto|csg?undef|@namedef)\s*` + LITERAL, 'g');
@@ -66,17 +76,27 @@ const NEWBOOL = /\\(?:new|provide)bool\s*\{\s*([A-Za-z@]+)\s*\}/g;
 const NEWTOGGLE = /\\(?:new|provide)toggle\s*\{\s*([A-Za-z@_:.*-]+)\s*\}/g;
 const EXPL_BOOL = /\\bool_new:N\s*\\([A-Za-z@_:]+)/g;
 
-/** `text` with everything outside braces blanked (the same length). */
-function insideBraces(text) {
+/**
+ * `text` with everything outside braces blanked (`nested`, the same length),
+ * and for every offset the brace depth there (`depth`) and the offset of the
+ * outermost open brace around it (`group`, -1 outside braces).
+ */
+function braceMap(text) {
   const out = new Array(text.length);
+  const depthAt = new Int32Array(text.length);
+  const groupAt = new Int32Array(text.length).fill(-1);
   let depth = 0;
+  let group = -1;
+  const mark = (i) => { depthAt[i] = depth; groupAt[i] = group; };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\') {
       // a control symbol (\{, \}, \\) opens or closes nothing
       const keep = depth > 0;
+      mark(i);
       out[i] = keep ? ch : ' ';
       if (i + 1 < text.length) {
+        mark(i + 1);
         out[i + 1] = keep ? text[i + 1] : (text[i + 1] === '\n' ? '\n' : ' ');
         i++;
       }
@@ -84,38 +104,180 @@ function insideBraces(text) {
     }
     if (ch === '{') {
       out[i] = depth > 0 ? ch : ' ';
+      if (depth === 0) group = i;
+      mark(i);
       depth++;
       continue;
     }
     if (ch === '}') {
       depth = Math.max(0, depth - 1);
       out[i] = depth > 0 ? ch : ' ';
+      mark(i);
+      if (depth === 0) group = -1;
       continue;
     }
+    mark(i);
     out[i] = depth > 0 || ch === '\n' ? ch : ' ';
   }
-  return out.join('');
+  return { nested: out.join(''), depthAt, groupAt };
 }
 
+// commands that keep their argument to run it later: a name read there is
+// read after the definition that names it has returned
+const DEFERS = new RegExp(String.raw`\\(?:At(?:Begin|End)[A-Za-z]+|AddTo[A-Za-z]+|AfterEndEnvironment|BeforeBeginEnvironment` +
+  String.raw`|every[a-z]+|aftergroup|afterassignment|(?:pre|app)tocmd|x?patchcmd|fancy(?:head|foot|hf)|[lcr](?:head|foot)` +
+  String.raw`|[ico](?:head|foot)|write|toks|newtoks|scantokens)(?![A-Za-z@])`);
+// before these a definition has not run every time the body runs
+const BRANCHES = /\\(?:if[A-Za-z@]*|else|or|fi|loop|repeat|foreach|@for|@tfor|@whil[a-z]+|[A-Za-z_]*_if[A-Za-z_]*:[A-Za-z]*|[A-Za-z@]*[Ii]f[A-Z@][A-Za-z@]*)(?![A-Za-z@])/;
+// declarations that fail on a name already taken, up to their target: a
+// name the preamble declares with one, outside braces, is its own
+const DECLARES_NEW = /\\(?:newcommand\*?|New(?:Expandable)?DocumentCommand|newlength|newcount|newdimen|newskip|newmuskip)\s*\{?\s*$/;
+// definition commands after which the target holds what they give it,
+// whatever it held (not \appto, \advance, \providecommand; nor \newcommand,
+// which fails on a name already taken)
+const OVERWRITES = /^\\(?:[gex]?def|let|renewcommand\*?|DeclareRobustCommand\*?|(?:Renew|Declare)(?:Expandable)?DocumentCommand|setlength|settowidth|settoheight|settodepth)(?![A-Za-z@])/;
+// definition commands whose target then holds the text given, unexpanded
+const KEEPS_TEXT = /^\\(?:g?def|[gex]?appto|[gex]?preto|(?:(?:re)?new|provide)command|DeclareRobustCommand|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)/;
+
 /**
- * The watched names of a preamble (and the text of the project's own
- * packages), without their backslash, sorted.
+ * The names of a preamble (and the text of the project's own packages) that
+ * its definitions assign, without their backslash, sorted: `watch`, and the
+ * work names of one definition, not watched unless the body names them:
+ * `own`, those the preamble declares as new names, and `scratch`, the
+ * others (watched when they turn out to be someone else's).
+ *
+ * A work name: assigned by a definition command that names it as a control
+ * word; every place that names it, other than its declaration as a new name
+ * outside braces, is inside one outermost brace group; the first of them is
+ * an assignment that replaces what it held (`\def`, `\renewcommand`,
+ * `\setlength`; not `\appto`, `\advance`, nor an `\edef` of its own
+ * value), directly in the group and before any branch of it; it is read
+ * there afterwards; the group keeps nothing to run later (a hook, a token
+ * list, a \write); and no name that is not a work name itself is given a
+ * text that names it.
  */
-export function scanDefWatch(text) {
+export function scanDefNames(text) {
   const clean = stripComments(text);
   const names = new Set();
-  const add = (name) => {
-    if (name && !SCRATCH.test(name) && !NOT_A_TARGET.has(name)) names.add(name);
-  };
-  const nested = insideBraces(clean);
+  const usable = (name) => name && !SCRATCH.test(name) && !NOT_A_TARGET.has(name);
+  const { nested, depthAt, groupAt } = braceMap(clean);
+  // every assignment inside braces: its command, its target, where they are
+  const assigns = [];
   for (const re of [ASSIGN_CS, ASSIGN_NAME, ASSIGN_CSNAME, ASSIGN_GLOBAL, EXPL_N, EXPL_C]) {
-    for (const match of nested.matchAll(re)) add(match[1]);
+    for (const match of nested.matchAll(re)) {
+      if (!usable(match[1])) continue;
+      names.add(match[1]);
+      assigns.push({ name: match[1], at: match.index, end: match.index + match[0].length, word: re === ASSIGN_CS,
+        overwrites: re === ASSIGN_CS && OVERWRITES.test(match[0]),
+        keepsText: re !== ASSIGN_CS && re !== ASSIGN_GLOBAL || KEEPS_TEXT.test(match[0]) });
+    }
   }
-  for (const match of clean.matchAll(NEWIF)) add(match[1]);
-  for (const match of clean.matchAll(NEWBOOL)) add('if' + match[1]);
-  for (const match of clean.matchAll(NEWTOGGLE)) add('etb@tgl@' + match[1]);
-  for (const match of clean.matchAll(EXPL_BOOL)) add(match[1]);
-  return [...names].sort().slice(0, MAX_NAMES);
+  const declared = new Set();
+  const declare = (name) => { if (usable(name)) { names.add(name); declared.add(name); } };
+  for (const match of clean.matchAll(NEWIF)) declare(match[1]);
+  for (const match of clean.matchAll(NEWBOOL)) declare('if' + match[1]);
+  for (const match of clean.matchAll(NEWTOGGLE)) declare('etb@tgl@' + match[1]);
+  for (const match of clean.matchAll(EXPL_BOOL)) declare(match[1]);
+
+  // ---- work names
+  const groupEnd = (open) => {
+    let end = open + 1;
+    while (end < clean.length && groupAt[end] === open) end++;
+    return end;
+  };
+  // (the text an assignment gives its target: the next group at its own depth)
+  const givenText = (assign) => {
+    const depth = depthAt[assign.at];
+    for (let i = assign.end; i < clean.length && depthAt[i] >= depth; i++) {
+      if (clean[i] === '{' && depthAt[i] === depth) {
+        let end = i + 1;
+        while (end < clean.length && depthAt[end] > depth) end++;
+        return [i, end];
+      }
+    }
+    return null;
+  };
+  // (\newcommand{\name} outside braces, at the name's offset)
+  const declaresNew = (at) => {
+    const before = DECLARES_NEW.exec(clean.slice(Math.max(0, at - 48), at));
+    return !!before && groupAt[Math.max(0, at - 48) + before.index] === -1;
+  };
+  const candidates = new Map(); // name -> { group, reads: [offset], own }
+  for (const name of names) {
+    if (declared.has(name) || !/^[A-Za-z@]+$/.test(name)) continue;
+    const mine = assigns.filter((assign) => assign.name === name);
+    if (!mine.length || mine.some((assign) => !assign.word)) continue;
+    // named some other way (\csname name\endcsname, {name}): not ours alone
+    if (new RegExp(String.raw`(?<![A-Za-z@\\])${name}(?![A-Za-z@])`).test(clean)) continue;
+    const named = [...clean.matchAll(new RegExp(String.raw`\\${name}(?![A-Za-z@])`, 'g'))].map((match) => match.index);
+    const uses = named.filter((at) => !declaresNew(at));
+    if (!uses.length) continue;
+    const group = groupAt[uses[0]];
+    if (group < 0 || uses.some((at) => groupAt[at] !== group)) continue;
+    const targets = new Set(mine.map((assign) => assign.end - name.length - 1));
+    const first = mine.find((assign) => assign.end - name.length - 1 === uses[0]);
+    if (!first || !first.overwrites || depthAt[first.at] !== 1) continue;
+    if (BRANCHES.test(clean.slice(group, first.at))) continue;
+    const reads = uses.filter((at) => !targets.has(at));
+    if (!reads.length) continue;
+    // (\edef, \let, \setlength work out what they give before they assign
+    // it: the name read there is read as the last run left it)
+    if (!first.keepsText) {
+      const span = givenText(first);
+      if (reads.some((at) => at === first.end + /^\s*=?\s*/.exec(clean.slice(first.end))[0].length ||
+          (span && at >= span[0] && at < span[1]))) continue;
+    }
+    if (DEFERS.test(clean.slice(group, groupEnd(group)))) continue;
+    candidates.set(name, { group, reads, own: uses.length < named.length });
+  }
+  // a name that is no work name and is given a text that names one reads it later
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const assign of assigns) {
+      if (!assign.keepsText || candidates.has(assign.name)) continue;
+      const span = givenText(assign);
+      if (!span) continue;
+      for (const [name, { reads }] of candidates) {
+        if (reads.some((at) => at >= span[0] && at < span[1])) {
+          candidates.delete(name);
+          changed = true;
+        }
+      }
+    }
+  }
+  const all = [...names].sort().slice(0, MAX_NAMES);
+  return {
+    watch: all.filter((name) => !candidates.has(name)),
+    scratch: all.filter((name) => candidates.get(name)?.own === false),
+    own: all.filter((name) => candidates.get(name)?.own === true),
+  };
+}
+
+/** Every name of scanDefNames, sorted. */
+export function scanDefWatch(text) {
+  const { watch, scratch, own } = scanDefNames(text);
+  return [...watch, ...scratch, ...own].sort();
+}
+
+/** Whether two results of scanDefNames list the same names the same way. */
+export function sameDefNames(a, b) {
+  const same = (x, y) => x.length === y.length && x.every((name, i) => name === y[i]);
+  return same(a.watch, b.watch) && same(a.scratch, b.scratch) && same(a.own, b.own);
+}
+
+/** A regex for a block that names one of `names` as a control word (null: none). */
+export function namesRe(names) {
+  return names.length ? new RegExp(String.raw`\\(?:${names.join('|')})(?![A-Za-z@])`) : null;
+}
+
+/** The names of `names` that `texts` name as control words. */
+export function namedIn(names, texts) {
+  const found = new Set();
+  for (const name of names) {
+    const re = new RegExp(String.raw`\\${name}(?![A-Za-z@])`);
+    if (texts.some((text) => re.test(text))) found.add(name);
+  }
+  return found;
 }
 
 /**

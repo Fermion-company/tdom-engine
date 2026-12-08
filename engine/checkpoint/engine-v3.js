@@ -927,6 +927,7 @@ export class CheckpointEngine {
       workDir: this.workDir,
       counters: this.counters,
       watch: this.defWatch ?? [],
+      maybe: this.defMaybe ?? [],
     }));
     return buildDriverSource({
       preamble: edit.text,
@@ -2470,6 +2471,8 @@ export class CheckpointEngine {
       headingRe: HEADING_RE,
       applyFidelity: (b, g) => this.#applyFidelity(b, g),
     });
+    // this root's jobs report what the watched names hold (def-watch.js)
+    if (galley.defs != null) this.defsReported = true;
     // (outside a keystroke: a walk that passes many blocks. What the snapshot
     // keeps per block is read again once the walk has gone quiet, so the next
     // keystroke does not pay for it: #warmSnapshotSoon)

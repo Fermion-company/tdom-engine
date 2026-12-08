@@ -641,13 +641,23 @@ local function watch_digest()
   return WATCH_ID .. ':' .. md5.sumhexa(table.concat(parts, '\n'))
 end
 
-function tdom_boot(port, workdir, counters, watch)
+function tdom_boot(port, workdir, counters, watch, maybe)
   PORT = port
   WORKDIR = workdir
   COUNTERS = counters
-  if watch and #watch > 0 and md5 and token.is_defined then
-    WATCH = watch
-    WATCH_ID = md5.sumhexa(table.concat(watch, ' ')):sub(1, 8)
+  if md5 and token.is_defined then
+    watch = watch or {}
+    -- A work name of one definition (def-watch.js scanDefNames) that means
+    -- something here, before any block ran, is not that definition's alone
+    -- (\parindent, a name a package also uses): it is watched as the others.
+    for _, name in ipairs(maybe or {}) do
+      if token.is_defined(name) then watch[#watch + 1] = name end
+    end
+    if #watch > 0 then
+      table.sort(watch)
+      WATCH = watch
+      WATCH_ID = md5.sumhexa(table.concat(watch, ' ')):sub(1, 8)
+    end
   end
   local shim, lerr = package.loadlib(workdir .. '/tdomfork.so', 'luaopen_tdomfork')
   if not shim then

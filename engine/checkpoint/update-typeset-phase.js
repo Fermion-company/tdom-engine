@@ -102,8 +102,6 @@ export async function runUpdateTypesetPhase(engine, {
   // tex64-internal #151).
   const removedAt = new Set((diff.bounds?.removedAt ?? []).filter((k) => k < engine.blocks.length));
   for (const k of removedAt) lastDirty = Math.max(lastDirty, k);
-  // names the document's definitions assign are watched (def-watch.js)
-  const watched = (engine.defWatch?.length ?? 0) > 0;
   // The page swaps atomically. A clean galley below the edited box is not
   // a usable stopping point while later exact pixels on that page are cold.
   let firstDisplay = firstDirty;
@@ -306,7 +304,8 @@ export async function runUpdateTypesetPhase(engine, {
     // after it was typeset with). Where the comparison cannot be made (a
     // side without a digest) for a block whose text or input changed, the
     // names are taken to have moved.
-    if (!released && watched) {
+    // (a root whose jobs report what the watched names hold: def-watch.js)
+    if (!released && engine.defsReported === true) {
       const was = before.hadGalley ? before.defs : (i > 0 ? engine.blocks[i - 1].defSig : null);
       if (defsMoved(was, block.defSig)) released = true;
       else if ((!wasClean || removedAt.has(i)) && !(was && block.defSig)) released = true;

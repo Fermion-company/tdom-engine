@@ -148,13 +148,14 @@ export function luaLiteral(text, { slashes = process.platform === 'win32' } = {}
  * paths and the endpoint (a port, or on Windows the pipe's name, already a
  * Lua literal). The driver reads it by its bare name: TeX starts in the work
  * directory. */
-export function buildDriverBoot({ daemonPath, port, workDir, counters, watch = [] }) {
+export function buildDriverBoot({ daemonPath, port, workDir, counters, watch = [], maybe = [] }) {
   const names = (list) => `{${list.map((c) => luaLiteral(c, { slashes: false })).join(',')}}`;
   return [
     '-- Written by the engine next to driver.tex; read once at boot.',
     `dofile(${luaLiteral(daemonPath)})`,
-    // (watch: the names of def-watch.js, reported with every galley)
-    `function tdom_boot_here() tdom_boot(${port}, ${luaLiteral(workDir)}, ${names(counters)}, ${names(watch)}) end`,
+    // (watch: the names of def-watch.js, reported with every galley; maybe:
+    // its work names, watched when they are defined at \begin{document})
+    `function tdom_boot_here() tdom_boot(${port}, ${luaLiteral(workDir)}, ${names(counters)}, ${names(watch)}, ${names(maybe)}) end`,
     '',
   ].join('\n');
 }

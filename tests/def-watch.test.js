@@ -3,7 +3,7 @@
 // digests of them differ, and when removed blocks left something behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanDefWatch, defsMoved, removalLeavesState, withStateDefs } from '../engine/checkpoint/def-watch.js';
+import { scanDefNames, scanDefWatch, sameDefNames, namesRe, namedIn, defsMoved, removalLeavesState, withStateDefs } from '../engine/checkpoint/def-watch.js';
 import { planPreamblePatch } from '../engine/checkpoint/preamble-patch.js';
 
 test('the names a definition assigns when it runs are watched', () => {
@@ -103,7 +103,7 @@ test('a preamble edit that changes what is watched, or declares a watched name a
 \newcommand{\includeplot}{\gdef\attachment{Hourly plot}}
 \newcommand{\office}{Survey office}
 `;
-  const plan = (preamble) => planPreamblePatch({ bootPreamble: boot, prevPreamble: boot, preamble, watch: scanDefWatch(boot) });
+  const plan = (preamble) => planPreamblePatch({ bootPreamble: boot, prevPreamble: boot, preamble, defNames: scanDefNames(boot) });
   // another value assigned to the same name: the declaration is re-run in front of its jobs
   assert.equal(plan(boot.replace('Hourly plot', 'Daily plot')).ok, true);
   assert.equal(plan(boot.replace('Survey office', 'Regional office')).ok, true);
@@ -119,8 +119,72 @@ test('an environment whose end command a definition assigns is not re-declared i
 \newcommand{\installcleanup}{\gdef\endcarrier{B}}
 \newenvironment{plain}{open}{A}
 `;
-  const plan = (preamble) => planPreamblePatch({ bootPreamble: boot, prevPreamble: boot, preamble, watch: scanDefWatch(boot) });
+  const plan = (preamble) => planPreamblePatch({ bootPreamble: boot, prevPreamble: boot, preamble, defNames: scanDefNames(boot) });
   assert.deepEqual(scanDefWatch(boot), ['endcarrier']);
   assert.deepEqual(plan(boot.replace('{carrier}{open}{A}', '{carrier}{open}{C}')), { ok: false, reason: 'assigned-by-a-definition' });
   assert.equal(plan(boot.replace('{plain}{open}{A}', '{plain}{open}{C}')).ok, true);
+});
+
+test('a work name of one definition is told apart from a name another block reads', () => {
+  const names = (preamble) => scanDefNames(preamble);
+  const work = (preamble) => { const { scratch, own } = names(preamble); return { scratch, own }; };
+  // set before it is read, every time, and named nowhere else
+  assert.deepEqual(names(String.raw`\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}`),
+    { watch: [], scratch: ['workbuffer'], own: [] });
+  assert.deepEqual(work(String.raw`\newcommand{\pair}[2]{\def\first{#1}\def\second{#2}\first--\second}`),
+    { scratch: ['first', 'second'], own: [] });
+  assert.deepEqual(work(String.raw`\newcommand{\expand}[1]{\edef\held{#1}\held}`), { scratch: ['held'], own: [] });
+  // declared as a new name by the preamble: its own
+  assert.deepEqual(names(String.raw`\newcommand{\currenttitle}{}
+\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\section{\currenttitle}}`),
+    { watch: [], scratch: [], own: ['currenttitle'] });
+  assert.deepEqual(work(String.raw`\newlength{\gap}\newcommand{\spaced}[1]{\setlength{\gap}{#1}\vspace{\gap}}`),
+    { scratch: [], own: ['gap'] });
+  // a name of the format looks the same here: the daemon tells (tdom_boot)
+  assert.deepEqual(work(String.raw`\newcommand{\tight}{\setlength{\parindent}{0pt}\hspace*{\parindent}}`),
+    { scratch: ['parindent'], own: [] });
+  // not work names: every one of these is read as an earlier run left it
+  for (const preamble of [
+    String.raw`\newcommand{\includeplot}{\gdef\attachment{Hourly plot}}`, // never read here
+    String.raw`\newcommand{\seta}[1]{\def\held{#1}\held}\newcommand{\geta}{\held}`, // read by another definition
+    String.raw`\newcommand{\setup}{\def\held{x}\def\shown{\held}}`, // kept in a text another name holds
+    String.raw`\newcommand{\keep}[1]{\def\held{#1}\csgdef{saved}{\held}}`,
+    String.raw`\newcommand{\maybe}[1]{\ifdraft\def\held{#1}\fi\held}`, // not set every time
+    String.raw`\newcommand{\later}[1]{\def\held{#1}\AtEndDocument{\held}}`, // read after the definition returned
+    String.raw`\newcommand{\collect}[1]{\appto\held{#1}\held}`, // adds to what it held
+    String.raw`\newcommand{\grow}[1]{\edef\held{\held #1}\held}`,
+    String.raw`\newcommand{\same}{\let\held=\held \held}`,
+    String.raw`\newlength{\gap}\newcommand{\twice}{\setlength{\gap}{2\gap}\hspace{\gap}}`,
+    String.raw`\newlength{\gap}\newcommand{\wider}{\addtolength{\gap}{2pt}\hspace{\gap}}`,
+    String.raw`\newcommand{\once}[1]{\providecommand{\held}{#1}\held}`,
+    String.raw`\newcommand{\outer}{\newcommand{\inner}[1]{\def\held{##1}\held}}`, // not directly in the definition
+    String.raw`\newcommand{\byname}[1]{\def\held{#1}\csname held\endcsname}`,
+    String.raw`\renewcommand{\currenttitle}{}\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`,
+    String.raw`\newcommand{\currenttitle}{}\let\saved\currenttitle
+\newcommand{\mysection}[1]{\renewcommand{\currenttitle}{#1}\currenttitle}`,
+  ]) {
+    assert.deepEqual(work(preamble), { scratch: [], own: [] }, preamble);
+    assert.ok(names(preamble).watch.length > 0, preamble);
+  }
+});
+
+test('a work name the body names is found, as a control word', () => {
+  assert.equal(namesRe([]), null);
+  const re = namesRe(['held', 'workbuffer']);
+  assert.equal(re.test('Buffer: \\workbuffer.'), true);
+  assert.equal(re.test('\\workbuffers and the workbuffer and \\withheld'), false);
+  assert.deepEqual([...namedIn(['held', 'workbuffer'], ['plain text', 'so far: \\held{}'])], ['held']);
+});
+
+test('a preamble edit that makes a work name another reader reboots', () => {
+  const boot = String.raw`\newcommand{\formatline}[1]{\def\workbuffer{#1}\textbf{\workbuffer}}
+\newcommand{\office}{Survey office}
+`;
+  const plan = (preamble) => planPreamblePatch({ bootPreamble: boot, prevPreamble: boot, preamble, defNames: scanDefNames(boot) });
+  assert.equal(plan(boot.replace('Survey office', 'Regional office')).ok, true);
+  // the same names, one of them now read where another block's value shows
+  const read = boot.replace('{Survey office}', '{Survey office \\workbuffer}');
+  assert.deepEqual(scanDefWatch(read), scanDefWatch(boot));
+  assert.equal(sameDefNames(scanDefNames(read), scanDefNames(boot)), false);
+  assert.deepEqual(plan(read), { ok: false, reason: 'watched-names-changed' });
 });

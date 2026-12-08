@@ -195,7 +195,7 @@ function removalFixture({ removed, edited = [], held = null, watch = [] }) {
     coldDirty: new Set(), pendingChain: null, chunks: new Map(), maxCheckpoints: 8,
     labelTable: new Map(), hrefTable: new Map(), labelCount: new Map(), vanishedLabels: new Set(),
     refIndex: new Map(), tocHash: 'toc', foregroundRenderIds: new Set(diff.dirty), diagnostics: [],
-    defWatch: watch };
+    defsReported: watch.length > 0 };
   const visited = [];
   const queued = [];
   const galleyOf = (block) => ({ ...block.galley, hash: block.galleyHash, stateVec: block.stateVec });
