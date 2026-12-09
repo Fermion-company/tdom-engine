@@ -39,7 +39,7 @@ pager の完了は、TeX 内部 callback ではなく pager process の socket c
 
 ## 11.4 供給単位
 
-`ShippingChain#unitsOf()` は body を `segmentBody()` で block/unit に分け、最後に `\end{document}` を追加する。変数名や protocol 名には `line` が残っているが、現在の供給単位は行ではなく segmenter の unit である。
+`ShippingChain#unitsOf()` は body を `segmentBody()` で block/unit に分け、最後に `\end{document}` を追加する。直前の source の unit を持っていて、同じ source にはそれを返し、違う source は変わったところの周りだけ読む（docs/10 §10.4s）。変数名や protocol 名には `line` が残っているが、現在の供給単位は行ではなく segmenter の unit である。
 
 unit は `SNEED n` に対して `SLINE <len>` payload として送られる。環境が feeder loop の反復をまたがないため、`align` や `tabular` のような構造を途中で割らない。
 
@@ -97,7 +97,7 @@ shipping chain は page PDF と page SVG cache を持つ。
 - `onCutWave` の `pages` は 1 から境界までのうち目次ファイルを刷る page（`#contentsPages`）を除いたもの、`changedPages` は replay の最初の page から境界までである。`displayed`・`prefixLayers`・`publishedPdf` は変えず、範囲と PDF を `cutShown` に持つ。`pdfOfWavePage(gen, page)` はその範囲の page を子の PDF から返す。同じ世代の wave が出るか、表示中の実行が入れ替わると、`#displayChanges` が `cutShown` を消す。wave が rejected になった場合（page 数が変わる編集など）は、canonical の page が来るまでその page を出し続ける。manager は `partial: true` を付けた `ship-wave` として送る（`shipping-manager.js` の `chain.onCutWave`）。`TDOM_SHIP_CUT=0` で止まる。
 - viewer が chain の wave でしか見られない打鍵（`ship-pacing.js` の `keySeenThroughChain`：`residentSufficient` が偽の文書、または同じ block の直前の打鍵を resident の page から描けなかった場合）は、resident がその block を組む前に replay を始める（`engine-v3.js` の `#updateInner` → `#shipNow(text, changes, true)`）。`shipUpdate` はその世代を「この update が次に付ける `srcRev`」に結び付けて `engine.shipEarly` に残し、update の終わりに同じ text でもう一度呼ばれたとき `resume()` を呼び直さずに結び付けを確定する。その間に届いた wave と wave outcome は `heldForItsRevision` が預かり、確定時に渡す。viewer は自分がまだ適用していない `srcRev` の `ship-wave` を 1 つ預かり、その revision の report を適用したあとで処理する（`web/app.js` の `heldShipWave`）。
 - 保留した打鍵の replay を始めるまでの時間は `shipHoldMs` が決める。次の replay が表示までにかかる見込み（`shownEstimateMs`）と catch-up の時間の小さいほうである。見込みは、直前の replay が編集位置の手前に残した process の境界を通ってから wave を出すまでにかかった時間で、caret の手前に process を置いた直後は、表示中の実行がその区間の page にかけた時間である（`#settleFrontier`）。wave が rejected になったら見込みを捨てる。
-- 実行ごとの directory（`ship-g<gen>-root-from-<page>` / `-ck<page>` / `-join<page>` / `-cut<page>`）は、表示中の PDF、生きている checkpoint、動いている世代、立ち上げ中の世代（`starting`）のどれにも当たらなくなったら消す（`#sweepSoon`）。
+- 実行ごとの directory（`ship-g<gen>-root-from-<page>` / `-ck<page>` / `-join<page>` / `-cut<page>`）は、表示中の PDF、生きている checkpoint、動いている世代、立ち上げ中の世代（`starting`）のどれにも当たらなくなったら消す（`#sweepSoon`。削除は thread の外で行う）。
 - page 境界の fork は、読みかけの通常ファイル（feed unit、`\tableofcontents` が読んでいる `.toc`、`\input` の途中のファイル）ごとに同じ位置の descriptor を fork の前に開き、子がそれを引き継ぐ（`tdomfork.c` の `prepare_read_fds` / `adopt_read_fds` / `close_read_fds`）。Windows は feed unit だけを引き継ぐ。
 - feeder または生成中 continuation のために checkpoint 外の1枠を予約する。同じ peer の複数 boundary は1枠として数え、DIE 後の PID は reap 側で追う。
 - `close()` は一度だけ動く。二度目からの呼び出しは最初の close の完了を待ち、root の process group に二度 signal を送らない。`open()` は `ensureShim()` と server の listen の後で chain が閉じていないかを確かめ、閉じていれば server を閉じ、root を起動せずに抜ける。`#bootShipping()` は古い chain の `close()` を待った後に engine が閉じていれば、新しい chain を開かない。再起動の途中で `engine.close()` が来ても、server と `ship-g<gen>-ck<idx>` の `lualatex` は残らない。

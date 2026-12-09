@@ -362,7 +362,7 @@ block の units（`units.js`。page builder が並べるもので、units が同
 段落が 1 行増える（減る）打鍵は、その後ろの改ページすべてをまたいで 1 行ずつ送る。改ページを強制するもの（章の切れ目など）に当たるまで、後ろのページは全部変わる。191 ページ・2,600 段落の 1 つの流れの中ほどでは 96 ページである。ここに 3 つの問題が重なっていた。
 
 - **engine**: その打鍵の中で 96 ページの display list を作っていた（`paginate` 段 150〜190 ms。打鍵に答える thread の上）。
-- **server**: 96 ページの list を 1 つの event（18 MB）で送っていた。event stream は 1 client あたり 8 MB より多く溜めると接続を切る（`SSE_MAX_BUFFER`。止まった client のために溜め続けないための上限）。この event はそれを超えるので、**viewer の stream が切られ、EventSource が繋ぎ直すまでの約 3 秒、どの打鍵も紙面に出なかった**（packaged app、70 打鍵のうち行が増えた打鍵から 20 打鍵）。切られた event の中身（後ろのページ）は viewer に届かないままだった。
+- **server**: 96 ページの list を 1 つの event（18 MB）で送っていた。event stream は 1 client あたり 8 MB より多く溜めると接続を切っていた（当時の `SSE_MAX_BUFFER`。止まった client のために溜め続けないための上限。今の決め方は 10.4s）。この event はそれを超えるので、**viewer の stream が切られ、EventSource が繋ぎ直すまでの約 3 秒、どの打鍵も紙面に出なかった**（packaged app、70 打鍵のうち行が増えた打鍵から 20 打鍵）。切られた event の中身（後ろのページ）は viewer に届かないままだった。
 - **viewer**: 届いたページは見えていなくても全部組み立てていた（markup、parse、差し替え、browser の layout）。stage は revision ごとのものなので、commit されるまでは打鍵のたびに作り直してもいた。
 
 直したのは 3 か所である。
@@ -420,6 +420,19 @@ engine だけの計測（上の文書、行が増える打鍵）: 223 ms → 39�
 **画素を待つ間に見せるもの（viewer）。** 26 ページが見せていた「古い紙面」は、そのページの古い版ではなく 14 ページの中身だった。boot の最初の配置は rescue する block（multicols）の寸法を持たず、冊子では 56 ページで始まって 30 ページへ縮む。その間、各ページの list は前のページの中身を順に持ち（26 ページは 14〜25 ページの中身）、viewer はインクの揃った list を確定し、Data の枠を負う list を止める。最後の list が負うので、最後に確定した途中の紙面が残っていた（c53846b も同じ）。今の viewer（`web/app.js` の `renderPage`）は、画素を負う list を止める時、紙面の block が新しい list に一つも無ければその紙面を外し、shell と同じく canonical のページを待つ（箱の大きさは保つ。`paperOfAnotherPage`／`dropProvisionalPaper`）。また、画素を負って止まっているページには、canonical のページがまだその list を見せているなら（list の本文がその canonical の版から変わらず、その間にページの block の編集が無く、柱と脚は canonical のページの帯か、これも変わらない。`canonicalShowsList`）、その canonical のページを見せる（`updateCanonState` の `unchangedFresh`）。c53846b が 26 ページに rev 2 の canonical を見せたのは、A の打鍵が canonical anchoring で凍結され、26 ページが読者に見られるまで段取りし直されなかった時だけで、今の木では A の打鍵ごとに段取りし直されて（rev 3〜5）その canonical が「新しく」なくなっていた。
 
 **本文の同一性（round 11 の 4）。** 負っていた絵が warm で揃うと、ページの resident の list が確定して canonical のページと入れ替わる。冊子の書き込み罫（`\notefill`、段の下まで引く罫）は exact なページにしか無い（rescue した二段組の絵は単独で組むので、罫を引く段の下が無い）。25 ページは +8 s に 11 本の罫を見せ、+45 s には 0 本だった（追い越された warm をやり直すこの節の待ち行列で、確定が増えた。c53846b でも warm が間に合えば 27 ページで同じことが起きていた）。engine は各ページの list に本文の署名 `body` を付ける（`display-list.js` の `bodySignature`：ページの block、それぞれの galley の hash、各行の位置。絵が手元にあるか、その版、柱と脚は入れない）。負っている block と、描けた同じ block は同じ本文である。viewer は、canonical のページがその本文を見せている間は、段取り中でも確定後でもそのページを紙面に残し、柱と脚はスロットごとの判定を上に重ねる（`web/app.js` の `canonicalShowsBody`、`updateOwedFurnitureClip`）。もうそのページのものでない柱・脚のスロットは画像から外し、ページの list が確定していれば、そのスロットにだけ resident の柱・脚を画像の上に出す（`showListSlots`、`style.css` の `.canon-slots`）。canonical のページは、その版の hit map（その版の `/dom` の snapshot）と一緒にしか出せず、`/dom` は今のソースしか返さない。冊子では rev 5 の canonical がソース rev 190 の時に届き、まだ画像を出していなかったページは resident に戻って罫を失った。本文で残すページには、hit map が手元にある generation を選ぶ：今の generation、そのページが出している generation、手元にある最新の generation の順で、本文を見せるもの（`keptGeneration`。engine は generation を 4 つ持つ）。クリックはその generation の SyncTeX とその版の snapshot で引くので、版と hit map は食い違わない。
+
+## 10.4s 打鍵に答える thread を止めていた処理
+
+server の JavaScript は 1 本の thread で動く。打鍵の `/edit` もその thread が受けるので、同じ thread の上で長く止まる処理があると、その間に届いた打鍵は待つ。130 ページの文書に 80 ms 間隔で打つと、75 打鍵のうち 1〜3 打鍵が 110〜290 ms かかり、開いた直後には最初の十数打鍵が 1.2〜1.6 秒表示されないことがあった。CPU profile で見ると、原因は TeX ではなく次の 4 つだった。
+
+- **pdf.js の parse**: replay の PDF が揃ったかの確認（`shipping.js` の `#validateCompletePdf`）と、canonical のページの文字位置の読み取り（`canonical.js` の `pdfPaintPages`・`pageEditGlyphs`・`pdfEditGlyphs`）は pdf.js を使う。Node では pdf.js の worker 側も同じ thread で動くので、PDF を開いて font を作る 150〜250 ms のあいだ thread が止まっていた。replay や canonical が打鍵の途中で終わるたびに起きる。今は `pdf-reader.js` の `PdfReader` が専用の thread（`pdf-thread.js`、中身は `pdf-desk.js` の `PdfDesk`）に頼む。結果は同じ値で、`shipping.js` と `canonical.js` は reader を 1 つずつ持つ（replay の確認が canonical の font 作りの後ろに並ばないようにするため）。thread を作れない、または thread で pdf.js を読み込めない環境では、同じ `PdfDesk` を元の thread で動かす（`TDOM_PDF_THREAD=0` でも同じ）。
+- **event stream の切断**: server は viewer 1 つあたり 8 MB より多く溜めると stream を切っていた。長い文書を開いた直後は、ページの list を thread が socket に渡すより速く書くので、読むのが追いついている viewer でも 8 MB を超える（130 ページで 8.6 MB。同じ viewer は thread が手を離せば 19 ms で 2 MB を受け取っていた）。切られた viewer は EventSource が繋ぎ直すまでの 3 秒間何も受け取らず、その間の打鍵は `/doc` を読み直すまで表示されなかった。今は `engine/event-backlog.js` の `eventBacklog` が決める。8 MB を超えた viewer には、繋ぎ直しにかかるのと同じ時間（`EVENT_RETRY_MS`。server が `retry:` で viewer に伝える値と同じ）を与え、その時点で溜まっていた分をまだ受け取っていないときだけ切る。
+- **使い終わった replay の directory の削除**: `#sweepSoon` は directory を同期の `rmSync` で消していた（1 回 50〜80 ms）。今は消す対象を決めるところまでを同期で行い、削除は `fs.promises.rm` で thread の外に出す。削除は 1 つずつ進め、途中で次の依頼が来たら終わってからもう一度見る。chain の `close()` は進行中の削除を待つ。
+- **replay 側の文書全体の読み直し**: `ShippingChain#unitsOf` は打鍵のたびに body 全体を `segmentBody` で分け直していた（130 ページで 1 打鍵あたり 4.4 ms。同じ source について 2 回呼ばれることもあった）。今は直前の source の unit を持ち、同じ source ならそれを返し、違う source は engine の update と同じ `memo` で変わったところの周りだけ読む。`joinOpenBracketArguments` も前回読んだ unit を読み直さない。`plainReplayEdit` は、前後の source の共通部分を 1 文字ずつ比べる代わりに半分ずつ文字列として比べ（`sharedLength`）、comment の判定は打った行の先頭から読む。
+
+130 ページの文書・80 ms 間隔の 75 打鍵で、server が `/edit` を受けてから答えるまでの中央値は 28〜33 ms から 16〜21 ms になり、pdf.js が元の thread で動く時間は 0 になった。replay の再開（`resume`）は 1 打鍵あたり 5.5 ms から 1.9 ms になった。開いた直後の打鍵が 1 秒以上表示されない現象は、直す前は 8 回中 3 回、直した後は 7 回中 0 回である。viewer に文字が出るまでの中央値（24〜27 ms）は変わらない。`tests/pdf-reader.test.js` は thread で読んだ値が元の thread で読んだ値と同じこと、thread が無くなっても依頼が答えられること、読んでいる間に元の thread が止まらないことを見る。`tests/event-backlog.test.js` は、追いついている viewer を切らないことと、受け取らない viewer・書く速さに追いつかない viewer を切ることを見る。
+
+残っているのは、1 回 100 ms 前後の GC と、`/dom` の応答を作る 20〜40 ms である。
 
 ## 10.5 definition edit
 
