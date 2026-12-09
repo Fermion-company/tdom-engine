@@ -826,6 +826,108 @@ static int l_adopt_read_fd(lua_State *L) {
   return 1;
 }
 
+/* Every regular file this process is in the middle of reading: the feed
+ * unit, and whatever an \input is halfway through when a page ships (the
+ * .toc under \tableofcontents, a chapter file). fork() copies each stream's
+ * buffer but leaves its descriptor's position shared with the parent, which
+ * reads on — a checkpoint resumed later would find the rest of the file
+ * gone. prepare_read_fds opens a second descriptor per file at the same
+ * position BEFORE fork (the parent cannot race it), the child adopts them
+ * over the originals, the parent closes them. A file read to its end has no
+ * position left to share and is skipped. */
+#define TDOM_MAX_READ_FDS 64
+static int prepared_source[TDOM_MAX_READ_FDS];
+static int prepared_copy[TDOM_MAX_READ_FDS];
+static int prepared_count = 0;
+
+static int fd_actual_path(int fd, char *actual, size_t size) {
+#if defined(__APPLE__) && defined(F_GETPATH)
+  (void)size;
+  return fcntl(fd, F_GETPATH, actual) == 0;
+#elif defined(__linux__)
+  char link[64];
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(link, actual, size - 1);
+  if (n < 0) return 0;
+  actual[n] = '\0';
+  return 1;
+#else
+  (void)fd; (void)actual; (void)size;
+  return 0;
+#endif
+}
+
+static void close_prepared_read_fds(void) {
+  for (int i = 0; i < prepared_count; i++) close(prepared_copy[i]);
+  prepared_count = 0;
+}
+
+static int l_prepare_read_fds(lua_State *L) {
+  close_prepared_read_fds();
+#if defined(__APPLE__) || defined(__linux__)
+  int candidates[TDOM_MAX_READ_FDS * 4];
+  int candidate_count = 0;
+#if defined(__APPLE__)
+  DIR *descriptors = opendir("/dev/fd");
+#else
+  DIR *descriptors = opendir("/proc/self/fd");
+#endif
+  if (descriptors) {
+    int own = dirfd(descriptors);
+    struct dirent *entry;
+    while ((entry = readdir(descriptors)) != NULL &&
+           candidate_count < (int)(sizeof(candidates) / sizeof(candidates[0]))) {
+      char *end;
+      long fd = strtol(entry->d_name, &end, 10);
+      if (end == entry->d_name || *end || fd < 3 || fd > INT_MAX || fd == own) continue;
+      candidates[candidate_count++] = (int)fd;
+    }
+    closedir(descriptors);
+  }
+  for (int i = 0; i < candidate_count && prepared_count < TDOM_MAX_READ_FDS; i++) {
+    int fd = candidates[i];
+    int flags = fcntl(fd, F_GETFL);
+    struct stat info;
+    char actual[PATH_MAX];
+    if (flags == -1 || (flags & O_ACCMODE) != O_RDONLY) continue;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) continue;
+    off_t offset = lseek(fd, 0, SEEK_CUR);
+    if (offset < 0 || offset >= info.st_size) continue;
+    if (!fd_actual_path(fd, actual, sizeof(actual))) continue;
+    int copy = open(actual, O_RDONLY);
+    struct stat copied;
+    // the same file, not another one that took its name since
+    if (copy < 0 || fstat(copy, &copied) != 0 || copied.st_ino != info.st_ino ||
+        copied.st_dev != info.st_dev || lseek(copy, offset, SEEK_SET) < 0) {
+      if (copy >= 0) close(copy);
+      continue;
+    }
+    prepared_source[prepared_count] = fd;
+    prepared_copy[prepared_count] = copy;
+    prepared_count++;
+  }
+#endif
+  lua_pushinteger(L, (lua_Integer)prepared_count);
+  return 1;
+}
+
+static int l_adopt_read_fds(lua_State *L) {
+  int ok = 1;
+  for (int i = 0; i < prepared_count; i++) {
+    if (dup2(prepared_copy[i], prepared_source[i]) < 0) ok = 0;
+    if (prepared_copy[i] != prepared_source[i]) close(prepared_copy[i]);
+  }
+  prepared_count = 0;
+  lua_pushboolean(L, ok);
+  return 1;
+}
+
+static int l_close_read_fds(lua_State *L) {
+  close_prepared_read_fds();
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 static int l_close_fd(lua_State *L) {
   int fd = (int)lua_tointegerx(L, 1, NULL);
   lua_pushboolean(L, fd < 0 || close(fd) == 0);
@@ -869,6 +971,12 @@ int luaopen_tdomfork(lua_State *L) {
   lua_setfield(L, -2, "adopt_read_fd");
   lua_pushcclosure(L, l_close_fd, 0);
   lua_setfield(L, -2, "close_fd");
+  lua_pushcclosure(L, l_prepare_read_fds, 0);
+  lua_setfield(L, -2, "prepare_read_fds");
+  lua_pushcclosure(L, l_adopt_read_fds, 0);
+  lua_setfield(L, -2, "adopt_read_fds");
+  lua_pushcclosure(L, l_close_read_fds, 0);
+  lua_setfield(L, -2, "close_read_fds");
   lua_pushcclosure(L, l_flush, 0);
   lua_setfield(L, -2, "flush");
   lua_pushcclosure(L, l_hints_init, 0);

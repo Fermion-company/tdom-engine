@@ -164,15 +164,28 @@ local function adopt_branch(dir, mappings)
   assert(lfs.chdir(dir), 'cannot enter private branch directory')
 end
 
+-- A fork shares the position of every file its parent is halfway through
+-- (the feed unit, the .toc under \tableofcontents, a chapter file) with
+-- that parent, which reads on: resumed later, the child would find the rest
+-- of the file gone. Each child takes descriptors of its own at the position
+-- its copied buffers expect. The feed unit alone is the fallback where the
+-- helper cannot list descriptors.
 local function prepare_private_input()
-  if ACTIVE_FEED == '' then return -1 end
-  return fk.prepare_read_fd(ACTIVE_FEED)
+  if fk.prepare_read_fds then return { all = fk.prepare_read_fds() } end
+  if ACTIVE_FEED == '' then return { one = -1 } end
+  return { one = fk.prepare_read_fd(ACTIVE_FEED) }
 end
 
 local function adopt_private_input(prepared)
-  if prepared and prepared >= 0 then
-    assert(fk.adopt_read_fd(ACTIVE_FEED, prepared), 'cannot detach input descriptor')
+  if prepared.all then
+    assert(fk.adopt_read_fds(), 'cannot detach input descriptors')
+  elseif prepared.one >= 0 then
+    assert(fk.adopt_read_fd(ACTIVE_FEED, prepared.one), 'cannot detach input descriptor')
   end
+end
+
+local function release_private_input(prepared)
+  if prepared.all then fk.close_read_fds() else fk.close_fd(prepared.one) end
 end
 
 local function wait_as_checkpoint()
@@ -206,7 +219,7 @@ local function wait_as_checkpoint()
         send('SRESUMED ' .. PAGE .. ' ' .. NLINE .. '\n')
         return
       end
-      fk.close_fd(prepared_input)
+      release_private_input(prepared_input)
       -- parent remains the frozen checkpoint and waits for another clone
     end
   end
@@ -313,7 +326,7 @@ function tdom_ship_before()
     tex.setcount('global', 'TDOMdiscard', 0) -- this child ships for real
     return
   end
-  fk.close_fd(prepared_input)
+  release_private_input(prepared_input)
   PAGE = page
   send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. '\n')
   -- resume checkpoint: full state at page PAGE's boundary (its box copy is
@@ -349,7 +362,7 @@ function tdom_ship_after()
     wait_as_checkpoint()
     return
   end
-  fk.close_fd(prepared_input)
+  release_private_input(prepared_input)
 end
 
 -- ---------------------------------------------------------------- feeder
