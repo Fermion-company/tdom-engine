@@ -17,6 +17,10 @@
 // (TeX64-Pro/testing/issue-121-wip/final/scratch/engine-fix/logs/typing-real-base.log).
 //
 // TDOM_TYPING_ENGINE=<engine dir>: run the same driver against another tree.
+// The host checkout and the browser are named as in ship-wave-real.test.js:
+//   TDOM_REAL_HOST=<TeX64 host dir>      (default ../TeX64-Pro)
+//   TDOM_REAL_HOST_MODULES=<dir>         where playwright and pdfjs-dist resolve (default: the host)
+//   TDOM_REAL_BROWSER_CHANNEL=chrome     an installed browser instead of Playwright's own
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -30,8 +34,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const engine = process.env.TDOM_TYPING_ENGINE || fileURLToPath(new URL('..', import.meta.url));
-const host = path.resolve(fileURLToPath(new URL('..', import.meta.url)), '../TeX64-Pro');
-const hostRequire = createRequire(path.join(host, 'package.json'));
+const host = process.env.TDOM_REAL_HOST || path.resolve(fileURLToPath(new URL('..', import.meta.url)), '../TeX64-Pro');
+const hostRequire = createRequire(path.join(process.env.TDOM_REAL_HOST_MODULES || host, 'package.json'));
 const record = process.env.TDOM_TYPING_RECORD === '1';
 
 async function until(read, label, timeout = 45_000) {
@@ -165,7 +169,9 @@ async function typeAndWatch(t, chromium, name) {
   const filePath = path.join(dir, 'main.tex');
   writeFileSync(filePath, source);
   const { origin, request } = await boot(t, dir);
-  const browser = await chromium.launch({ headless: true, args: ['--single-process', '--no-zygote', '--in-process-gpu'] });
+  const channel = process.env.TDOM_REAL_BROWSER_CHANNEL;
+  const browser = await chromium.launch(channel ? { channel, headless: true }
+    : { headless: true, args: ['--single-process', '--no-zygote', '--in-process-gpu'] });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 950, height: 1050 } });
   await page.addInitScript(() => {
