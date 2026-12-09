@@ -570,6 +570,13 @@ export function makeShippingChain(engine, queueShipBoot) {
     const rev = engine.shipGenRev.get(gen);
     if (chain === engine.shipping && rev !== undefined) engine.canonical?.noteOutputsMoved?.(rev, outputs, false);
   };
+  // (the pages that read the contents files are still being set again:
+  // the compile of this text is no longer left for later)
+  chain.onContentsOverdue = () => {
+    if (chain !== engine.shipping) return;
+    engine.canonical?.noteOutputsMoved?.(engine.srcRev, null);
+    engine.canonical?.releaseAuthorityDeferral?.();
+  };
   chain.retryState = engine.shipRetry;
   chain.onBaselineOutcome = (event) => {
     settleShippingBaseline(engine, chain, event, queueShipBoot, () => {

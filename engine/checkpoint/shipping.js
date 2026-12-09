@@ -307,7 +307,8 @@ export class ShippingChain {
     this.onShip = null; // callback({page, nline, gen})
     this.onPaged = null; // callback({page, gen, pdf}) — pixels ready
     this.onWave = null; // callback({pages, gen, fromPage, elapsedMs}) — closure-ready set
-    this.onRebased = null; // callback({gen, outputs}): page numbers a replay moved are the chain's own now
+    this.onRebased = null;
+    this.onContentsOverdue = null; // callback({gen, outputs}): page numbers a replay moved are the chain's own now
     this.onLabel = null; // callback({key, val, page})
     this.onDone = null; // callback({pages, gen})
     this.onWaveOutcome = null; // callback({gen, outcome, reason, elapsedMs})
@@ -2563,10 +2564,12 @@ export class ShippingChain {
     this.starting.add(gen);
     this.checkpoints.get(base).send(
       `RESUME ${gen} 0 0 ${owed.last} ${meets.join(',') || '-'}${this.#contentsFor(this.#nlineAt(base))}\n`);
-    // Past the time a wave may take, the compile of the whole document is
-    // the faster way to these pages.
+    // The compile of this text is not hurried while these pages are set
+    // again (onRebased). Past the time a wave has it is, beside the pass:
+    // the contents are shown from whichever is complete first.
     pass.timer = setTimeout(() => {
-      if (this.pass === pass) this.#failPass();
+      pass.timer = null;
+      if (this.pass === pass && !this.disposed) this.onContentsOverdue?.();
     }, this.waveCutoffMs());
     pass.timer.unref?.();
   }

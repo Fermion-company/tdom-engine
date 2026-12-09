@@ -1004,25 +1004,30 @@ test('a key inside the pages that read the contents, while they are owed, sets t
   });
 });
 
-test('contents that are not set again in the time of a wave take the wave back, and the next key asks for a new chain', opts, async () => {
+test('contents that are not set again in the time the compile is held back let the compile go, and are set again all the same', opts, async () => {
   const previous = process.env.TDOM_SHIP_WAVE_CUTOFF;
   try {
     await withContentsChain('contents-late', 'front', inSection, async ({ chain, doc, waves, until }) => {
-      const outcomes = [];
-      chain.onWaveOutcome = (event) => outcomes.push(event);
+      let overdue = 0;
+      chain.onContentsOverdue = () => { overdue++; };
       const onWave = chain.onWave;
       chain.onWave = (wave) => {
         onWave(wave);
-        process.env.TDOM_SHIP_WAVE_CUTOFF = '1'; // (read when the pass starts, right after this)
+        if (!wave.pass) process.env.TDOM_SHIP_WAVE_CUTOFF = '1'; // (read when the pass starts, right after this)
       };
       const moved = doc.replace('MOVEMARK', LONGER);
       assert.equal(chain.resume(moved).mode, 'resumed');
       const gen = chain.info().gen;
-      await until(() => chain.info().rejectReason, 'the wave taken back');
-      assert.ok(waves.some((wave) => wave.gen === gen), 'the pages of the text were shown');
-      assert.equal(chain.info().rejectReason, 'output-manifest-changed');
-      assert.ok(outcomes.some((event) => event.gen === gen && event.outcome === 'rejected' && event.reason === 'output-manifest-changed'));
-      assert.deepEqual(chain.resume(`${moved}\n`), { mode: 'reboot-needed', reason: 'outputs-left-baseline' });
+      await until(() => chain.info().rejectReason || chain.info().contentsPasses.landed, 'the contents set again');
+      assert.equal(overdue, 1, 'the compile was let go beside the pass');
+      assert.equal(chain.info().rejectReason, null);
+      assert.deepEqual(chain.info().contentsPasses, { started: 1, landed: 1 });
+      assert.equal(chain.info().contentsOwed, false);
+      assert.ok(waves.some((wave) => wave.gen === gen && wave.pass), 'the pages of the contents were announced');
+      const truth = await convergedCompile(moved, path.join(WORK, 'contents-late-truth'));
+      for (const page of [1, 2, chain.baselinePages]) {
+        assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth.pdf, page), `page ${page}`);
+      }
     });
   } finally {
     if (previous === undefined) delete process.env.TDOM_SHIP_WAVE_CUTOFF;
