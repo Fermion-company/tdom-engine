@@ -28,7 +28,7 @@ import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
 import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
-import { paginationAuxChange } from './shipping-seeds.js';
+import { pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
 import { ensureShim } from './forkshim.js';
 import { distinctCheckpointPeerCount } from './checkpoint-retirement.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
@@ -416,7 +416,7 @@ export class ShippingChain {
     return Math.max(1000, this.waveCutoffMs() + 300);
   }
 
-  #reportWaveOutcome(outcome, reason = null, pagination = null) {
+  #reportWaveOutcome(outcome, reason = null, pagination = null, outputs = null) {
     // (what a wave here takes is not known from one that was not shown)
     if (outcome === 'rejected') this.shownMs = null;
     try {
@@ -425,6 +425,7 @@ export class ShippingChain {
         outcome,
         reason,
         ...(pagination && { pagination }),
+        ...(outputs && { outputs }),
         elapsedMs: Math.max(0, Date.now() - this.waveStartedAt),
       });
     } catch {
@@ -848,6 +849,35 @@ export class ShippingChain {
   }
 
   /**
+   * What a complete replay wrote where it differs from the certified run,
+   * when that is page numbers alone (`{ before, after }`, texts by
+   * extension; null otherwise): the passes of the compile that now owns the
+   * revision start from them (CanonicalRenderer#noteOutputsMoved).
+   */
+  #movedPageNumbers(manifest) {
+    const base = this.baselineManifest ?? {};
+    const before = {};
+    const after = {};
+    const digest = (text) => createHash('sha256').update(text).digest('hex');
+    try {
+      for (const name of new Set([...Object.keys(base), ...Object.keys(manifest)])) {
+        if (base[name] === manifest[name]) continue;
+        const ext = /^driver-ship\.(aux|toc|lof|lot)$/.exec(name)?.[1];
+        if (!ext || !base[name] || !manifest[name]) return null;
+        const certified = path.join(this.workDir, name);
+        const written = path.join(this.rootOutputDir, name);
+        if (statSync(certified).size > 1024 * 1024 || statSync(written).size > 1024 * 1024) return null;
+        before[ext] = readFileSync(certified, 'utf8');
+        after[ext] = readFileSync(written, 'utf8');
+        if (digest(before[ext]) !== base[name] || digest(after[ext]) !== manifest[name]) return null;
+      }
+    } catch {
+      return null;
+    }
+    return pageNumberOutputsChange(before, after) ? { before, after } : null;
+  }
+
+  /**
    * The replay's outputs differ from the baseline only in .aux lines nobody
    * in this lineage reads back. Any other byte still rejects the wave.
    */
@@ -957,7 +987,7 @@ export class ShippingChain {
       this.lastRejectReason = 'output-manifest-changed';
       this.wavePublishedGen = this.gen; // fail closed for this generation
       if (joined) joined.settled = true;
-      this.#reportWaveOutcome('rejected', this.lastRejectReason);
+      this.#reportWaveOutcome('rejected', this.lastRejectReason, null, this.#movedPageNumbers(manifest));
       return;
     }
     const expected = [];
@@ -2268,6 +2298,12 @@ export class ShippingChain {
       JSON.stringify(manifest) === JSON.stringify(this.baselineManifest) ||
       this.#onlyUnreadDrift(manifest));
     if (!sound) {
+      // (refused for being late when the deadline passed; what the replay
+      // wrote is known only now)
+      if (this.ships.length === this.baselinePages) {
+        this.lastRejectReason = 'output-manifest-changed';
+        this.#reportWaveOutcome('rejected', this.lastRejectReason, null, this.#movedPageNumbers(manifest));
+      }
       this.#dropLateWave();
       return;
     }

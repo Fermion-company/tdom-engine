@@ -372,6 +372,44 @@ test('a revision whose replay was refused for its page count starts its paper on
   }
 });
 
+test('a revision whose replay wrote other page numbers starts its paper at once, from those numbers', (t) => {
+  t.mock.method(CanonicalRenderer.prototype, 'prepareSyncTeXHelper', async () => false);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  const workDir = mkdtempSync(WORK + '-outputs-moved-');
+  const c = new CanonicalRenderer({ workDir, displayDebounceMs: 350 });
+  const entry = (page) => `\\contentsline {section}{\\numberline {3}Rates}{${page}}{}%\n`;
+  const aux = (page) => `\\relax \n\\@writefile{toc}{\\contentsline {section}{\\numberline {3}Rates}{${page}}{}\\protected@file@percent }\n\\newlabel{sec:rates}{{3}{${page}}}\n`;
+  const outputs = { before: { aux: aux(7), toc: entry(7) }, after: { aux: aux(8), toc: entry(8) } };
+  try {
+    c.last = { id: 2, rev: 1, ms: 4000, pageCount: 18, inputEpoch: c.inputEpoch, seedFiles: { ...outputs.before } };
+    c.lastEndAt = 80_000;
+    writeFileSync(path.join(workDir, 'canon.aux'), outputs.before.aux);
+    writeFileSync(path.join(workDir, 'canon.toc'), outputs.before.toc);
+    c.schedule('the line that moves a heading to the next page', 2);
+    assert.equal(c.timerDueAt, 108_000, 'the edit alone waits out the idle window of a four second compile');
+    t.mock.timers.setTime(100_400);
+    c.noteOutputsMoved(2, outputs);
+    c.releaseAuthorityDeferral();
+    assert.equal(c.timerDueAt, 100_400, 'no exact page can come before this compile: it starts at once');
+    assert.deepEqual(c.pendingJob.outputSeed, { ...outputs, baseline: 2 });
+    // other than page numbers, or not over the files this renderer holds: no seed, and still at once
+    c.schedule('one more letter', 3);
+    c.noteOutputsMoved(3, { before: outputs.before, after: { aux: aux(8).replace('{3}', '{4}'), toc: entry(8) } });
+    assert.equal(c.pendingJob.repaginated, true);
+    assert.equal(c.pendingJob.outputSeed, undefined);
+    c.schedule('and another', 4);
+    c.noteOutputsMoved(4, { before: { aux: aux(6), toc: entry(6) }, after: outputs.after });
+    assert.equal(c.pendingJob.outputSeed, undefined);
+    // a refusal for a revision already left behind changes nothing
+    c.schedule('a newer one', 5);
+    c.noteOutputsMoved(4, outputs);
+    assert.equal(c.pendingJob.repaginated, undefined);
+  } finally {
+    c.dispose();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test('authority staleness: idle, deadline and cooldown use independent clocks', (t) => {
   t.mock.method(CanonicalRenderer.prototype, 'prepareSyncTeXHelper', async () => false);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });

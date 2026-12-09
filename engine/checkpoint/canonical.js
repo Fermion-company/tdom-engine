@@ -19,7 +19,7 @@
 //   - a failed compile (mid-typing syntax errors) keeps the last good
 //     canonical result on screen and reports the TeX error.
 
-import { paginationAuxChange } from './shipping-seeds.js';
+import { pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
 import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
@@ -1164,6 +1164,47 @@ export class CanonicalRenderer {
     job.pagination = { ...pagination, baseline: this.last.id };
   }
 
+  // A complete replay was refused because outputs the document reads back
+  // moved (a heading or a labelled object went to another page). As after a
+  // changed page count, no exact page of this revision can be shown before
+  // this compile lands and every later replay is refused against the same
+  // outputs, so the job is due like a repaginated one. The page numbers the
+  // replay wrote are what the first pass of this compile would find: placed
+  // as its seed, they save that pass. The compile still reruns until the
+  // aux family stops changing.
+  noteOutputsMoved(rev, outputs) {
+    const job = this.pendingJob;
+    if (!job || job.rev !== rev || job.inputEpoch !== this.inputEpoch) return;
+    job.repaginated = true;
+    const seeds = this.last?.seedFiles;
+    if (!outputs || !seeds || !pageNumberOutputsChange(outputs.before, outputs.after) ||
+        Object.keys(outputs.before).some((ext) => seeds[ext] !== outputs.before[ext])) return;
+    job.outputSeed = { ...outputs, baseline: this.last.id };
+  }
+
+  #placeOutputSeed(job) {
+    const hint = job.outputSeed;
+    if (!hint || this.last?.id !== hint.baseline || job.inputEpoch !== this.inputEpoch) return false;
+    const file = (ext) => path.join(this.workDir, `canon.${ext}`);
+    const staged = [];
+    try {
+      for (const ext of Object.keys(hint.before)) {
+        if (readFileSync(file(ext), 'utf8') !== hint.before[ext]) return false;
+      }
+      for (const ext of Object.keys(hint.after)) {
+        staged.push(ext);
+        writeFileSync(file(ext) + '.outputs-tmp', hint.after[ext], 'utf8');
+      }
+      for (const ext of staged) renameSync(file(ext) + '.outputs-tmp', file(ext));
+      return true;
+    } catch {
+      for (const ext of staged) {
+        try { rmSync(file(ext) + '.outputs-tmp', { force: true }); } catch { /* preserve the normal compile */ }
+      }
+      return false;
+    }
+  }
+
   #placePaginationSeed(job) {
     const hint = job.pagination;
     if (!hint || this.last?.id !== hint.baseline || job.inputEpoch !== this.inputEpoch) return false;
@@ -2050,7 +2091,7 @@ export class CanonicalRenderer {
     // once more from nothing, which is exactly the unseeded behaviour. The
     // failed run already removed its mutable aux files.
     const projectSeeded = this.projectSeedsPlaced === true;
-    const seeded = this.#placePaginationSeed(job) || projectSeeded;
+    const seeded = this.#placePaginationSeed(job) || this.#placeOutputSeed(job) || projectSeeded;
     this.projectSeedsPlaced = false;
     try {
       return await this.#compileOnce(job);

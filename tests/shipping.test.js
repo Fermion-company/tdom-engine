@@ -802,6 +802,68 @@ for (const where of ['front', 'end']) {
   });
 }
 
+test('a heading moved under a table of contents: its compile starts from the replay\'s page numbers, and the chain from that compile', opts, async () => {
+  process.env.TDOM_SHIP = '1';
+  process.env.TDOM_SHIP_CATCHUP_MS = '0'; // (the replay of a key is not held for typing to pause)
+  const work = path.join(WORK, 'contents-rebase');
+  rmSync(work, { recursive: true, force: true });
+  const eng = new CheckpointEngine({ workDir: work, docDir: path.dirname(DOC) });
+  const doc = headingsDoc('front');
+  const until = async (read, label, ms = 60_000) => {
+    const t0 = Date.now();
+    while (!read()) {
+      assert.ok(Date.now() - t0 < ms, label);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const ready = () => eng.shipRetry?.state === 'ready' && !eng.shipBooting && eng.shipping?.info?.().baselineReady;
+  try {
+    const arrivals = [];
+    eng.onShipWave = (info) => arrivals.push(info);
+    await eng.open(doc);
+    await until(ready, 'the chain of the opened document', 120_000);
+    const first = eng.canonical.last;
+    assert.ok(first.passes > 1, 'the table of contents takes the opening compile more than one pass');
+    // (as on a long document: an edit alone would wait out an idle window of eight seconds)
+    first.ms = 4000;
+    const noted = [];
+    const note = eng.canonical.noteOutputsMoved.bind(eng.canonical);
+    eng.canonical.noteOutputsMoved = (rev, outputs) => {
+      note(rev, outputs);
+      noted.push({ rev, outputs, seeded: !!eng.canonical.pendingJob?.outputSeed });
+    };
+
+    const refused = eng.shipping;
+    const at = doc.indexOf('MOVEMARK') + 'MOVEMARK'.length;
+    const t1 = Date.now();
+    await eng.edit(at, at, ' with a longer sentence that wraps onto one more line of the text block');
+    const rev = eng.srcRev;
+    await until(() => eng.canonical.last?.rev === rev, 'the compile of the edited source');
+    assert.equal(noted.length, 1, 'the replay was refused for the outputs it wrote');
+    assert.equal(noted[0].rev, rev);
+    assert.deepEqual(Object.keys(noted[0].outputs.after).sort(), ['aux', 'toc'], 'page numbers of contents entries, in the .aux and the .toc');
+    assert.equal(noted[0].seeded, true);
+    const moved = eng.canonical.last;
+    assert.equal(moved.passes, 1, 'the pass that would have found those numbers is saved');
+    assert.equal(moved.seedFiles.toc, noted[0].outputs.after.toc, 'and they are the ones the compile converged on');
+    assert.ok(Date.now() - t1 < 6000, 'the compile did not wait out the idle window');
+
+    // the chain starts again from that compile, and replays the next key
+    await until(() => eng.shipping !== refused && ready(), 'the chain of the moved outputs', 120_000);
+    assert.equal(eng.shipDesiredCanonicalId, moved.id);
+    assert.equal(eng.shipOutputsMoved, false);
+    await eng.edit(at, at, 'x');
+    const next = eng.srcRev;
+    await until(() => arrivals.some((a) => a.srcRev === next) || eng.shipping?.lastRejectReason, 'the replay of the next key', 30_000);
+    assert.equal(eng.shipping?.lastRejectReason ?? null, null);
+    assert.ok(arrivals.some((a) => a.srcRev === next), 'it is shown from the chain');
+  } finally {
+    delete process.env.TDOM_SHIP;
+    delete process.env.TDOM_SHIP_CATCHUP_MS;
+    await eng.close();
+  }
+});
+
 test('an \\include from a subdirectory boots the chain and replays (tex64-internal #62)', opts, async () => {
   // \include writes chapters/ch1.aux relative to the process's own
   // directory: the root, each replay branch and each page child

@@ -27,6 +27,7 @@ export function resetOpenState(engine, text, file) {
   engine.shipDesiredCanonicalId = null;
   engine.shipDesiredCanonicalHash = null;
   engine.shipStale = false;
+  engine.shipOutputsMoved = false;
   engine.shipDisabledFor = null;
   engine.file = file;
   engine.store.open(file, text);

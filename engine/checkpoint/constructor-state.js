@@ -184,6 +184,7 @@ export function initializeEngineState(
   engine.shipDesiredCanonicalId = null;
   engine.shipDesiredCanonicalHash = null;
   engine.shipStale = false; // a label diverged from its seed: cold owns truth
+  engine.shipOutputsMoved = false; // a replay wrote other outputs than the certified run: the next canonical re-bases the chain
   engine.shipBooting = false;
   engine.shipBootTimer = null;
   engine.shipLabelOverrides = new Map(); // ship-observed truth for reseeding

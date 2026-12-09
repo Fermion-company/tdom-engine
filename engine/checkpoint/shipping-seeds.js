@@ -22,6 +22,41 @@ export function paginationAuxChange(before, after, from, to) {
   return true;
 }
 
+// A line of the aux family that differs from its certified one in a page
+// number alone: the page field of a label, or of a contents entry (in the
+// .aux and in the contents file LaTeX copies it to).
+const PAGE_OF_LABEL = /^(\\newlabel\{[^{}]+\}\{\{[^{}]*\}\{)([1-9]\d*)(\}.*\}\r?)$/;
+const PAGE_OF_ENTRY = /^((?:\\@writefile\{[A-Za-z0-9]+\}\{)?\\contentsline \{.*\{)([1-9]\d*)(\}\{[^{}]*\}(?:%|(?:\\protected@file@percent ?)?\})?\r?)$/;
+
+/**
+ * `after` (the outputs a complete replay wrote where they differ from the
+ * certified run's, by extension) is `before` but for page numbers: a
+ * heading or a labelled object that went to another page. Like
+ * paginationAuxChange, this only decides what may seed a fresh compile; it
+ * imports no TeX command, link target or label value.
+ */
+export function pageNumberOutputsChange(before, after) {
+  const names = Object.keys(before ?? {});
+  if (!names.length || names.length !== Object.keys(after ?? {}).length) return false;
+  for (const name of names) {
+    const was = before[name];
+    const now = after[name];
+    if (!/^(?:aux|toc|lof|lot)$/.test(name) || typeof was !== 'string' || typeof now !== 'string' ||
+        was.length > 1024 * 1024 || now.length > 1024 * 1024 || was === now) return false;
+    const oldLines = was.split('\n');
+    const newLines = now.split('\n');
+    if (oldLines.length !== newLines.length) return false;
+    for (let i = 0; i < oldLines.length; i++) {
+      if (oldLines[i] === newLines[i]) continue;
+      const pattern = name === 'aux' && oldLines[i].startsWith('\\newlabel') ? PAGE_OF_LABEL : PAGE_OF_ENTRY;
+      const prior = pattern.exec(oldLines[i]);
+      const next = pattern.exec(newLines[i]);
+      if (!prior || !next || prior[1] !== next[1] || prior[3] !== next[3]) return false;
+    }
+  }
+  return true;
+}
+
 export function shippingLabelSeed(pages, blockLabelIdx, labelTable, shipLabelOverrides) {
   const blockPage = new Map();
   for (const page of pages) {

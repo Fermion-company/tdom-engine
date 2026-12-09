@@ -3181,7 +3181,10 @@ export class CheckpointEngine {
     // structural edit, divergence, or failed chain). A healthy plain-edit
     // lineage already started from a production aux fixpoint and has replayed
     // the same TeX route; replacing it after every canonical arrival creates
-    // a needless availability gap during continuous typing.
+    // a needless availability gap during continuous typing. A lineage whose
+    // replay wrote other outputs than its certified run (shipOutputsMoved)
+    // cannot represent the source either: each later replay is refused for
+    // the same difference until the chain starts from the outputs of now.
     if (!info?.error && info.rev === this.srcRev) {
       const source = this.store.get(this.file);
       const generation = this.canonical.sourceMatches(source) ? this.canonical.last : null;
@@ -3190,7 +3193,7 @@ export class CheckpointEngine {
       const needsBaseline = !shippingBaselineInFlight(this) && (
         this.shipBootedFor === null || shippingPageCountChanged(this.shipping, generation) ||
         !this.shipping?.info?.().baselineReady ||
-        this.shipStale || !!this.shipping?.err ||
+        this.shipStale || this.shipOutputsMoved || !!this.shipping?.err ||
         (this.shipping?.source !== source && !this.shipping?.replayableFrom?.(source)));
       if (needsBaseline && generation?.id === info.id) {
         requestCanonicalBaseline(this, generation, () => this.#queueShipBoot());

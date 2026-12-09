@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { paginationAuxChange } from '../engine/checkpoint/shipping-seeds.js';
+import { pageNumberOutputsChange, paginationAuxChange } from '../engine/checkpoint/shipping-seeds.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -167,6 +167,76 @@ test('a replay may seed numeric page references but never other label fields or 
     b + '\\relax\n',
   ]) assert.equal(paginationAuxChange(a, unsafe, 1, 2), false);
   assert.equal(paginationAuxChange(a, b, 1, 3), false);
+});
+
+test('a replay may seed the page numbers of labels and contents entries, and nothing else it wrote', () => {
+  const aux = (title, number, page, labelPage) => [
+    '\\relax ',
+    `\\@writefile{toc}{\\contentsline {section}{\\numberline {${number}}${title}}{${page}}{section.${number}}\\protected@file@percent }`,
+    `\\newlabel{eq:rate}{{${number}}{${labelPage}}{${title}}{equation.${number}}{}}`,
+    '\\gdef \\@abspage@last{52}',
+    '',
+  ].join('\n');
+  const toc = (title, number, page) =>
+    `\\contentsline {section}{\\numberline {29}Before}{26}{section.29}%\n\\contentsline {section}{\\numberline {${number}}${title}}{${page}}{section.${number}}%\n`;
+  const before = { aux: aux('Rates', 30, 27, 27), toc: toc('Rates', 30, 27) };
+  assert.equal(pageNumberOutputsChange(before, { aux: aux('Rates', 30, 28, 28), toc: toc('Rates', 30, 28) }), true);
+  assert.equal(pageNumberOutputsChange({ aux: before.aux }, { aux: aux('Rates', 30, 27, 28) }), true);
+  assert.equal(pageNumberOutputsChange({ toc: '\\contentsline {section}{Old}{9}{}%\n' }, { toc: '\\contentsline {section}{Old}{10}{}%\n' }), true);
+  for (const unsafe of [
+    { aux: aux('Rates', 31, 28, 28), toc: toc('Rates', 30, 28) }, // a number
+    { aux: aux('Costs', 30, 28, 28), toc: toc('Rates', 30, 28) }, // a title
+    { aux: aux('Rates', 30, 28, 28), toc: toc('Rates', 30, 28) + '\\relax\n' }, // a line more
+    { aux: aux('Rates', 30, 28, 28).replace('\\relax ', '\\par '), toc: toc('Rates', 30, 28) }, // a command
+    { aux: aux('Rates', 30, 28, 28).replace('equation.30', 'equation.31'), toc: toc('Rates', 30, 28) }, // a link target
+    { aux: aux('Rates', 30, 'ii', 28), toc: toc('Rates', 30, 28) }, // not a number
+    { aux: aux('Rates', 30, 28, 28) }, // a file the other side does not name
+    { aux: before.aux, toc: toc('Rates', 30, 28) }, // a file that did not change
+  ]) assert.equal(pageNumberOutputsChange(before, unsafe), false);
+  assert.equal(pageNumberOutputsChange({ out: 'a\n' }, { out: 'b\n' }), false, 'only the label and contents files');
+  assert.equal(pageNumberOutputsChange({}, {}), false);
+});
+
+test('a replay refused for outputs it wrote re-bases the chain on the compile of that source', async () => {
+  const engine = fakeEngine();
+  let boots = 0;
+  const noted = [];
+  let announced = 0;
+  const chain = makeShippingChain(engine, () => { boots++; });
+  engine.shipping = chain;
+  engine.previewPolicy = 'shipping-exact';
+  engine.onShipRepaginated = () => { announced++; };
+  // the compile of the revision has not landed when the replay ends
+  engine.canonical = {
+    inputEpoch: 4, sourceMatches: () => true,
+    last: { id: 9, rev: engine.srcRev - 1, inputEpoch: 4, pageCount: 2, seedFiles: { aux: 'before' } },
+    noteOutputsMoved: (rev, outputs) => { noted.push([rev, outputs]); },
+    releaseAuthorityDeferral: () => {},
+  };
+  chain.baselinePages = 2;
+  chain.acceptedSnapshotId = engine.shipDesiredInputSnapshot = 'current';
+  engine.shipGenRev.set(chain.gen, engine.srcRev);
+  engine.shipGenSnapshot.set(chain.gen, 'current');
+  const outputs = { before: { aux: 'before' }, after: { aux: 'after' } };
+  try {
+    chain.onWaveOutcome({ gen: chain.gen, outcome: 'rejected', reason: 'output-manifest-changed', outputs });
+    assert.deepEqual(noted, [[engine.srcRev, outputs]], 'the compile is told what the replay wrote');
+    assert.equal(engine.shipOutputsMoved, true, 'and is the chain\'s next baseline when it lands');
+    assert.equal(boots, 0);
+    assert.equal(announced, 1, 'a viewer that shows exact pages alone asks for that compile');
+    // the compile had landed before the replay ended (an undo restored its source)
+    engine.canonical.last = { id: 10, rev: engine.srcRev, inputEpoch: 4, pageCount: 2, seedFiles: { aux: 'after' } };
+    chain.onWaveOutcome({ gen: chain.gen, outcome: 'rejected', reason: 'output-manifest-changed' });
+    assert.equal(engine.shipDesiredCanonicalId, 10);
+    assert.equal(boots, 1);
+    // a wave of a later replay: the chain's outputs stand for the text again
+    engine.shipOutputsMoved = true;
+    engine.onShipWave = () => {};
+    chain.onWave({ gen: chain.gen, snapshotId: 'current', pages: [1] });
+    assert.equal(engine.shipOutputsMoved, false);
+  } finally {
+    await cleanup(engine, chain);
+  }
 });
 
 test('late shipping budget stays below the last canonical and has a hard cap', () => {

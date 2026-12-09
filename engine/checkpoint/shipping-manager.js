@@ -237,6 +237,18 @@ export function requestCanonicalBaseline(engine, generation, queueShipBoot) {
   return true;
 }
 
+// A complete replay wrote outputs the certified run did not (a heading or a
+// labelled object on another page): every later replay of this chain is
+// refused against the same outputs. The converged compile of the source
+// that moved them is the chain's next baseline, arrived or still to come
+// (EngineV3#onCanonical).
+function rebaseOnMovedOutputs(engine, queueShipBoot) {
+  const authority = engine.canonical?.last;
+  return !!authority && authority.rev === engine.srcRev &&
+    engine.canonical.sourceMatches(engine.store.get(engine.file)) &&
+    requestCanonicalBaseline(engine, authority, queueShipBoot);
+}
+
 function restoreCurrentPagination(engine, chain, queueShipBoot) {
   const authority = engine.canonical?.last;
   return shippingPageCountChanged(chain, authority) && authority.rev === engine.srcRev &&
@@ -477,6 +489,7 @@ export function makeShippingChain(engine, queueShipBoot) {
     // envelope.  Dropping deadlineAt used to turn setTimeout(NaN) into an
     // immediate cancellation even though the native PDF had certified in
     // time, making the UI wait for the seven-second canonical audit.
+    engine.shipOutputsMoved = false; // (the text is one the chain's outputs stand for again)
     engine.onShipWave?.({ ...wave, srcRev: engine.shipGenRev.get(wave.gen) ?? 0 });
   };
   // A replay a newer key overtook shows the paper of the text it read: of
@@ -530,10 +543,19 @@ export function makeShippingChain(engine, queueShipBoot) {
     const repaginated = reason === 'page-count-changed' && !engine.shipStale &&
       chain.acceptedSnapshotId && chain.acceptedSnapshotId === engine.shipDesiredInputSnapshot &&
       engine.shipGenSnapshot.get(gen) === chain.acceptedSnapshotId;
+    const outputsMoved = reason === 'output-manifest-changed' && !engine.shipStale &&
+      chain.acceptedSnapshotId && chain.acceptedSnapshotId === engine.shipDesiredInputSnapshot &&
+      engine.shipGenSnapshot.get(gen) === chain.acceptedSnapshotId;
     if (repaginated) engine.canonical?.noteRepagination?.(engine.srcRev, pagination);
+    if (outputsMoved) {
+      engine.shipOutputsMoved = true;
+      engine.canonical?.noteOutputsMoved?.(engine.srcRev, event.outputs ?? null);
+    }
     engine.canonical?.releaseAuthorityDeferral?.();
     if (repaginated && restoreCurrentPagination(engine, chain, queueShipBoot)) return;
-    if (repaginated && (engine.previewPolicy === 'canonical-anchor' || engine.previewPolicy === 'shipping-exact')) {
+    if (outputsMoved && rebaseOnMovedOutputs(engine, queueShipBoot)) return;
+    if ((repaginated || outputsMoved) &&
+        (engine.previewPolicy === 'canonical-anchor' || engine.previewPolicy === 'shipping-exact')) {
       engine.onShipRepaginated?.(engine.srcRev);
     }
   };
@@ -611,6 +633,7 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
       if (engine.closed) return;
     }
     engine.shipStale = false;
+    engine.shipOutputsMoved = false;
     engine.shipGenRev.clear();
     engine.shipGenSnapshot?.clear();
     engine.shipGenRev.set(0, snapshot.sourceRevision);
