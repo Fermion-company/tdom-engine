@@ -29,9 +29,10 @@ export function asyncRepaginate(
   // edit now, the others a few at a time: page-patches.js EAGER_PAGES)
   const { patches, later } = buildPagePatches(pages, engine.pages, (page) => engine.furnitureSig(page.number, page), (page, bodyContext) => {
     built++;
-    return displayList(page, bodyContext);
+    return displayList(page, bodyContext, pages);
   }, { limit: EAGER_PAGES, focus: engine.owedFocus ?? null,
-    bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp),
+    bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp,
+      () => engine.contentsWanted(pages)),
     bodyContext: `${engine.closureDeferred?.residentSrcRev ?? engine.srcRev}/${pages.length}` });
   const builtAt = performance.now();
   engine.pages = pages;

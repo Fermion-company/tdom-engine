@@ -21,7 +21,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
-import { blockReadsPageState, bodySignature, buildDisplayList } from '../engine/checkpoint/display-list.js';
+import { blockReadsPageState, bodySignature, buildDisplayList, displayListBodyChanged } from '../engine/checkpoint/display-list.js';
 import { buildPagePatches } from '../engine/checkpoint/page-patches.js';
 import { drain } from '../tools/harness.mjs';
 import { provisionalViewer } from './helpers/provisional-viewer.js';
@@ -112,6 +112,27 @@ test('a page-state reader publishes a replacement when its resident commands sta
   assert.equal(patches.length, 1);
   assert.deepEqual(patches[0].displayList.commands, before.commands);
   assert.notEqual(patches[0].displayList.body, before.body);
+});
+
+test('a page that prints a contents file is one body until what the file should hold changes', () => {
+  const geometry = { paperwidth: 600, paperheight: 800, textheight: 640, textwidth: 400 };
+  const page = { number: 1, folio: 1, pendingExact: ['toc'], draw: [] };
+  const spec = { folio: 1, fmt: 'arabic', lp: '10', lmark: '', rmark: '' };
+  const block = { text: T`\tableofcontents`, consumesToc: true };
+  const render = (bodyContext, contents, pageSpec = spec) => buildDisplayList(page, { geometry, chunks: new Map(),
+    galleyOf: () => 'same', readsPageState: () => blockReadsPageState(block, ''), bodyContext, pageSpec, contents });
+  const first = render('2/10', () => 'entries-1');
+  // an edit elsewhere that moves no heading: the same body, and no list to build
+  assert.equal(first.body, render('3/10', () => 'entries-1').body);
+  assert.equal(displayListBodyChanged({ ...page, dl: first }, spec, '3/10', () => 'entries-1'), false);
+  // a heading on another page, or with other words: another body, before the block is typeset from it
+  assert.notEqual(first.body, render('3/10', () => 'entries-2').body);
+  assert.equal(displayListBodyChanged({ ...page, dl: first }, spec, '3/10', () => 'entries-2'), true);
+  // what the file should hold is not known, or the page's own state is not: the source revision, as before
+  assert.notEqual(render('2/10', null).body, render('3/10', null).body);
+  assert.notEqual(render('2/10', () => null).body, render('3/10', () => null).body);
+  assert.notEqual(render('2/10', () => 'entries-1', null).body, render('3/10', () => 'entries-1', null).body);
+  assert.equal(displayListBodyChanged({ ...page, dl: render('2/10', () => null) }, spec, '3/10', () => null), true);
 });
 
 const idle = (e) => !(e.hfPending || e.renderWant?.size || e.renderPumping > 0 || e.isoRenderPending?.size ||
@@ -335,4 +356,57 @@ test('the viewer keeps the exact page while the body is the one it shows: an owe
     viewer.appliedSrcRev = own.srcRev;
     viewer.commit(2, own.list);
     assert.ok(!page.classList.contains('is-final'), 'another body: the resident list');
+  });
+
+const CONTENTS_SOURCE = T`\documentclass{article}
+\begin{document}
+\tableofcontents
+\clearpage
+\section{First part}
+Alpha beta gamma delta.
+
+\section{Second part}
+Epsilon zeta eta.
+\end{document}
+`;
+
+test('typing that moves no heading leaves the page of the table of contents as it is; a heading typed into makes it another body at once',
+  { skip: !texReady && 'lualatex not installed', timeout: 600_000 }, async () => {
+    const root = fileURLToPath(new URL('../.tdom-v3-test-contents-body', import.meta.url));
+    rmSync(root, { recursive: true, force: true });
+    const cached = fileURLToPath(new URL('../.tdom-v3-test/', import.meta.url));
+    if (existsSync(path.join(cached, 'tdomfork.so'))) {
+      mkdirSync(root, { recursive: true });
+      for (const f of ['tdomfork.so', 'tdomfork.so.sha256']) copyFileSync(path.join(cached, f), path.join(root, f));
+    }
+    const engine = new CheckpointEngine({ workDir: root });
+    engine.canonical.schedule = () => {};
+    const later = [];
+    const sent = (patches) => patches.filter((patch) => patch.type === 'replace-page').map((patch) => patch.page);
+    try {
+      await engine.open(CONTENTS_SOURCE);
+      await settle(engine);
+      assert.equal(engine.pages.length, 2);
+      const before = listOf(engine, 1).body;
+      assert.ok(before, 'the page of the table carries its body');
+      engine.onAsyncPatches = (message) => later.push(...sent(message.patches));
+      // a word typed into a paragraph: the headings are where they were
+      const word = engine.getSource().indexOf('delta') + 'delta'.length;
+      const typed = await engine.edit(word, word, ' more');
+      assert.deepEqual(sent(typed.patches), [2]);
+      await settle(engine);
+      assert.ok(!later.includes(1), 'the page of the table is not sent again');
+      assert.equal(listOf(engine, 1).body, before);
+      // a heading typed into: the table prints other words, before its block is typeset from them
+      const heading = engine.getSource().indexOf('First part') + 'First part'.length;
+      const renamed = await engine.edit(heading, heading, 's');
+      const table = renamed.patches.find((patch) => patch.type === 'replace-page' && patch.page === 1) ??
+        { displayList: listOf(engine, 1) };
+      assert.notEqual(table.displayList.body, before);
+      await settle(engine);
+      assert.notEqual(listOf(engine, 1).body, before);
+    } finally {
+      await engine.close().catch(() => {});
+      rmSync(root, { recursive: true, force: true });
+    }
   });

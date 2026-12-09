@@ -48,10 +48,12 @@ export function finalizeUpdate(engine, {
   // few at a time afterwards: page-patches.js EAGER_PAGES. A boot delivers
   // every page.)
   const editPages = rebooted ? null : pagesDrawing(pages, dirtySource);
-  const { patches, dirtyPages, later } = buildPagePatches(pages, engine.pages, (page) => engine.furnitureSig(page.number, page), displayList,
+  const { patches, dirtyPages, later } = buildPagePatches(pages, engine.pages, (page) => engine.furnitureSig(page.number, page),
+    (page, bodyContext) => displayList(page, bodyContext, pages),
     { limit: rebooted ? Infinity : EAGER_PAGES, edited: editPages?.size ? (page) => editPages.has(page) : null,
       bodyContext: `${engine.srcRev}/${pages.length}`,
-      bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp) });
+      bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp,
+        () => engine.contentsWanted(pages)) });
   // (where the owed pages are counted from: the edit's own page, not a page
   // before it that was built again for another reason)
   if (dirtyPages.length) {

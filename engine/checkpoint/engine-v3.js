@@ -209,6 +209,9 @@ const DEF_RE =
   /\\(def|edef|gdef|xdef|newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|let|futurelet|newenvironment|renewenvironment|newcounter|newtheorem|newlength|newsavebox|setlength|addtolength|makeatletter|catcode|pagestyle|onecolumn|twocolumn)\b/;
 
 export class CheckpointEngine {
+  // (the contents files' hash for a list of pages, kept while that list is: contentsWanted)
+  #contentsWanted = new WeakMap();
+
   constructor({ workDir, docDir, overlayDir = null }) {
     initializeEngineState(this, {
       workDir,
@@ -816,10 +819,11 @@ export class CheckpointEngine {
   getDisplayLists() {
     // (a page whose list is still owed to the viewers gets it here; it stays owed)
     const bodyContext = `${this.closureDeferred?.residentSrcRev ?? this.srcRev}/${this.pages.length}`;
+    const contents = () => this.contentsWanted(this.pages);
     for (const page of this.pages) {
       if (!page.dl || (page.dl.hfKey ?? page.dl.hfSig) !== this.furnitureSig(page.number, page) ||
           (page.dl.shipPaint ?? null) !== (page.shipPaint ?? null) ||
-          displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], bodyContext)) {
+          displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], bodyContext, contents)) {
         page.dl = this.#displayList(page, bodyContext);
       }
     }
@@ -2946,7 +2950,7 @@ export class CheckpointEngine {
           dirty: rebooted ? null : dirtySource,
         }),
         paginateNow: () => this.#paginateNow(),
-        displayList: (page, bodyContext) => this.#displayList(page, bodyContext),
+        displayList: (page, bodyContext, pages) => this.#displayList(page, bodyContext, pages),
         scheduleHeaders: () => this.#scheduleHeaders(),
         deferHeaders: () => this.#deferHeaders(),
         enforceCheckpointCap: () => this.#enforceCheckpointCap(),
@@ -4123,7 +4127,8 @@ export class CheckpointEngine {
       if (this.updating || quietIn() > 0) return this.#pumpOwedPages();
       const { patches, later } = buildPagePatches(this.pages, this.pages, (page) => this.furnitureSig(page.number, page),
         (page, bodyContext) => this.#displayList(page, bodyContext), { limit: OWED_SLICE_PAGES, focus: this.owedFocus ?? null,
-          bodyChanged: (page, stamp) => displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], stamp),
+          bodyChanged: (page, stamp) => displayListBodyChanged(page, this.currentSpecs?.specs[page.number - 1], stamp,
+            () => this.contentsWanted(this.pages)),
           owedToo: true, bodyContext: `${this.closureDeferred?.residentSrcRev ?? this.srcRev}/${this.pages.length}` });
       if (patches.length && this.onAsyncPatches) {
         this.rev++;
@@ -4144,7 +4149,7 @@ export class CheckpointEngine {
       scheduleHeaders: () => this.#scheduleHeaders(),
       pumpOwedPages: () => this.#pumpOwedPages(),
       paginateNow: () => this.#paginateNow(),
-      displayList: (page, bodyContext) => this.#displayList(page, bodyContext),
+      displayList: (page, bodyContext, pages) => this.#displayList(page, bodyContext, pages),
       computeToc: (pages) => this.#computeToc(pages),
       queueChainWork: (kind, from, labels) => this.#queueChainWork(kind, from, labels),
       scheduleBackground: (fromIdx, dirtyBlocks) => this.#scheduleBackground(fromIdx, dirtyBlocks),
@@ -4400,7 +4405,18 @@ export class CheckpointEngine {
     this.canonical.invalidateInputs({ changed: [...changed] });
   }
 
-  #displayList(page, bodyContext) {
+  /** What the contents files should hold for `pages` (their hash): what a
+   * page that prints one of them shows (display-list.js bodyPageState). */
+  contentsWanted(pages) {
+    let hash = this.#contentsWanted.get(pages);
+    if (hash === undefined) {
+      hash = this.#computeToc(pages).hash;
+      this.#contentsWanted.set(pages, hash);
+    }
+    return hash;
+  }
+
+  #displayList(page, bodyContext, pages = this.pages) {
     const blocks = this.blocksById;
     const noted = this.currentSpecs;
     const { choice, sig } = this.#validatedFurniture(page.number, page);
@@ -4421,6 +4437,7 @@ export class CheckpointEngine {
       readsPageState: (id) => blockReadsPageState(blocks.get(id), this.lastPreamble ?? ''),
       pageSpec: noted?.pages[page.number - 1] === page ? noted.specs[page.number - 1] : null,
       bodyContext,
+      contents: () => this.contentsWanted(pages),
     });
   }
 }

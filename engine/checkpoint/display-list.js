@@ -11,30 +11,46 @@ const LAST_PAGE = 2;
 const LEFT_MARK = 4;
 const RIGHT_MARK = 8;
 const UNRESOLVED_PAGE_STATE = 16;
+// A contents file the engine writes itself (page-metadata.js computeToc):
+// what the block prints is known by what that file should hold now.
+const CONTENTS = 32;
 const counterFormatters = new Set('value arabic roman Roman alph Alph fnsymbol'.split(' '));
 const pageRefs = new Set('pageref autopageref vpageref cpageref Cpageref zpageref lastpageref'.split(' '));
 const pageWords = new Set(['thepage', 'pagename']);
 const primitiveMarks = new Set('topmark firstmark botmark topmarks firstmarks botmarks FirstMark LastMark TopMark'.split(' '));
 const BODY_CONTEXTS = new WeakMap();
 
-function bodyPageState(page, spec, reads, sourceStamp) {
-  const unresolved = !spec || spec.ctr === 'unknown' || !!(reads & UNRESOLVED_PAGE_STATE);
+// `contents`: what the contents files should hold for the pages as they are
+// now (their hash), or null where that is not known. A page that prints a
+// table of contents shows another body when the entries or their page
+// numbers change, whether its block has been typeset from them yet or not
+// (the table is left owed while the typing goes on, update-typeset-phase.js):
+// until then an exact page of an earlier source is not this page's body.
+// It was pinned to the source revision instead, so every edit anywhere made
+// each page of the table another body: 7 pages of a 129-page document were
+// built and sent again (1.4 MB) after every pause in the typing, and lost
+// their exact picture until the next compile.
+function bodyPageState(page, spec, reads, sourceStamp, contents = null) {
+  const wanted = reads & CONTENTS ? contents?.() ?? null : null;
+  const unresolved = !spec || spec.ctr === 'unknown' || !!(reads & UNRESOLVED_PAGE_STATE) ||
+    (!!(reads & CONTENTS) && wanted === null);
   const state = JSON.stringify([page.number, spec?.folio ?? page.folio,
     reads & PAGE_FOLIO ? spec?.fmt : null,
     reads & LAST_PAGE ? spec?.lp : null,
     reads & LEFT_MARK ? spec?.lmark : null,
     reads & RIGHT_MARK ? spec?.rmark : null,
-    unresolved ? sourceStamp : null]);
+    unresolved ? sourceStamp : null,
+    wanted]);
   return { state, unresolved, reads, spec };
 }
 
-export function displayListBodyChanged(page, spec, sourceStamp) {
+export function displayListBodyChanged(page, spec, sourceStamp, contents = null) {
   const list = page.dl;
   if (list?.bodyContext === undefined) return false;
   const kept = BODY_CONTEXTS.get(list);
   if (!kept) return list.bodyContext !== sourceStamp;
-  if (kept.spec === spec && (!kept.unresolved || list.bodyContext === sourceStamp)) return false;
-  return kept.state !== bodyPageState(page, spec, kept.reads, sourceStamp).state;
+  if (kept.spec === spec && !(kept.reads & CONTENTS) && (!kept.unresolved || list.bodyContext === sourceStamp)) return false;
+  return kept.state !== bodyPageState(page, spec, kept.reads, sourceStamp, contents).state;
 }
 
 function pageStateSource(text) {
@@ -114,7 +130,7 @@ export function blockReadsPageState(block, preamble = '') {
     cached = { text: block.text, macros: pageReaderMacros, reads: pageStateTokens(pageStateSource(block.text), pageReaderMacros) };
     PAGE_STATE_READERS.set(block, cached);
   }
-  return cached.reads | (block.consumesToc ? UNRESOLVED_PAGE_STATE : 0);
+  return cached.reads | (block.consumesToc ? CONTENTS : 0);
 }
 
 // Half a bp is smaller than one device pixel at common preview zoom levels,
@@ -164,7 +180,7 @@ export function hfRenderChunkKey(page, which) {
 
 export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twinMetrics, hfEntryShown = () => true,
   hfBandShown = () => true, hfBandsApart = () => false, hfProvisional = () => true, galleyOf = null,
-  readsPageState = null, bodyContext = '', pageSpec = null, furniture = null, opening = false,
+  readsPageState = null, bodyContext = '', contents = null, pageSpec = null, furniture = null, opening = false,
   hfSince = 0, hfUnknown = '' }) {
   const geo = geometry;
   const L = 72 + (geo.oddsidemargin ?? 0);
@@ -422,7 +438,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       // bodyContext is the cache stamp. The signature records the state that
       // can affect the ink. Unresolved readers keep the conservative stamp.
       dl.bodyContext = bodyContext;
-      const context = bodyPageState(page, pageSpec, reads, bodyContext);
+      const context = bodyPageState(page, pageSpec, reads, bodyContext, contents);
       state = context.state;
       BODY_CONTEXTS.set(dl, context);
     }
