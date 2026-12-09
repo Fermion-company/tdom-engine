@@ -193,11 +193,15 @@ test('shared budget reclaims resident coverage before reducing shipping locality
   assert.ok(checkpoints.has(14));
   assert.ok(checkpoints.has(15));
   assert.equal(retired.length, 6);
+  // ten resident peers and the feeder of sixteen: the chain has the rest
   assert.equal(sharedCheckpointBudget({
     maxCheckpoints: 8,
     checkpoints,
     shippingEnabled: true,
-  }).shippingLimit, 3);
+  }).shippingLimit, 5);
+  // a resident layer at its limit leaves the chain the three it stands on
+  const full = new Map(Array.from({ length: 12 }, (_, index) => [index, { pid: 300 + index, send() {} }]));
+  assert.equal(sharedCheckpointBudget({ maxCheckpoints: 8, checkpoints: full, shippingEnabled: true }).shippingLimit, 3);
 });
 
 test('mandatory root, job input, and continuation consume capacity outside the coverage plan', () => {
@@ -236,7 +240,7 @@ test('shared budget counts peer aliases once and reserves unmaterialized residen
   assert.equal(distinctCheckpointPeerCount(checkpoints), 2);
   assert.equal(pending.residentReservations, 2);
   assert.equal(pending.residentLimit, 10);
-  assert.equal(pending.shippingLimit, 3);
+  assert.equal(pending.shippingLimit, 11, 'what two resident peers, two reservations and the feeder leave of sixteen');
 
   checkpoints.set(3, { pid: 103, send() {} });
   const materialized = sharedCheckpointBudget({

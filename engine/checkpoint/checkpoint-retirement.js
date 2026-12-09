@@ -31,18 +31,30 @@ export function sharedCheckpointBudget({
   // coverage degrades first. Dying PIDs are observed by the reap queue.
   const base = Math.max(1, Math.floor(Number(maxCheckpoints) || 1));
   const total = base * 2;
-  const shippingCheckpoints = shippingEnabled ? Math.min(3, base) : 0;
+  // The chain stands on three processes of its own whatever the resident
+  // layer does: its root, the boundary the running replay started from and
+  // the one left before the edit. The resident layer plans without those.
+  const shippingRoles = shippingEnabled ? Math.min(3, base) : 0;
   const shippingFeeder = shippingEnabled ? 1 : 0;
   const materializedJob = currentJob?.pid &&
     [...checkpoints.values()].some(peer => peer.pid === currentJob.pid);
   const residentReservations = (currentJob && !materializedJob ? 1 : 0) +
     (activeResidentRenders?.size ?? 0);
   const residentLimit = shippingEnabled
-    ? Math.max(1, total - shippingCheckpoints - shippingFeeder - residentReservations)
+    ? Math.max(1, total - shippingRoles - shippingFeeder - residentReservations)
     : Infinity;
   const residentLogical = distinctCheckpointPeerCount(checkpoints) + residentReservations;
+  // Beyond its three the chain keeps a process on every slot of the target
+  // the resident layer leaves free. Each one shortens what the first key at
+  // a new place replays (52 pages of LuaTeX-ja, a key on page 27 with no
+  // process left before it: 876 ms with two processes, 190 ms with eight)
+  // and costs what any fork here costs once its parent has run on, its own
+  // copy of the heap (50-140 MB each there) -- which is what the target is
+  // derived from (checkpoint-selection.js: memoryCheckpointCeiling). The
+  // resident layer takes a slot back by filling it: the chain trims to
+  // this limit after every resident cap (ShippingChain#trimCheckpoints).
   const shippingLimit = shippingEnabled
-    ? Math.max(1, Math.min(shippingCheckpoints, total - residentLogical - shippingFeeder))
+    ? Math.max(1, total - residentLogical - shippingFeeder)
     : 0;
   return { residentLimit, shippingLimit, residentReservations };
 }
