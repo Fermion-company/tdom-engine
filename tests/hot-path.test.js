@@ -1354,6 +1354,12 @@ test('mixed heavy document resumes exact waves from visible edits in rich TeX co
       }
       assert.ok(wave, `${label}: exact wave missed the configured cutoff (${JSON.stringify(chain.info())})`);
       assert.ok(wave.elapsedMs < waveCutoffMs, `${label}: exact wave took ${wave.elapsedMs}ms`);
+      // (a wave shown from where its replay met the displayed run: the
+      // generation's complete PDF is there once that replay has read on to the end)
+      while (!(chain.done && chain.info().waveReady === true) && !chain.err && Date.now() - started < 30_000) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(chain.info().waveReady, true, `${label}: the replay read on to the end`);
       const pdf = chain.info().completePdf;
       assert.ok(pdf, `${label}: complete PDF published`);
       if (label !== 'math token') {
