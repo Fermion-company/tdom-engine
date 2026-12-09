@@ -59,7 +59,7 @@ function includeSnapshot(engine) {
 }
 
 /** Immutable identity for the exact input universe available to this engine. */
-export function shippingInputSnapshot(engine) {
+export function shippingInputSnapshot(engine, sourceRevision = engine.srcRev) {
   const source = engine.store.get(engine.file);
   const sourceHash = digest(source);
   const dependencyHash = digest(JSON.stringify(includeSnapshot(engine)));
@@ -77,7 +77,7 @@ export function shippingInputSnapshot(engine) {
   const identity = {
     sessionId: engine.shipSessionId,
     documentEpoch: engine.shipDocumentEpoch,
-    sourceRevision: engine.srcRev,
+    sourceRevision,
     sourceHash,
     preHash: engine.preHash,
     dependencyHash,
@@ -92,7 +92,7 @@ export function shippingInputSnapshot(engine) {
 }
 
 /** Exact bytes and static read evidence used by one shipping revision. */
-export function shippingInputState(engine, projectInputChanges = null) {
+export function shippingInputState(engine, projectInputChanges = null, sourceRevision = engine.srcRev) {
   const dependencies = [];
   const trace = Array.isArray(engine.shippingIncludeTrace) ? engine.shippingIncludeTrace : [];
   const reached = new Set(trace
@@ -151,7 +151,7 @@ export function shippingInputState(engine, projectInputChanges = null) {
     source: engine.store.get(engine.file),
     sourceFile: path.resolve(engine.docDir, engine.file),
     docDir: path.resolve(engine.docDir),
-    identity: shippingInputSnapshot(engine),
+    identity: shippingInputSnapshot(engine, sourceRevision),
     dependencies: Object.freeze(dependencies),
     mirrorEntries: Object.freeze([...mirror].map(([projectPath, bytes]) =>
       Object.freeze({ projectPath, bytes: Buffer.from(bytes), hash: digestBytes(bytes) }))),
@@ -457,7 +457,18 @@ export function makeShippingChain(engine, queueShipBoot) {
     pageGeometry: () => !uniformCanonicalGeometry(engine.canonical?.info?.()),
   });
   chain.onCertified = () => plantForReader(engine);
+  // A replay started with its key (shipUpdate, early) may report before the
+  // update that makes the key a revision has finished: what it reports is
+  // handed on when that revision exists.
+  const heldForItsRevision = (gen, deliver) => {
+    const early = engine.shipEarly;
+    if (!early || early.chain !== chain || early.gen !== gen ||
+        engine.shipGenRev.get(gen) !== engine.srcRev + 1) return false;
+    early.held.push(deliver);
+    return true;
+  };
   chain.onWave = (wave) => {
+    if (heldForItsRevision(wave.gen, () => chain.onWave(wave))) return;
     if (engine.shipStale || chain !== engine.shipping ||
         engine.shipGenSnapshot.get(wave.gen) !== wave.snapshotId ||
         engine.shipDesiredInputSnapshot !== wave.snapshotId ||
@@ -502,7 +513,9 @@ export function makeShippingChain(engine, queueShipBoot) {
       engine.shipLabelOverrides.set(key, val);
     }
   };
-  chain.onWaveOutcome = ({ gen, outcome, reason, pagination }) => {
+  chain.onWaveOutcome = (event) => {
+    const { gen, outcome, reason, pagination } = event;
+    if (heldForItsRevision(gen, () => chain.onWaveOutcome(event))) return;
     if (outcome !== 'rejected' || chain !== engine.shipping ||
         engine.shipGenRev.get(gen) !== engine.srcRev) return;
     const repaginated = reason === 'page-count-changed' && !engine.shipStale &&
@@ -683,9 +696,21 @@ export function queueShipBoot(engine, bootShipping) {
   arm(wakeNow ? 0 : initialDelay);
 }
 
-/** Hot-path hook: cheap (a unit diff + one socket line). */
-export function shipUpdate(engine, text, projectInputChanges, queueShipBoot) {
+/**
+ * Hot-path hook: cheap (a unit diff + one socket line).
+ *
+ * `early`: called with the key, before the update that makes this text a
+ * source revision has set its block (engine-v3.js #updateInner). Only a
+ * plain replay is started then; it is bound to the revision the update is
+ * about to become, and what it reports before that revision exists is held
+ * (heldForItsRevision) until the update calls here again with the same text.
+ */
+export function shipUpdate(engine, text, projectInputChanges, queueShipBoot, early = false) {
+  const started = engine.shipEarly;
+  engine.shipEarly = null;
   if (!engine.shipping || engine.mode !== 'structured') return;
+  if (early && (engine.shipBooting || shippingBaselineInFlight(engine) || engine.shipDisabledFor === engine.preHash ||
+      engine.shipBootedFor !== engine.preHash || engine.shipStale || engine.shipping.err)) return;
   // Booting, or the gen-0 baseline is still being built: hold the newest
   // input. The baseline's settlement replays forward to it; asking for a
   // reboot here would discard the baseline as soon as it certifies.
@@ -716,15 +741,29 @@ export function shipUpdate(engine, text, projectInputChanges, queueShipBoot) {
     engine.canonical?.releaseAuthorityDeferral?.();
     return;
   }
-  const inputState = shippingInputState(engine, projectInputChanges);
+  // (with the key: the input of the revision this update is about to become)
+  const inputState = shippingInputState(engine, projectInputChanges, engine.srcRev + (early ? 1 : 0));
   // This is the newest requested input universe even when it cannot use the
   // current lineage. It prevents a delayed prior wave from publishing while
   // the conservative canonical/baseline path takes over.
   engine.shipDesiredInputSnapshot = inputState.identity.snapshotId;
-  const r = engine.shipping.resume(text, inputState);
+  // (the replay of this very text is already running: started with its key)
+  const running = !early && !!started && started.chain === engine.shipping && started.gen === engine.shipping.gen &&
+    started.text === text && started.snapshotId === inputState.identity.snapshotId;
+  const r = running ? { mode: 'resumed' } : engine.shipping.resume(text, inputState);
+  if (early) {
+    if (r.mode !== 'resumed') return; // the update asks again and acts on the answer
+    engine.shipGenRev.set(engine.shipping.gen, engine.srcRev + 1);
+    engine.shipGenSnapshot?.set(engine.shipping.gen, inputState.identity.snapshotId);
+    engine.shipEarly = {
+      chain: engine.shipping, gen: engine.shipping.gen, text, snapshotId: inputState.identity.snapshotId, held: [],
+    };
+    return;
+  }
   if (r.mode === 'resumed') {
     engine.shipGenRev.set(engine.shipping.gen, engine.srcRev);
     engine.shipGenSnapshot?.set(engine.shipping.gen, inputState.identity.snapshotId);
+    if (running) for (const deliver of started.held) deliver();
   } else if (r.mode === 'unchanged') {
     engine.shipGenRev.set(engine.shipping.gen, engine.srcRev);
     engine.shipGenSnapshot?.set(engine.shipping.gen, inputState.identity.snapshotId);

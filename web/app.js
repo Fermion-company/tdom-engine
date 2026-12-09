@@ -769,6 +769,7 @@ function adoptDoc(doc) {
   // (patches held for a report, and lists owed from /doc: the snapshot has
   // their revision or a later one)
   dropHeldPatches();
+  heldShipWave = null;
   clearDocResync();
   lastReportFrozen = false;
   adoptedDocBoot = typeof doc.boot === 'string' ? doc.boot : null;
@@ -2939,6 +2940,13 @@ function applyReport(report) {
   // (the patches of this revision published before it: now, after its lists;
   // those of a revision it has passed: never, releaseHeldPatches)
   releaseHeldPatches(frozen);
+  // (the ship wave of this revision that came before it; one of a revision
+  // the viewer has passed is dropped where it is handled)
+  if (heldShipWave && Number(heldShipWave.srcRev) <= Number(appliedSrcRev)) {
+    const held = heldShipWave;
+    heldShipWave = null;
+    receivePreviewEvent(held);
+  }
   // (lists owed since a report was lost: read again)
   pumpDocResync();
   void previewSourceFormula(report).catch(() => {});
@@ -2965,6 +2973,8 @@ function applyReport(report) {
 // - a document reset, or a stream that connects again, drops them.
 const HELD_PATCH_MS = 3000;
 let heldPatchEvents = [];
+// a ship wave of a source revision this viewer has not applied yet
+let heldShipWave = null;
 let heldPatchTimer = null;
 // (whether the last report took lists: a frozen one, applyReport, did not)
 let lastReportFrozen = false;
@@ -12459,7 +12469,15 @@ function receivePreviewEvent(msg) {
       // bag of tail-page pager artifacts. Atomically decode every page that
       // is visible now; offscreen pages only adopt this same immutable PDF
       // generation when they later enter the viewport.
-      if (Date.now() >= Number(msg.deadlineAt) || Number(msg.srcRev) !== Number(appliedSrcRev)) return;
+      if (Date.now() >= Number(msg.deadlineAt)) return;
+      // A replay that starts with its key may be done before the report of
+      // the revision the key made has come: its wave is handled after that
+      // report's lists (applyReport).
+      if (Number(msg.srcRev) > Number(appliedSrcRev)) {
+        heldShipWave = msg;
+        return;
+      }
+      if (Number(msg.srcRev) !== Number(appliedSrcRev)) return;
       if (embeddedHost && shippingPresentationBlocked()) {
         // Shipping pages are read-only exact pixels. They may replace a
         // code-edit preview, but never an opening/active PDF editor surface.

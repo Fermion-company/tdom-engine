@@ -168,6 +168,12 @@ export function initializeEngineState(
   engine.shipGenRev = new Map(); // wave generation -> srcRev it converges to
   engine.shipGenSnapshot = new Map(); // wave generation -> immutable input snapshot
   engine.shipDesiredInputSnapshot = null;
+  // a replay started with its key, before the update that makes the key a
+  // revision has finished: { chain, gen, text, snapshotId, held } (shipping-manager.js shipUpdate)
+  engine.shipEarly = null;
+  // the block whose last key the viewer could not paint from resident pages
+  // (ship-pacing.js keySeenThroughChain)
+  engine.shipUnpaintedBlock = null;
   engine.shippingIncludeTrace = []; // static read order for certified literal child replay
   engine.shipPendingInputChanges = null;
   engine.shipBootedFor = null; // preamble hash the chain booted with

@@ -87,6 +87,23 @@ export function residentPaintable(engine, pages, patches, projectInputChanges) {
   return patches.every((patch) => patch.type !== 'replace-page' || displayListPaintable(patch.displayList));
 }
 
+/**
+ * This key will be seen through the chain whatever the resident layer makes
+ * of it, as far as can be said before the resident has set its block: the
+ * document's keys depend on the chain (residentSufficient), or the last key
+ * in the same block could not be painted from resident pages. The replay of
+ * such a key starts with the key, beside the resident's own setting of the
+ * block, not after it: a cell of a three-page tabularray table takes the
+ * resident 330 ms to set, and the replay waited for that before it began.
+ * A key this says yes to and the resident then paints costs one replay that
+ * was not held.
+ */
+export function keySeenThroughChain(engine, editedBlock, projectInputChanges) {
+  if (hasInputChanges(projectInputChanges) || !chainReady(engine)) return false;
+  return !shipCatchupMs() || !residentSufficient(engine) ||
+    (editedBlock != null && engine.shipUnpaintedBlock === editedBlock);
+}
+
 // While the canonical compile of the held revision runs, the catch-up waits
 // for it and looks again this often.
 const CANONICAL_WAIT_MS = 2000;

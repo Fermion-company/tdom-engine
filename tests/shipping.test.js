@@ -902,6 +902,33 @@ test('four healthy structural rebaselines do not exhaust shipping recovery', opt
   }
 });
 
+test('a key the viewer will see through the chain is known before the resident has set its block', async () => {
+  const { keySeenThroughChain } = await import('../engine/checkpoint/ship-pacing.js');
+  const engine = {
+    mode: 'structured', previewPolicy: 'structured', preHash: 'p', shipBootedFor: 'p', shipBooting: false, shipStale: false,
+    canonicalPageCount: 4, pages: [1, 2, 3, 4], shipDependentUntil: 0, shipUnpaintedBlock: null,
+    shipping: { err: null, info: () => ({ baselineReady: true }) },
+  };
+  // the resident paints this document's keys: nothing says the chain is needed
+  assert.equal(keySeenThroughChain(engine, 'b7', null), false);
+  // the last key in this block could not be painted from resident pages
+  engine.shipUnpaintedBlock = 'b7';
+  assert.equal(keySeenThroughChain(engine, 'b7', null), true);
+  assert.equal(keySeenThroughChain(engine, 'b9', null), false);
+  assert.equal(keySeenThroughChain(engine, null, null), false, 'an edit that is not one block changed in place');
+  engine.shipUnpaintedBlock = null;
+  // the viewer asked for exact pixels a moment ago, or the document is shown from exact paper
+  engine.shipDependentUntil = Date.now() + 5000;
+  assert.equal(keySeenThroughChain(engine, 'b9', null), true);
+  engine.shipDependentUntil = 0;
+  engine.previewPolicy = 'shipping-exact';
+  assert.equal(keySeenThroughChain(engine, 'b9', null), true);
+  // not with a file of the project changed beside it, and not without a certified chain
+  assert.equal(keySeenThroughChain(engine, 'b9', { changed: ['child.tex'], removed: [], unknown: false }), false);
+  engine.shipStale = true;
+  assert.equal(keySeenThroughChain(engine, 'b9', null), false);
+});
+
 test('a held keystroke in the block the held one changed does not ask the chain to cut the source again', async () => {
   const { deferShipUpdate } = await import('../engine/checkpoint/ship-pacing.js');
   let asked = 0;

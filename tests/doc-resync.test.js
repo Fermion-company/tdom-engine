@@ -261,3 +261,46 @@ test('a held patch whose report comes after its /doc read was due: the report en
   await v.advance(120000);
   assert.equal(v.reads.length, 1);
 });
+
+test('a ship wave that comes before the report of its revision is handled after that report', async () => {
+  const v = viewer();
+  // the gate every wave of the applied revision reaches first; what follows it draws
+  let reached = 0;
+  Object.assign(v, { shippingPresentationBlocked: () => { reached++; return true; }, usesCanonicalSurface: () => false });
+  const held = () => JSON.parse(vm.runInContext(
+    'JSON.stringify(heldShipWave ? [heldShipWave.gen, heldShipWave.srcRev] : null)', v));
+  // (the deadline of a wave is a time of day)
+  const wave = (gen, srcRev, deadlineAt = Date.now() + 60_000) =>
+    v.receivePreviewEvent({ kind: 'ship-wave', documentEpoch: 1, gen, srcRev, deadlineAt, pages: [1] });
+  const applied = vm.runInContext('appliedSrcRev', v);
+
+  // its replay started with the key and was done before the update was
+  wave(7, applied + 1);
+  assert.deepEqual(held(), [7, applied + 1]);
+  assert.equal(reached, 0, 'nothing of a revision that is not applied is presented');
+  report(v, 3, applied + 1, 1, replace('typed'));
+  await v.flush();
+  assert.equal(held(), null);
+  assert.equal(reached, 1, 'handled once its report had been applied');
+
+  // a wave of the applied revision goes straight through, one of a revision passed is dropped
+  wave(7, applied + 1);
+  assert.equal(reached, 2);
+  wave(6, applied);
+  assert.equal(reached, 2);
+  assert.equal(held(), null);
+
+  // held past its deadline, or past a report of a later revision: dropped
+  wave(8, applied + 2, Date.now() + 20);
+  assert.deepEqual(held(), [8, applied + 2]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  report(v, 4, applied + 2, 1, replace('typed more'));
+  await v.flush();
+  assert.equal(reached, 2);
+  wave(9, applied + 3);
+  report(v, 6, applied + 4, 1, replace('typed past it'));
+  await v.flush();
+  assert.equal(held(), null);
+  assert.equal(reached, 2);
+  v.teardown();
+});

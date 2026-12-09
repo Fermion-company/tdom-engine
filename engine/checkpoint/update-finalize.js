@@ -19,6 +19,7 @@ export function finalizeUpdate(engine, {
   projectInputChanges = null,
   residentEditCandidate = false,
   advanceSrcRev = true,
+  editedBlock = null,
   timer,
   callbacks,
 }) {
@@ -88,7 +89,13 @@ export function finalizeUpdate(engine, {
     // A keystroke the viewer paints from these resident patches only needs
     // the replay to upgrade its pages later: hold it until typing pauses
     // (tex64-internal #72, ship-pacing.js).
-    if (residentPaintable(engine, pages, patches, projectInputChanges)) {
+    // A key whose replay started with it (engine.shipEarly) is bound to
+    // this revision now, held or not. Whether the viewer could paint this
+    // one says how the next key in the same block is expected to be seen
+    // (ship-pacing.js keySeenThroughChain).
+    const paintable = residentPaintable(engine, pages, patches, projectInputChanges);
+    engine.shipUnpaintedBlock = paintable ? null : editedBlock;
+    if (paintable && !engine.shipEarly) {
       deferShipUpdate(text, projectInputChanges);
     } else {
       shipUpdate(text, projectInputChanges);

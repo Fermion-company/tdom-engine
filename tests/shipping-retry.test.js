@@ -460,6 +460,71 @@ test('unsupported dependency refresh never retags the old shipping generation', 
   }
 });
 
+test('a replay started with its key is bound to the revision its update becomes, and what it reported before is handed on then', async () => {
+  const engine = fakeEngine('alpha prose');
+  let released = 0;
+  engine.canonical = { releaseAuthorityDeferral: () => { released++; } };
+  engine.mode = 'structured';
+  engine.shipBootedFor = engine.preHash;
+  engine.shipDisabledFor = null;
+  const chain = attachChain(engine);
+  let resumes = 0;
+  chain.resume = () => { resumes++; chain.gen++; return { mode: 'resumed' }; };
+  const waves = [];
+  engine.onShipWave = (wave) => waves.push(wave);
+  const noBoot = () => { throw new Error('a plain replay asks for no boot'); };
+  const waveOf = (gen) => ({
+    gen, snapshotId: engine.shipGenSnapshot.get(gen), pages: [1], changedPages: [1], deadlineAt: Date.now() + 5000,
+  });
+  try {
+    // the key: the store holds the typed text, the update has not made it a revision yet
+    engine.setSource('alpha prose typed');
+    engine.srcRev--;
+    const before = engine.srcRev;
+    const text = engine.store.get(engine.file);
+    shipUpdate(engine, text, null, noBoot, true);
+    assert.equal(resumes, 1);
+    assert.equal(engine.shipGenRev.get(chain.gen), before + 1);
+    assert.equal(engine.shipEarly?.gen, chain.gen);
+    // its wave is in before the resident has set the block
+    chain.onWave(waveOf(chain.gen));
+    assert.deepEqual(waves, [], 'no wave of a revision that does not exist yet');
+    // the update is done: the same text is this revision now
+    engine.srcRev++;
+    shipUpdate(engine, text, null, noBoot);
+    assert.equal(resumes, 1, 'the replay is not started a second time');
+    assert.equal(engine.shipGenRev.get(chain.gen), engine.srcRev);
+    assert.equal(engine.shipGenSnapshot.get(chain.gen), shippingInputSnapshot(engine).snapshotId);
+    assert.deepEqual(waves.map((wave) => [wave.gen, wave.srcRev]), [[chain.gen, engine.srcRev]]);
+    assert.equal(engine.shipEarly, null);
+    assert.equal(released, 0, 'the compile of the document waits for the replay as it does for every key');
+    chain.onWave(waveOf(chain.gen));
+    assert.equal(waves.length, 2, 'what it reports from now on goes straight through');
+
+    // the update ended with another text than the key had: asked again
+    engine.setSource('alpha prose typed twice');
+    engine.srcRev--;
+    shipUpdate(engine, engine.store.get(engine.file), null, noBoot, true);
+    assert.equal(resumes, 2);
+    engine.setSource('alpha prose typed twice and more');
+    shipUpdate(engine, engine.store.get(engine.file), null, noBoot);
+    assert.equal(resumes, 3);
+    assert.equal(engine.shipGenRev.get(chain.gen), engine.srcRev);
+
+    // a chain that cannot take a plain replay is left to the update
+    engine.shipStale = true;
+    let queued = 0;
+    engine.setSource('alpha prose typed again');
+    engine.srcRev--;
+    shipUpdate(engine, engine.store.get(engine.file), null, () => queued++, true);
+    assert.equal(resumes, 3);
+    assert.equal(queued, 0);
+    assert.equal(engine.shipEarly, null);
+  } finally {
+    await cleanup(engine, chain);
+  }
+});
+
 test('shipping boot keeps one immutable input epoch across deferred close and open', async () => {
   const source = String.raw`\documentclass{article}
 \begin{document}

@@ -151,6 +151,7 @@ import {
   physicalReplayReady,
   deferShipUpdate,
   immediateShipUpdate,
+  keySeenThroughChain,
   noteDisplayDemand as noteDisplayDemandHelper,
   noteShipActivity,
 } from './ship-pacing.js';
@@ -2795,6 +2796,15 @@ export class CheckpointEngine {
       }
       return null;
     }
+    // A key the viewer will see through the chain: its replay starts now,
+    // beside the resident's setting of the block (ship-pacing.js
+    // keySeenThroughChain). The update binds it to its revision when it is
+    // done (finalizeUpdate -> #shipNow with the same text).
+    if (editContext && !coldResume && !retry && !rebooted && this.mode === 'structured') {
+      const keyBlock = diff && !diff.added?.length && !diff.removed?.length && dirtySource.size === 1
+        ? [...dirtySource][0] : null;
+      if (keySeenThroughChain(this, keyBlock, projectInputChanges)) this.#shipNow(text, projectInputChanges, true);
+    }
     const plainPreviewAdmission = classifyPlainPreviewEdit(this, {
       text, editContext, oldBlocks, dirtySource, rebooted,
     });
@@ -2927,6 +2937,7 @@ export class CheckpointEngine {
       projectInputChanges,
       residentEditCandidate: residentAdmission.kind === 'probe',
       advanceSrcRev: !coldResume,
+      editedBlock: editedInPlace,
       timer: t,
       callbacks: {
         noteSpecs: (pages, sameLayout) => this.#noteSpecs(pages, sameLayout),
@@ -3019,17 +3030,19 @@ export class CheckpointEngine {
   }
 
   /** Hot-path hook: cheap (a unit diff + one socket line). */
-  #shipUpdate(text, projectInputChanges = null) {
+  #shipUpdate(text, projectInputChanges = null, early = false) {
     clearTimeout(this.shipPlantTimer); // a key: the replay for the reader's page waits for quiet again
     this.shipPlantTimer = null;
-    shipUpdateHelper(this, text, projectInputChanges, () => this.#queueShipBoot());
+    shipUpdateHelper(this, text, projectInputChanges, () => this.#queueShipBoot(), early);
   }
 
   // tex64-internal #72: see ship-pacing.js. A keystroke the viewer cannot
   // paint from resident pages reaches the chain now; a paintable one waits
   // for typing to pause.
-  #shipNow(text, projectInputChanges = null) {
-    immediateShipUpdate(this, text, projectInputChanges, (t, c) => this.#shipUpdate(t, c));
+  // `early`: with the key, before this update has set its block
+  // (shipping-manager.js shipUpdate).
+  #shipNow(text, projectInputChanges = null, early = false) {
+    immediateShipUpdate(this, text, projectInputChanges, (t, c) => this.#shipUpdate(t, c, early && t === text));
   }
 
   #shipLater(text, projectInputChanges = null, editedBlock = null) {
