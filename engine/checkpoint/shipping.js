@@ -630,7 +630,7 @@ export class ShippingChain {
       if (gen !== this.gen) return; // a superseded lineage's late report
       const shippedAt = Date.now();
       this.ships.push({
-        page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null,
+        page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null, held: parts[6] ?? null,
         ms: Math.max(0, shippedAt - this.lastShipAt),
       });
       this.lastShipAt = shippedAt;
@@ -1632,13 +1632,14 @@ export class ShippingChain {
     // the replay root to copy the same font heap over and over.
     const slots = Math.max(0, this.checkpointLimit() - distinctCheckpointPeerCount(this.checkpoints) - (frontierPage ? 1 : 0));
     const stride = slots > 0 ? Math.max(1, Math.ceil((this.baselinePages - best.page) / slots)) : 0;
-    // Where this replay may meet the run on display: the boundaries past
-    // every unit edited since, each with the state that run stood in there.
+    // Where this replay may meet the run on display: its boundaries from
+    // here on, each with the state that run stood in there, the tokens it
+    // held and the page it had shipped (shipd.lua tdom_ship_after compares).
     const meets = [];
     if (this.rejoin && this.privatePdf && this.publishedPdf) {
       for (const [page, ship] of this.displayed) {
-        if (page > best.page && page < this.baselinePages && ship.state && ship.nline > this.displayedChangedLast) {
-          meets.push(`${page}:${ship.nline}:${ship.state}`);
+        if (page > best.page && page < this.baselinePages && ship.state && ship.held && ship.content) {
+          meets.push(`${page}:${ship.nline}:${ship.state}:${ship.held}:${ship.content}`);
         }
       }
     }

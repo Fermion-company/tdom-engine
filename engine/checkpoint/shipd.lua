@@ -39,8 +39,9 @@ local REPLAY_FROM = 0
 local REPLAY_STRIDE = 1
 local REPLAY_TARGET = 0 -- the page boundary just before the edit being replayed
 local REPLAY_CHANGED = 0 -- the last unit whose text is not the displayed run's
-local JOIN_REF = nil -- page -> "units read:state" of the displayed run past the edit
+local JOIN_REF = nil -- page -> what the displayed run reported at that boundary
 local JOIN_AT = 0 -- the boundary where this replay stood in that run's state
+local JOIN_SHOWN = false -- a page of this replay differs from the one on display
 
 local function send(s) conn:send(s) end
 
@@ -218,11 +219,11 @@ local function wait_as_checkpoint()
         REPLAY_STRIDE = math.max(0, tonumber(stride) or 1)
         REPLAY_TARGET = tonumber(target) or 0
         REPLAY_CHANGED = tonumber(changed) or 0
-        JOIN_REF, JOIN_AT = nil, 0
+        JOIN_REF, JOIN_AT, JOIN_SHOWN = nil, 0, false
         if meets and meets ~= '' and meets ~= '-' then
           JOIN_REF = {}
-          for page, units, state in meets:gmatch('(%d+):(%d+):(%x+)') do
-            JOIN_REF[tonumber(page)] = units .. ':' .. state
+          for page, units, state, held, content in meets:gmatch('(%d+):(%d+):(%x+):(%w+):(%w+)') do
+            JOIN_REF[tonumber(page)] = { units = tonumber(units), state = state, held = held, content = content }
           end
         end
         ROLE = 'root'
@@ -569,7 +570,6 @@ function tdom_ship_state()
   h = (h ~ status.linenumber) * MIX
   h = (h ~ status.cs_count) * MIX
   h = (h ~ status.font_ptr) * MIX
-  h = (h ~ status.dyn_used) * MIX
   -- (the nodes in use, but for those of the page just shipped: a copy of it
   -- takes as many again)
   local nodes = status.var_used
@@ -589,7 +589,9 @@ function tdom_ship_state()
     note('var_used', nodes)
     note('node_mem', status.node_mem_usage)
   end
-  return string.format('%016x', h)
+  -- (the tokens held in memory are reported beside the state: what macros
+  -- and token lists hold is not read, only how much of it there is)
+  return string.format('%016x', h), tostring(status.dyn_used)
 end
 
 local function page_content()
@@ -694,15 +696,30 @@ function tdom_ship_after()
   if not PRIVATE_PDF or ROLE ~= 'root' then return end
   PAGE = PAGE + 1
   debug_state(PAGE)
-  local state = tdom_ship_state()
-  send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. ' ' .. state .. ' ' .. page_content() .. '\n')
+  local state, held = tdom_ship_state()
+  local content = page_content()
+  send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. ' ' .. state .. ' ' .. content .. ' ' .. held .. '\n')
   if EOF then return end
   -- The edit lies behind (every unit that differs has been read to its end)
   -- and this boundary is in the state the displayed run had here: from here
   -- on the two runs are expected to ship the same pages. The feeder acts on
   -- it between units (tdom_ship_feed).
-  if JOIN_REF and JOIN_AT == 0 and NLINE > REPLAY_CHANGED and JOIN_REF[PAGE] == NLINE .. ':' .. state then
-    JOIN_AT = PAGE
+  -- What macros hold is not part of that state, only how many tokens they
+  -- hold together. With as many as the displayed run held, the boundary
+  -- counts as met. With a different number (the text of an edited table
+  -- cell or heading that a package keeps until its next one) it counts once
+  -- the edit has shown on a page of this replay and the page just shipped
+  -- came out as the one on display: what the edit changed is behind. An
+  -- edit that shows nowhere (a definition) has its whole effect ahead and
+  -- is read on to the end.
+  local there = JOIN_REF and JOIN_AT == 0 and JOIN_REF[PAGE]
+  if there then
+    local same_page = there.content == content
+    if NLINE > REPLAY_CHANGED and there.units == NLINE and there.state == state and
+        (there.held == held or (JOIN_SHOWN and same_page)) then
+      JOIN_AT = PAGE
+    end
+    if not same_page then JOIN_SHOWN = true end
   end
   -- Besides the sampled boundaries the orchestrator names one: the last
   -- page that ends before the edit, where the next keystroke there resumes.

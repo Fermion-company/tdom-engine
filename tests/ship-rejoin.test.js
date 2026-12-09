@@ -175,6 +175,56 @@ test('pages a replay ships otherwise after it met the displayed run are drawn wh
   assert.equal(chain.pdfOfPage(last), chain.publishedPdf);
 });
 
+test('text a macro keeps after its page: the boundary counts once the edit has shown and the next page came out as displayed', opts, async () => {
+  // the paragraph is printed from a macro that keeps its text (as a table
+  // package keeps its cells, or a class the last heading)
+  const kept = sectioned.replace('Paragraph75Start', '\\gdef\\tdomkept{Paragraph75Start}\\tdomkept{}');
+  const chain = await boot('kept', kept);
+  const pages = chain.baselinePages;
+  const baselinePdf = chain.publishedPdf;
+  const displayedBefore = new Map(chain.displayed);
+  const typed = typeAt(kept, 75);
+  assert.match(typed, /\\gdef\\tdomkept\{Paragraph75Startz\}/);
+  assert.equal(chain.resume(typed).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length === 1, 'the wave');
+  const wave = chain.waves[0];
+  assert.ok(Number.isInteger(wave.metAt) && wave.metAt < pages, `met at ${wave.metAt} of ${pages}`);
+  // one token more is held from the paragraph on: its own page does not
+  // count, the first page after it that came out as displayed does
+  let shownOn = 0;
+  for (let page = wave.fromPage; page <= wave.metAt && !shownOn; page++) {
+    if (/Paragraph75Startz/.test(await pageText(chain.pdfOfPage(page), page))) shownOn = page;
+  }
+  assert.ok(shownOn > 0 && shownOn < wave.metAt, `the edit shows on page ${shownOn}, the replay met at ${wave.metAt}`);
+  const met = chain.ships.find((ship) => ship.gen === wave.gen && ship.page === wave.metAt);
+  const there = displayedBefore.get(wave.metAt);
+  assert.equal(met.state, there.state);
+  assert.equal(met.content, there.content);
+  assert.notEqual(met.held, there.held, 'the replay holds another number of tokens there than the displayed run did');
+  assert.equal(chain.pdfOfPage(wave.metAt + 1), baselinePdf);
+  await settled(chain);
+  assert.equal(chain.waves.length, 1, 'no page is drawn a second time');
+  assert.deepEqual(chain.settles.map((event) => event.repainted), [false]);
+});
+
+test('an edit that shows on no page before its effect is read on to the end', opts, async () => {
+  const chain = await boot('unseen', defined);
+  const pages = chain.baselinePages;
+  // a character more in the definition: nothing on its own page, and every
+  // paragraph that takes the word prints another
+  const typed = defined.replace('\\def\\tdomword{A}', '\\def\\tdomword{AB}');
+  assert.equal(chain.resume(typed).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length >= 1 || chain.info().rejectReason, 'the wave');
+  if (chain.err) throw chain.err;
+  assert.equal(chain.info().rejectReason, null);
+  const wave = chain.waves[0];
+  assert.ok(!Number.isInteger(wave.metAt), `shown when the replay ended, not from page ${wave.metAt}`);
+  await settled(chain);
+  assert.equal(chain.waves.length, 1);
+  assert.match(await pageText(chain.publishedPdf, pages), /Start AB\b/);
+  assert.equal(chain.pdfOfPage(pages), chain.publishedPdf);
+});
+
 test('a key that moves every page after it is shown when its replay ends, as before', opts, async () => {
   const chain = await boot('moved', sectioned);
   const pages = chain.baselinePages;
