@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import { ShippingChain, joinOpenBracketArguments, contentsEntryFile } from '../engine/checkpoint/shipping.js';
+import { ShippingChain, joinOpenBracketArguments, sharedLength, contentsEntryFile } from '../engine/checkpoint/shipping.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 
 const execFileP = promisify(execFile);
@@ -1312,6 +1312,49 @@ test('ship units never end inside a bracket argument', () => {
     'a braced ] does not close the argument');
   const literal = ['\\foo[ never closed\n', ...Array.from({ length: 40 }, (_, i) => `p${i}\n`)];
   assert.ok(joinOpenBracketArguments(literal).length > 2, 'an unclosed literal bracket folds a bounded run only');
+});
+
+test('units read with what the call before found join as units read anew', () => {
+  // (a key changes one unit: the others are not scanned again)
+  const before = ['\\twocolumn[\n', '\\maketitle\n', 'abstract\n]\n\n', 'Body.\n', '\\foo[{]}\n', 'x]\n', 'y\n'];
+  const found = new Map();
+  assert.deepEqual(joinOpenBracketArguments(before, null, found), joinOpenBracketArguments(before));
+  for (const after of [
+    before.with(3, 'Body, typed into.\n'),
+    before.with(2, 'abstract\n\n'), // the argument no longer closes here
+    before.with(0, '\\twocolumn\n'), // and no longer opens
+    [...before.slice(0, 4), '\\bar[\n', ...before.slice(4)],
+  ]) {
+    const next = new Map();
+    assert.deepEqual(joinOpenBracketArguments(after, found, next), joinOpenBracketArguments(after));
+    assert.deepEqual(joinOpenBracketArguments(after, next), joinOpenBracketArguments(after));
+  }
+});
+
+test('the characters two sources share at their start and end are counted as a character loop counts them', () => {
+  const loop = (a, b, limit, fromEnd) => {
+    let n = 0;
+    while (n < limit && (fromEnd ? a[a.length - 1 - n] === b[b.length - 1 - n] : a[n] === b[n])) n++;
+    return n;
+  };
+  let seed = 7;
+  const random = (below) => (seed = (seed * 1103515245 + 12345) % 2147483648) % below;
+  const text = (length) => Array.from({ length }, () => 'ab\\{}%\n あ'[random(9)]).join('');
+  for (let round = 0; round < 400; round++) {
+    const base = text(random(300));
+    const at = random(base.length + 1);
+    const a = base.slice(0, at) + text(random(4)) + base.slice(at + random(3));
+    const b = round % 5 ? base : text(random(300));
+    for (const [x, y] of [[a, b], [b, a], [a, a]]) {
+      const limit = Math.min(x.length, y.length);
+      const start = sharedLength(x, y);
+      assert.equal(start, loop(x, y, limit, false));
+      assert.equal(sharedLength(x, y, limit - start, true), loop(x, y, limit - start, true));
+    }
+  }
+  assert.equal(sharedLength('', 'abc'), 0);
+  assert.equal(sharedLength('abc', 'abc'), 3);
+  assert.equal(sharedLength('xabc', 'yabc', 4, true), 3);
 });
 
 test('a \\twocolumn[...] title block ships without a TeX error (tex64-internal #62)', opts, async () => {

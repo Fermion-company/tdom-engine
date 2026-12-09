@@ -84,15 +84,28 @@ function literalAt(source, offset) {
   return !prefix.slice(payloadStart).includes(delimiter);
 }
 
-function plainReplayEdit(before, after) {
-  let start = 0;
-  while (start < before.length && start < after.length && before[start] === after[start]) start++;
-  let oldEnd = before.length;
-  let newEnd = after.length;
-  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
-    oldEnd--;
-    newEnd--;
+/** How many characters two texts share at their start (`fromEnd`: at their
+ * end), at most `limit`. Halves are compared as strings, not character by
+ * character: at every key the source of a book is compared with itself. */
+export function sharedLength(a, b, limit = Math.min(a.length, b.length), fromEnd = false) {
+  const same = fromEnd
+    ? (from, to) => a.slice(a.length - to, a.length - from) === b.slice(b.length - to, b.length - from)
+    : (from, to) => a.slice(from, to) === b.slice(from, to);
+  let shared = 0; // the first `shared` characters are the same
+  let end = limit;
+  while (shared < end) {
+    const middle = shared + Math.ceil((end - shared) / 2);
+    if (same(shared, middle)) shared = middle;
+    else end = middle - 1;
   }
+  return shared;
+}
+
+function plainReplayEdit(before, after) {
+  const start = sharedLength(before, after);
+  const tail = sharedLength(before, after, Math.min(before.length, after.length) - start, true);
+  const oldEnd = before.length - tail;
+  const newEnd = after.length - tail;
   const removed = before.slice(start, oldEnd);
   const inserted = after.slice(start, newEnd);
   if (PLAIN_EDIT_UNSAFE.test(removed) || PLAIN_EDIT_UNSAFE.test(inserted) ||
@@ -111,8 +124,11 @@ function plainReplayEdit(before, after) {
   // delimiters themselves stay out through PLAIN_EDIT_UNSAFE.
   // Comments and a control-word splice remain unsafe because the changed
   // bytes are not ordinary visible character tokens.
+  // (a comment ends with its line, and what a backslash at the end of the
+  // line before escapes is that line's end: the state at the changed byte
+  // is that of its own line)
   let comment = false;
-  for (let index = 0; index < start; index++) {
+  for (let index = before.lastIndexOf('\n', start - 1) + 1; index < start; index++) {
     const char = before[index];
     if (comment) {
       if (char === '\n') comment = false;
@@ -210,14 +226,22 @@ export function contentsEntryFile(line) {
 
 const MAX_JOINED_UNITS = 32;
 
-export function joinOpenBracketArguments(units) {
+/** `known`/`seen`: what the call before found for a text, and what this one
+ * finds (a key changes one unit of a book; the others are not read again). */
+export function joinOpenBracketArguments(units, known = null, seen = null) {
   const joined = [];
   let pending = '';
   let count = 0;
+  const open = (text) => {
+    let inside = known?.get(text);
+    if (inside === undefined) inside = endsInsideBracketArgument(text);
+    seen?.set(text, inside);
+    return inside;
+  };
   for (const unit of units) {
     pending += unit;
     count++;
-    if (count < MAX_JOINED_UNITS && endsInsideBracketArgument(pending)) continue;
+    if (count < MAX_JOINED_UNITS && open(pending)) continue;
     joined.push(pending);
     pending = '';
     count = 0;
@@ -269,6 +293,8 @@ export class ShippingChain {
     this.peers = new Set(); // every connected fork, including superseded races
     this.gen = 0;
     this.lines = []; // current body lines (1-based via index+1)
+    this.unitsHeld = null; // { source, units, open }: the units of the source last asked for (#unitsOf)
+    this.unitsSegmentMemo = null;
     this.source = '';
     this.ships = []; // {page, nline, gen} in ship order for the LIVE lineage
     this.checkpoints = new Map(); // page -> Peer (state after that page)
@@ -1788,14 +1814,21 @@ export class ShippingChain {
     this.sweepTimer.unref?.();
   }
 
-  /** \par-complete feed units: segmenter blocks, then \end{document}. */
+  /** \par-complete feed units: segmenter blocks, then \end{document}.
+   * Asked for more than once for one source, and at every key for a source
+   * that differs from the last in a few bytes: the units of the last source
+   * are kept, and the next is scanned only around what changed in it (a
+   * 130-page source was segmented whole at every key: 4.4 ms of each). */
   #unitsOf(source) {
+    const held = this.unitsHeld;
+    if (held?.source === source) return [...held.units];
     const bounds = documentBounds(source);
     const body = source.slice(bounds.body.start, bounds.body.end);
     const structural = classifyStructuralAliases(source.slice(0, bounds.preamble.end), body);
     const segments = segmentBody(body, 0, {
       structuralEvents: structural.segmentEvents,
       literalEnvs: bounds.literalEnvs,
+      memo: this.unitsSegmentMemo ??= {},
     });
     // Preserve every source byte, including the blank lines that terminate
     // paragraphs. The segmenter's `text` intentionally excludes separators;
@@ -1808,9 +1841,11 @@ export class ShippingChain {
       const end = segments[index + 1]?.start ?? body.length;
       return body.slice(start, end);
     });
-    const units = joinOpenBracketArguments(sliced);
+    const open = new Map();
+    const units = joinOpenBracketArguments(sliced, held?.open, open);
     units.push('\\end{document}');
-    return units;
+    this.unitsHeld = { source, units, open };
+    return [...units];
   }
 
   #stageInputState(state) {
