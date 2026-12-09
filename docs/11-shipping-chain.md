@@ -104,6 +104,8 @@ client は page ごとに次を比べる。
 
 一つの版のページをまとめて差し替えるとき（SSE `ship-wave`、`web/app.js` の `tryCommitShipWaveBatch`）は、全ページの画像を載せてから、各ページの層を決め直し（`updateCanonState`）、最後に読者の位置を戻す。決め直さなかった間は、波のページは次の canonical compile まで仮の層を上に出したままだった（18 ページの文書で、最後の打鍵から正確な画像まで 16.5 s。決め直すと 1.7 s。tex64-internal #148）。回帰テストは `tests/ship-wave-real.test.js`（製品と同じ設定の server と Live の iframe。host の checkout の隣で手で走らせる）。
 - `ship-wave` が届いたとき、その revision 以前を対象にした canonical-anchor の overlay は retiring にする（`web/app.js` の `ship-wave` 受信）。overlay は wave の画像がそのページの画像を置き換える DOM 操作の中で外れる（`retireCanonicalAnchorOnPage`）。
+- `shipping-exact` の文書（全 page が正確な画像で、打鍵は chain の wave でしか見えない）では、viewer が通り過ぎた revision の `ship-wave` も使う（`web/app.js` の `passedShipWaveShowable`）。差し替えるのは、見えている page のうち、いま出ている画像の revision がその wave より古い page だけである（`pageShowsOlderThan`）。より新しい revision の wave を読み込んでいる間と、canonical-anchor の overlay が出ている間は使わない。通り過ぎた wave では canonical の表示要求を満たしたことにせず（`fulfillCanonicalDisplay` を呼ばない）、`/ship-presented` も送らない。回帰テストは `tests/doc-resync.test.js`。
+- 読者の位置を戻すとき、読者がいた page の画像が新しくなって行の位置（glyph）がまだ分からない間は、同じ語が別の page にあってもそこへ動かさない（`web/view-anchor.js` の `locateAnchor`、`web/app.js` の `exactLinePlace` と `stageShipViewAnchor`）。同じ文が各 page にある文書で、差し替えのたびに 1 page ずつ上へずれていた。回帰テストは `tests/view-anchor.test.js`。
 
 ## 11.10 テスト
 

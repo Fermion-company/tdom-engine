@@ -440,6 +440,23 @@ test('a place read under exact pixels follows its row when the page\'s new list 
   assert.equal(Math.round(viewer.pagesEl.scrollTop - 820), Math.round(24 * scale), 'one line down: so is the paper');
 });
 
+test('the same words on another page are not the reader\'s row while the reader\'s page shows a picture without its rows', () => {
+  // exact pictures of three pages that repeat one sentence (a watermarked draft)
+  const glyphs = (page) => [0, 1, 2].map((row) => ({ text: 'Thequickbrownfox', left: 72, top: 100 + row * 40 - 7, bottom: 100 + row * 40 + 2, baseline: 100 + row * 40 }));
+  const list = (page) => Anchor.exactDisplayList(`/ship/${page}.svg?g=1&r=1`, glyphs(page));
+  const boxes = [1, 2, 3].map((page) => ({ page, top: (page - 1) * 800 - 820, height: 792, width: 612, paperHeight: 792, dl: list(page) }));
+  const anchor = Anchor.captureAnchor({ pages: boxes, viewTop: 0, viewBottom: 600 });
+  assert.equal(anchor.page, 2);
+  assert.ok(anchor.content?.text, 'a row of an exact picture is known by its words');
+  // page 2 takes a new picture whose glyphs are not there (not served, or not yet here)
+  const after = boxes.map((p) => (p.page === 2 ? { ...p, dl: null } : p));
+  assert.equal(Anchor.locateAnchor(anchor, after), null, 'not taken for the row of the same words a page up');
+  // with its rows known and the words gone from it, the row has moved: the nearest page that has them
+  const moved = boxes.map((p) => (p.page === 2
+    ? { ...p, dl: Anchor.exactDisplayList('/ship/2.svg?g=2&r=2', [{ text: 'Otherwords', left: 72, top: 93, bottom: 102, baseline: 100 }]) } : p));
+  assert.ok([1, 3].includes(Anchor.locateAnchor(anchor, moved)?.page));
+});
+
 test('a live anchor is absent while the reader is on Build paper on either side of a chapter', () => {
   const viewer = anchoredViewer([pageList(1), pageList(2)]);
   viewer.send({ kind: 'patches', rev: 3, patches: [1, 2].map(page => ({

@@ -228,7 +228,13 @@
     };
     const exact = find(anchor.src, anchor.line);
     if (exact) return { ...exact, exact: true };
-    if (anchor.content) {
+    // The words of the anchor's row, looked for on the pages. When the
+    // anchor's own page shows something whose rows are not known (a picture
+    // put up without its glyphs), the same words on another page are not
+    // known to be the reader's row: a document that repeats a sentence on
+    // every page went up a page at every such commit.
+    const own = pages.find((p) => p.page === anchor.page);
+    if (anchor.content && !(own && !own.dl)) {
       let best = null;
       for (const p of order) {
         const row = contentPlace(anchor.content, p.dl, anchor.content.y);

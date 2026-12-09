@@ -11,6 +11,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { eventViewer, pageList } from './helpers/provisional-viewer.js';
+import { readFileSync } from 'node:fs';
+
+const APP = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+const appSpan = (start, end) => APP.slice(APP.indexOf(start), APP.indexOf(end, APP.indexOf(start) + start.length));
 
 function viewer(pageCount = 1) {
   const v = eventViewer(Array.from({ length: pageCount }, (_, i) => pageList(i + 1)));
@@ -302,5 +306,67 @@ test('a ship wave that comes before the report of its revision is handled after 
   await v.flush();
   assert.equal(held(), null);
   assert.equal(reached, 2);
+  v.teardown();
+});
+
+test('a ship wave of a revision the viewer has passed is still shown where every page is an exact picture', async () => {
+  const v = viewer();
+  let reached = 0;
+  Object.assign(v, { shipWaveBatch: null, shippingPresentationBlocked: () => { reached++; return true; } });
+  const wave = (gen, srcRev) =>
+    v.receivePreviewEvent({ kind: 'ship-wave', documentEpoch: 1, gen, srcRev, deadlineAt: Date.now() + 60_000, pages: [1] });
+  const applied = vm.runInContext('appliedSrcRev', v);
+  report(v, 3, applied + 2, 1, replace('typed twice'));
+  await v.flush();
+
+  // resident pages, or exact pictures under an overlay: a passed wave is dropped
+  wave(5, applied + 1);
+  assert.equal(reached, 0, 'not on a document shown from its resident pages');
+  vm.runInContext("previewPolicy = 'shipping-exact'; canonicalAnchorPreview = { blockId: 'b' }", v);
+  wave(5, applied + 1);
+  assert.equal(reached, 0, 'not under an overlay drawn for the page it stands on');
+
+  // exact pictures only: the replay of a key typed over since goes on to the pages
+  vm.runInContext('canonicalAnchorPreview = null', v);
+  wave(5, applied + 1);
+  assert.equal(reached, 1);
+  // ...unless the pictures of a newer revision are already loading
+  v.shipWaveBatch = { srcRev: applied + 2, pages: new Set(), allPages: new Set() };
+  wave(5, applied + 1);
+  assert.equal(reached, 1);
+  v.teardown();
+});
+
+test('a passed ship wave replaces only pictures of an older revision, and leaves the canonical display owed', () => {
+  const v = viewer();
+  const calls = [];
+  Object.assign(v, {
+    shipWaveBatch: null, directEditClickEpoch: 0,
+    window: { clearTimeout() {}, requestAnimationFrame() {} },
+    cancelShipWaveBatch: () => { v.shipWaveBatch = null; },
+    shippingPresentationBlocked: () => false,
+    captureViewAnchor: () => null,
+    restoreCanonicalViewAnchor: () => 0,
+    updateCanonState: (page) => calls.push(`state ${page}`),
+    fulfillCanonicalDisplay: () => calls.push('fulfilled'),
+    updateBadge: () => {},
+  });
+  const applied = vm.runInContext('appliedSrcRev', v);
+  const commit = (waveRev, shownRev, policy = 'shipping-exact') => {
+    calls.length = 0;
+    v.testPage = { isConnected: true, dataset: { canonWanted: '/ship/1.svg?g=5&r=1', canonPresentedRev: String(shownRev) } };
+    v.testApply = () => calls.push('applied');
+    vm.runInContext(`previewPolicy = '${policy}';
+      shipWaveBatch = { key: 'k', gen: 5, srcRev: ${waveRev}, documentEpoch: documentReset.adoptedEpoch, deadlineAt: Date.now() + 60000,
+        pages: new Set([1]), allPages: new Set([1]),
+        expected: new Map([[1, { page: testPage, src: '/ship/1.svg?g=5&r=1', apply: testApply }]]) };
+      tryCommitShipWaveBatch(shipWaveBatch);`, v);
+    return [...calls];
+  };
+  vm.runInContext(appSpan('function tryCommitShipWaveBatch', '/**\n * Decode the next exact page'), v);
+  assert.deepEqual(commit(applied - 1, applied - 2), ['applied', 'state 1'], 'shown: the page was older still; nothing is fulfilled');
+  assert.deepEqual(commit(applied - 1, applied), [], 'never over a picture of a newer revision');
+  assert.deepEqual(commit(applied - 1, applied - 2, 'structured'), [], 'not where resident pages are shown');
+  assert.deepEqual(commit(applied, applied - 1), ['applied', 'state 1', 'fulfilled'], 'the applied revision: as before');
   v.teardown();
 });

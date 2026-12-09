@@ -2975,6 +2975,23 @@ const HELD_PATCH_MS = 3000;
 let heldPatchEvents = [];
 // a ship wave of a source revision this viewer has not applied yet
 let heldShipWave = null;
+// A ship wave of a revision the viewer has passed: the replay of a key typed
+// over since (shipping.js #overtake), or a wave whose pictures were still
+// loading when the next report came. Where every page is an exact picture
+// and nothing else, it may still replace pages that show an older revision:
+// the reader then sees the text as it stood a key or two ago, not as it
+// stood before typing began (30 keys 80 ms apart on a beamer slide showed
+// nothing until 160 ms after the last). Never over a page that shows a
+// newer revision, and never under an overlay, which is drawn for the page
+// it stands on.
+function passedShipWaveShowable() {
+  return previewPolicy === 'shipping-exact' && mode !== 'opaque' &&
+    !canonicalAnchorPreview && !canonicalAnchorPendingPatch;
+}
+function pageShowsOlderThan(div, srcRev) {
+  const presented = Number(div?.dataset?.canonPresentedRev);
+  return !Number.isFinite(presented) || presented < srcRev;
+}
 let heldPatchTimer = null;
 // (whether the last report took lists: a frozen one, applyReport, did not)
 let lastReportFrozen = false;
@@ -4544,7 +4561,11 @@ async function exactLinePlace(anchor, pages) {
     const Anchor = globalThis.TdomViewAnchor;
     let best = null;
     for (const { page, glyphs } of pages) {
-      const list = Anchor.exactDisplayList('exact:' + page, await glyphs().catch(() => []));
+      const found = await glyphs().catch(() => []);
+      // (the reader's own page could not be read: the same words on a
+      // neighbouring page are not known to be the reader's row, locateAnchor)
+      if (page === anchor.page && !found.length) return null;
+      const list = Anchor.exactDisplayList('exact:' + page, found);
       const row = Anchor.contentPlace(anchor.content, list, anchor.content.y);
       if (row && (!best || row.score > best.score)) {
         best = { anchor, page, baseline: row.y, top: row.y, bottom: row.y, score: row.score };
@@ -4558,6 +4579,7 @@ async function exactLinePlace(anchor, pages) {
   const head = (text) => text.slice(0, 16);
   for (const { page, glyphs } of pages) {
     const rows = exactGlyphRows(await glyphs().catch(() => null));
+    if (page === anchor.page && !rows.length) return null;
     const first = rows.findIndex((row) => row.text.includes(head(texts[0])));
     if (first < 0) continue;
     if (rows.some((row, i) => i > first && row.text.includes(head(texts[0])))) return null;
@@ -4577,6 +4599,10 @@ async function exactLinePlace(anchor, pages) {
 function stageShipViewAnchor(batch) {
   const anchor = captureViewAnchor();
   if (!anchor || anchor.kind === 'page' || typeof fetch !== 'function') return;
+  // (a wave of some pages only that leaves the reader's page as it is does
+  // not move the reader's line: looked for on its neighbours alone, a line
+  // of the same words there was taken for it, and the paper jumped a page)
+  if (!batch.allPages?.has(anchor.page)) return;
   const pages = [anchor.page, anchor.page + 1, anchor.page - 1].filter((n) => batch.allPages?.has(n))
     .map((n) => ({ page: n, glyphs: () => displayedShipGlyphs(n, `/ship/${n}.svg?g=${batch.gen}&r=${batch.srcRev}${batch.pass ? `&p=${batch.pass}` : ''}`) }));
   void exactLinePlace(anchor, pages).catch(() => null).then((stage) => {
@@ -4700,15 +4726,22 @@ function tryCommitShipWaveBatch(batch) {
     if (usesCanonicalSurface()) requestCanonicalDisplay({ residentImpossible: true });
     return;
   }
+  // (the report of a later key came while its pictures loaded: passedShipWaveShowable)
+  const passed = Boolean(batch) && Number(appliedSrcRev) > batch.srcRev;
   if (!batch || shipWaveBatch !== batch || batch.documentEpoch !== documentReset.adoptedEpoch ||
       Date.now() >= batch.deadlineAt ||
-      Number(appliedSrcRev) !== batch.srcRev || batch.expected.size !== batch.pages.size) {
+      (Number(appliedSrcRev) !== batch.srcRev && !(passed && passedShipWaveShowable())) ||
+      batch.expected.size !== batch.pages.size) {
     if (batch && Date.now() >= batch.deadlineAt) cancelShipWaveBatch(batch);
     return;
   }
   for (const [page, entry] of batch.expected) {
     if (!entry.page?.isConnected || entry.page.dataset.canonWanted !== entry.src ||
         typeof entry.apply !== 'function' || !batch.pages.has(page)) return;
+  }
+  if (passed && [...batch.expected.values()].some((entry) => !pageShowsOlderThan(entry.page, batch.srcRev))) {
+    cancelShipWaveBatch(batch);
+    return;
   }
   // All pages were fetched and decoded off-DOM. One synchronous loop makes
   // the affected set visible as a single renderer transaction.
@@ -4727,8 +4760,10 @@ function tryCommitShipWaveBatch(batch) {
   for (const [page] of committed) updateCanonState(page);
   restoreCanonicalViewAnchor(viewAnchor, batch.viewStage ?? null);
   directEditClickEpoch++;
-  fulfillCanonicalDisplay();
+  // (a passed wave is not the paper of the applied text: what was asked for is still owed)
+  if (!passed) fulfillCanonicalDisplay();
   updateBadge();
+  if (passed) return;
   // A DOM mutation is not yet a painted frame.  Report the certificate only
   // after two animation frames so the measurement is a conservative upper
   // bound for what the user actually saw, not merely JavaScript completion.
@@ -12477,7 +12512,9 @@ function receivePreviewEvent(msg) {
         heldShipWave = msg;
         return;
       }
-      if (Number(msg.srcRev) !== Number(appliedSrcRev)) return;
+      const passed = Number(msg.srcRev) < Number(appliedSrcRev);
+      // (a wave of a newer revision already loading is not given up for it)
+      if (passed && (!passedShipWaveShowable() || shipWaveBatch?.srcRev >= Number(msg.srcRev))) return;
       if (embeddedHost && shippingPresentationBlocked()) {
         // Shipping pages are read-only exact pixels. They may replace a
         // code-edit preview, but never an opening/active PDF editor surface.
@@ -12495,6 +12532,16 @@ function receivePreviewEvent(msg) {
         const rect = div.getBoundingClientRect();
         return rect.bottom > viewport.top && rect.top < viewport.bottom;
       }));
+      if (passed) {
+        // only the pages in sight that it brings closer to the applied text
+        for (const page of [...pages]) {
+          if (!pageShowsOlderThan(pageDivs.get(page), Number(msg.srcRev)) ||
+              shipPages.get(page)?.srcRev >= Number(msg.srcRev)) pages.delete(page);
+        }
+        allPages.clear();
+        for (const page of pages) allPages.add(page);
+        if (!pages.size) return;
+      }
       const key = `${msg.gen}:${msg.srcRev}:${msg.deadlineAt}`;
       const batch = {
         key,
