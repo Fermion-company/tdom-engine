@@ -559,6 +559,12 @@ export function makeShippingChain(engine, queueShipBoot) {
       engine.onShipRepaginated?.(engine.srcRev);
     }
   };
+  // (page numbers a replay moved and the chain took for its own: the next
+  // compile of that revision starts from them)
+  chain.onRebased = ({ gen, outputs }) => {
+    const rev = engine.shipGenRev.get(gen);
+    if (chain === engine.shipping && rev !== undefined) engine.canonical?.noteOutputsMoved?.(rev, outputs, false);
+  };
   chain.retryState = engine.shipRetry;
   chain.onBaselineOutcome = (event) => {
     settleShippingBaseline(engine, chain, event, queueShipBoot, () => {

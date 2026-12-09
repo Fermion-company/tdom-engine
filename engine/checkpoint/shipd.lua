@@ -193,12 +193,32 @@ local function release_private_input(prepared)
   if prepared.all then fk.close_read_fds() else fk.close_fd(prepared.one) end
 end
 
+-- The contents files (.toc, .lof, .lot) this replay reads ahead of it are
+-- the ones the orchestrator names: those of the run its outputs are now
+-- compared with (ShippingChain #rebaseOnMoved), where a heading has moved to
+-- another page since the copies this checkpoint stands on were written. A
+-- file this process already writes (its \@starttoc lies behind) is left
+-- alone: nothing reads it again.
+local function take_contents(dir, mappings, from, exts)
+  if not from or not from:match('^ship%-g%d+%-root%-from%-%d+$') then return end
+  local writing = {}
+  for _, mapping in ipairs(mappings) do
+    if mapping.cloned then writing[mapping.ext] = true end
+  end
+  for ext in (exts or ''):gmatch('%a+') do
+    if (ext == 'toc' or ext == 'lof' or ext == 'lot') and not writing[ext] then
+      copy_file(WORKDIR .. '/' .. from .. '/driver-ship.' .. ext, dir .. '/driver-ship.' .. ext)
+    end
+  end
+end
+
 local function wait_as_checkpoint()
   fk.set_interactive(0)
   while true do
     local line = conn:receive('*l')
     if not line then fk._exit(0) end
-    local cmd, a, stride, target, changed, meets = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
+    local cmd, a, stride, target, changed, meets, contents_dir, contents_exts =
+      line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
     if cmd == 'DIE' then
       fk._exit(0)
     elseif cmd == 'RESUME' then
@@ -214,6 +234,7 @@ local function wait_as_checkpoint()
         fk.set_interactive(1)
         adopt_private_input(prepared_input)
         adopt_branch(resume_dir, branch)
+        take_contents(resume_dir, branch, contents_dir, contents_exts)
         GEN = resume_gen
         REPLAY_FROM = PAGE
         REPLAY_STRIDE = math.max(0, tonumber(stride) or 1)
@@ -279,6 +300,22 @@ end
 function tdom_ship_posread(id)
   if ROLE == 'pager' or ROLE == 'joiner' or not id or id == '' or id:find('%s') then return end
   send('SPOS ' .. id .. '\n')
+end
+
+-- A contents file is about to be read (\@input, or a file hook): the pages
+-- set from here on show the page numbers it holds. The orchestrator learns
+-- in which unit each one is read, and replays from before that unit when
+-- the page numbers have moved (ShippingChain #startContentsPass).
+function tdom_ship_input(name)
+  if ROLE == 'pager' or ROLE == 'joiner' or not name then return end
+  local ext = name:match('^%.?/?driver%-ship%.(%a+)$')
+  if ext == 'toc' or ext == 'lof' or ext == 'lot' then
+    send('SCONT ' .. ext .. ' ' .. NLINE .. '\n')
+  end
+end
+
+function tdom_ship_untracked()
+  send('SCONTX\n')
 end
 
 -- The page of a label was read. A label's page moves whenever the text

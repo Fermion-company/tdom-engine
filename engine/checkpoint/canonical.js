@@ -1172,10 +1172,14 @@ export class CanonicalRenderer {
   // replay wrote are what the first pass of this compile would find: placed
   // as its seed, they save that pass. The compile still reruns until the
   // aux family stops changing.
-  noteOutputsMoved(rev, outputs) {
+  // `due` false: the chain set the pages that read those outputs again
+  // itself (ShippingChain #rebaseOnMoved) and goes on showing exact pages;
+  // the compile is no more urgent than any other, and only starts from
+  // what the replay wrote.
+  noteOutputsMoved(rev, outputs, due = true) {
     const job = this.pendingJob;
     if (!job || job.rev !== rev || job.inputEpoch !== this.inputEpoch) return;
-    job.repaginated = true;
+    if (due) job.repaginated = true;
     const seeds = this.last?.seedFiles;
     if (!outputs || !seeds || !pageNumberOutputsChange(outputs.before, outputs.after) ||
         Object.keys(outputs.before).some((ext) => seeds[ext] !== outputs.before[ext])) return;

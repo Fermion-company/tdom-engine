@@ -198,6 +198,9 @@ export function includeDirectories(source) {
 // until every bracket argument a control word opened is closed again. A
 // bracket that stays open that long is literal text (verbatim), not an
 // argument, and must not fold the rest of the body into one unit.
+// (a saved TikZ position, as pgf writes it to the .aux)
+const AUX_MARK = /^\\pgfsyspdfmark \{([^{}\s]+)\}\{-?\d+\}\{-?\d+\}$/;
+
 /**
  * The contents file a line of an .aux is an entry for: `toc` for
  * \@writefile{toc}{...} when that one command is the whole line, else null.
@@ -304,6 +307,7 @@ export class ShippingChain {
     this.onShip = null; // callback({page, nline, gen})
     this.onPaged = null; // callback({page, gen, pdf}) — pixels ready
     this.onWave = null; // callback({pages, gen, fromPage, elapsedMs}) — closure-ready set
+    this.onRebased = null; // callback({gen, outputs}): page numbers a replay moved are the chain's own now
     this.onLabel = null; // callback({key, val, page})
     this.onDone = null; // callback({pages, gen})
     this.onWaveOutcome = null; // callback({gen, outcome, reason, elapsedMs})
@@ -318,6 +322,7 @@ export class ShippingChain {
     this.baselinePages = null;
     this.baselineManifest = null;
     this.baselineOpened = null; // names the baseline run opened for writing (null: not known)
+    this.#resetContents();
     this.seedTimes = new Map();
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
@@ -497,6 +502,17 @@ export class ShippingChain {
         else this.#dropOvertaken();
       }
       if (peer === this.plant?.root) this.#stopPlant();
+      if (peer === this.pass?.joiner) {
+        this.pass.joiner = null;
+        this.#settlePass(peer);
+      } else if (peer === this.pass?.root) {
+        // (gone without meeting the run on display: at the end of the
+        // document when no boundary lies behind the files it read)
+        this.pass.root = null;
+        if (this.pass.joiner || this.pass.settling) { /* ends where that process stands */ }
+        else if (peer.sentEnd) this.#settlePassEnd();
+        else this.#failPass();
+      }
       if (peer === this.lateRoot) {
         this.lateRoot = null;
         if (peer.gen === this.gen) {
@@ -553,6 +569,10 @@ export class ShippingChain {
           this.overtaken.joiner = peer;
           return;
         }
+        if (this.pass && peer.gen === this.pass.gen && !this.pass.joiner) {
+          this.pass.joiner = peer;
+          return;
+        }
         // the replay met the displayed run and this child is ending the
         // job there; the replay itself reads on behind everything else
         if (peer.gen !== this.gen || this.wavePublishedGen === this.gen || this.joiner) {
@@ -573,6 +593,11 @@ export class ShippingChain {
         this.starting.delete(peer.gen);
         if (this.overtaken && peer.gen === this.overtaken.gen && !this.overtaken.root) {
           this.overtaken.root = peer;
+          return;
+        }
+        // (the pages that read the contents files, set again: #startContentsPass)
+        if (this.pass && peer.gen === this.pass.gen) {
+          this.pass.root = peer;
           return;
         }
         // (a replay for the reader's page: unchanged source, behind everything)
@@ -629,6 +654,15 @@ export class ShippingChain {
           return;
         }
         peer.outputDir = path.join(this.workDir, `ship-g${peer.gen}-ck${peer.idx}`);
+        // (it holds pages that read contents files replaced since)
+        peer.old = !!this.contentsStale && this.oldGens.has(peer.gen) &&
+          this.#nlineAt(peer.idx) >= this.contentsStale.first;
+        const layer = this.contentsLayer;
+        if (peer.old && layer && peer.idx >= layer.from && peer.idx < layer.upTo) {
+          // (inside the pages set again since: nothing is replayed from there)
+          this.#stopPeers([peer]);
+          return;
+        }
         const previous = this.checkpoints.get(peer.idx);
         if (previous?.alive && previous.gen > peer.gen) {
           peer.send('DIE\n');
@@ -661,12 +695,22 @@ export class ShippingChain {
     if (kind === 'SNEED') {
       // (an overtaken replay reads the text it was started for)
       const overtaken = peer === this.overtaken?.root ? this.overtaken : null;
-      if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root && !overtaken) {
+      if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root && !overtaken &&
+          peer !== this.pass?.root) {
         peer.send('DIE\n');
         return;
       }
       const lines = overtaken ? overtaken.lines : this.lines;
       const n = Number(parts[1]); // 1-based line wanted
+      if (peer === this.pass?.root) {
+        // (it has come to a unit edited since it started: the run it was
+        // to meet is no longer the one on display there; started again later)
+        if (n >= this.pass.editedFrom) {
+          this.#dropPass();
+          return;
+        }
+        this.pass.served = n;
+      }
       if (n <= lines.length) {
         const body = Buffer.from(lines[n - 1] ?? '', 'utf8');
         // The final unit is our fixed \end{document}. A normal source run
@@ -702,6 +746,12 @@ export class ShippingChain {
         });
         return;
       }
+      if (this.pass?.gen === gen) {
+        this.pass.ships.push({
+          page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null, held: parts[6] ?? null,
+        });
+        return;
+      }
       if (gen !== this.gen) return; // a superseded lineage's late report
       const shippedAt = Date.now();
       this.ships.push({
@@ -728,6 +778,7 @@ export class ShippingChain {
     }
     if (kind === 'SPOS') {
       if (parts[1]) this.positionReads.add(parts[1]);
+      if (this.driftedMarks.has(parts[1])) this.#breakLineage();
       return;
     }
     if (kind === 'SPG' || kind === 'SPGM') {
@@ -735,16 +786,38 @@ export class ShippingChain {
       if (name === undefined) return;
       if (kind === 'SPG') this.pageReads.add(name);
       else this.pageWatched.delete(name);
+      if (this.driftedPages.has(name)) this.#breakLineage();
       return;
     }
     if (kind === 'SPGN') {
       // (the control sequence cleveref read: r@<name>@cref)
       const csname = Buffer.from(parts[1] ?? '', 'hex').toString('utf8');
       if (csname.startsWith('r@')) this.pageReads.add(csname.slice(2));
+      if (this.driftedPages.has(csname.slice(2))) this.#breakLineage();
       return;
     }
     if (kind === 'SPGC') {
       this.crefPagesWatched = true;
+      return;
+    }
+    if (kind === 'SCONTX') {
+      // (a package reads the contents files by a route that does not report)
+      for (const ext of ['toc', 'lof', 'lot']) this.contentsUntracked.add(ext);
+      return;
+    }
+    if (kind === 'SCONT') {
+      // (a contents file is read in this unit: shipd.lua tdom_ship_input)
+      const ext = parts[1];
+      const unit = Number(parts[2]);
+      if (!/^(?:toc|lof|lot)$/.test(ext) || !Number.isInteger(unit)) return;
+      const reads = this.contentsReads.get(ext);
+      if (reads) {
+        reads.first = Math.min(reads.first, unit);
+        reads.last = Math.max(reads.last, unit);
+      } else {
+        this.contentsReads.set(ext, { first: unit, last: unit });
+      }
+      if (peer.gen === 0 && peer.role === 'root') this.bootContentsReads.set(ext, (this.bootContentsReads.get(ext) ?? 0) + 1);
       return;
     }
     if (kind === 'SPDFROOT') {
@@ -828,7 +901,7 @@ export class ShippingChain {
         if (!statSync(file).isFile()) continue;
         const part = readFileSync(file);
         if (!part.length) continue;
-        const whole = readFileSync(path.join(this.workDir, name));
+        const whole = readFileSync(path.join(this.baselineDir, name));
         if (whole.length >= part.length && whole.compare(part, 0, part.length, 0, part.length) === 0) continue;
         if (name !== 'driver-ship.aux' ||
             !this.#auxDriftUnread(whole.toString('utf8'), part.toString('utf8'), true)) return false;
@@ -877,7 +950,7 @@ export class ShippingChain {
    * extension; null otherwise): the passes of the compile that now owns the
    * revision start from them (CanonicalRenderer#noteOutputsMoved).
    */
-  #movedPageNumbers(manifest) {
+  #movedPageNumbers(manifest, dir = this.rootOutputDir) {
     const base = this.baselineManifest ?? {};
     const before = {};
     const after = {};
@@ -887,8 +960,8 @@ export class ShippingChain {
         if (base[name] === manifest[name]) continue;
         const ext = /^driver-ship\.(aux|toc|lof|lot)$/.exec(name)?.[1];
         if (!ext || !base[name] || !manifest[name]) return null;
-        const certified = path.join(this.workDir, name);
-        const written = path.join(this.rootOutputDir, name);
+        const certified = path.join(this.baselineDir, name);
+        const written = path.join(dir, name);
         if (statSync(certified).size > 1024 * 1024 || statSync(written).size > 1024 * 1024) return null;
         before[ext] = readFileSync(certified, 'utf8');
         after[ext] = readFileSync(written, 'utf8');
@@ -944,7 +1017,7 @@ export class ShippingChain {
    *   page changes the page in its \newlabel line; \ref and \eqref read
    *   the value beside it.
    */
-  #auxDriftUnread(beforeText, afterText, partial = false) {
+  #auxDriftUnread(beforeText, afterText, partial = false, moving = null) {
     const opened = this.baselineOpened;
     const unopened = (line) => {
       const ext = contentsEntryFile(line);
@@ -956,12 +1029,15 @@ export class ShippingChain {
       // (whole lines only: a replay that ended has closed its files)
       if (after.pop() !== '' || after.length > before.length) return false;
     } else if (before.length !== after.length) return false;
-    const MARK = /^\\pgfsyspdfmark \{([^{}\s]+)\}\{-?\d+\}\{-?\d+\}$/;
     for (let index = 0; index < after.length; index++) {
       if (before[index] === after[index]) continue;
-      const was = MARK.exec(before[index]);
-      const now = MARK.exec(after[index]);
+      const was = AUX_MARK.exec(before[index]);
+      const now = AUX_MARK.exec(after[index]);
       if (was && now && was[1] === now[1] && !this.positionReads.has(was[1])) continue;
+      // (an entry of a contents file whose readers are set again from the
+      // new file: #rebaseOnMoved, which has found the page alone to differ)
+      const file = moving ? contentsEntryFile(before[index]) : null;
+      if (file !== null && moving.has(file) && contentsEntryFile(after[index]) === file) continue;
       if (!this.#pageDriftUnread(before[index], after[index])) return false;
     }
     return true;
@@ -1019,15 +1095,18 @@ export class ShippingChain {
       this.#reportWaveOutcome('rejected', this.lastRejectReason, pagination);
       return;
     }
-    if (this.gen !== 0 &&
-        JSON.stringify(manifest) !== JSON.stringify(this.baselineManifest) &&
-        !this.#onlyUnreadDrift(manifest)) {
+    // (page numbers alone, in files whose readers can be set again: the
+    // run's outputs become the ones compared with, #rebaseOnMoved)
+    if (this.gen !== 0 && (this.lineageBroken ||
+        (JSON.stringify(manifest) !== JSON.stringify(this.baselineManifest) &&
+          !this.#onlyUnreadDrift(manifest) && !this.#rebaseOnMoved(manifest)))) {
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       this.lastRejectReason = 'output-manifest-changed';
       this.wavePublishedGen = this.gen; // fail closed for this generation
       if (joined) joined.settled = true;
-      this.#reportWaveOutcome('rejected', this.lastRejectReason, null, this.#movedPageNumbers(manifest));
+      this.#reportWaveOutcome('rejected', this.lastRejectReason, null,
+        this.lineageBroken ? null : this.#movedPageNumbers(manifest));
       return;
     }
     const expected = [];
@@ -1069,6 +1148,7 @@ export class ShippingChain {
         } catch {
           this.baselineAux = null;
         }
+        this.#checkContentsReads();
         this.publishedPdf = completePdf;
         const pdfHash = createHash('sha256').update(readFileSync(completePdf)).digest('hex');
         const manifestHash = createHash('sha256')
@@ -1108,12 +1188,14 @@ export class ShippingChain {
         : null;
       this.#displayChanges();
       this.publishedPdf = completePdf;
-      this.prefixLayers = [];
+      this.prefixLayers = this.#contentsOver();
+      this.#contentsSetBy(this.gen, Infinity);
       this.#certifyBoundaries();
       this.#displayComplete();
       this.#sweepSoon();
       if (met && !overdue.length) {
         this.onSettled?.({ gen: validatingGen, elapsedMs, repainted: false });
+        this.#startContentsPass();
         return;
       }
       if (met) this.wavePass++;
@@ -1131,6 +1213,7 @@ export class ShippingChain {
         ...(met && { pass: this.wavePass }),
       });
       if (met) this.onSettled?.({ gen: validatingGen, elapsedMs, repainted: true });
+      this.#startContentsPass();
     });
   }
 
@@ -1153,7 +1236,8 @@ export class ShippingChain {
   #settleJoiner(peer) {
     const gen = peer.gen;
     const page = peer.idx;
-    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null) return false;
+    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null ||
+        this.lineageBroken) return false;
     const here = this.ships.find((ship) => ship.gen === gen && ship.page === page);
     const there = this.displayed.get(page);
     if (!here || !there?.state || here.nline !== there.nline || here.state !== there.state ||
@@ -1185,7 +1269,12 @@ export class ShippingChain {
       this.waveDeadlineTimer = null;
       this.joined = { gen, page, settled: false };
       this.#displayChanges();
-      this.prefixLayers = [{ pdf, upTo: page }, ...this.prefixLayers.filter((layer) => layer.upTo > page)];
+      this.prefixLayers = [
+        ...this.#contentsOver(),
+        { pdf, upTo: page },
+        ...this.prefixLayers.filter((layer) => layer.upTo > page),
+      ];
+      this.#contentsSetBy(gen, this.ships.find((ship) => ship.page === page)?.nline ?? 0);
       for (const ship of this.ships) {
         if (ship.page <= page) this.displayed.set(ship.page, ship);
       }
@@ -1206,6 +1295,7 @@ export class ShippingChain {
       });
       this.shownMs = Date.now() - this.nextStartsAt;
       this.#readOnWhenQuiet(gen, page);
+      this.#startContentsPass();
     });
     return true;
   }
@@ -1270,6 +1360,8 @@ export class ShippingChain {
       displayed: this.displayed,
       publishedPdf: this.publishedPdf,
       prefixLayers: [...this.prefixLayers],
+      // (its pages that read contents files replaced since: #contentsOver)
+      contents: this.#contentsOver(gen),
       epoch: this.displayEpoch,
       changedLast: this.displayedChangedLast,
       changedAfter: changedNow, // last unit edited since its text
@@ -1327,7 +1419,8 @@ export class ShippingChain {
         if (ship.page <= page) displayed.set(ship.page, ship);
       }
       this.#leaveRun(run.gen, displayed, run.publishedPdf,
-        [{ pdf, upTo: page }, ...run.prefixLayers.filter((layer) => layer.upTo > page)], run.changedAfter);
+        [...run.contents, { pdf, upTo: page }, ...run.prefixLayers.filter((layer) => layer.upTo > page)],
+        run.changedAfter);
       if (!run.late && elapsedMs < this.waveCutoffMs()) this.#showOvertaken(run, pdf, page, elapsedMs, page);
     };
     if (validated !== null) show(validated);
@@ -1360,7 +1453,7 @@ export class ShippingChain {
       this.#dropOvertaken();
       if (!valid || run.epoch !== this.displayEpoch) return;
       this.#leaveRun(run.gen, new Map([...run.prefixShips, ...run.ships].map((ship) => [ship.page, ship])),
-        pdf, [], run.changedAfter);
+        pdf, [...run.contents], run.changedAfter);
       if (!run.late && elapsedMs < this.waveCutoffMs()) this.#showOvertaken(run, pdf, pageCount, elapsedMs);
     });
   }
@@ -1451,7 +1544,7 @@ export class ShippingChain {
   /** The PDF a page on display comes from. */
   pdfOfPage(page) {
     for (const layer of this.prefixLayers) {
-      if (page <= layer.upTo) return layer.pdf;
+      if (page <= layer.upTo && page >= (layer.from ?? 1)) return layer.pdf;
     }
     return this.publishedPdf ?? this.pagePdf.get(page);
   }
@@ -1477,16 +1570,21 @@ export class ShippingChain {
       const hold = (file) => { if (file) keep.add(path.basename(path.dirname(file))); };
       hold(this.publishedPdf);
       hold(this.overtakenShown?.pdf);
+      hold(this.contentsLayer?.pdf);
+      // (the run whose outputs every later one is compared with)
+      if (this.baselineDir !== this.workDir) keep.add(path.basename(this.baselineDir));
       for (const layer of this.prefixLayers) hold(layer.pdf);
       // (the run an overtaken replay was told of, and the run one left)
       for (const run of [this.overtaken, this.candidate]) {
         hold(run?.publishedPdf);
-        for (const layer of run?.prefixLayers ?? []) hold(layer.pdf);
+        for (const layer of [...(run?.prefixLayers ?? []), ...(run?.contents ?? [])]) hold(layer.pdf);
       }
       for (const peer of this.checkpoints.values()) {
         if (peer.alive && peer.outputDir) keep.add(path.basename(peer.outputDir));
       }
-      const running = new Set([this.gen, this.lateGen, this.plant?.gen, this.overtaken?.gen, ...this.starting]);
+      const running = new Set([
+        this.gen, this.lateGen, this.plant?.gen, this.overtaken?.gen, this.pass?.gen, ...this.starting,
+      ]);
       let names = [];
       try { names = readdirSync(this.workDir); } catch { /* being removed */ }
       for (const name of names) {
@@ -1682,6 +1780,15 @@ export class ShippingChain {
         "\\expandafter\\csstring\\csname r@#1@cref\\endcsname}')}\\TDOMshipcpgetref{#1}{#2}}" +
         '\\directlua{tdom_ship_pgcref()}\\fi'
     );
+    // report every read of a contents file (shipd.lua: tdom_ship_input).
+    // \@starttoc and its like read through \@input; a class that reads
+    // through \input runs the file hooks. etoc reads the .toc with \read.
+    L.push("\\let\\TDOMshipinput\\@input" +
+      "\\def\\@input#1{\\directlua{tdom_ship_input('\\luaescapestring{#1}')}\\TDOMshipinput{#1}}");
+    for (const ext of ['toc', 'lof', 'lot']) {
+      L.push(`\\AddToHook{file/driver-ship.${ext}/before}{\\directlua{tdom_ship_input('driver-ship.${ext}')}}`);
+    }
+    L.push('\\ifcsname ver@etoc.sty\\endcsname\\directlua{tdom_ship_untracked()}\\fi');
     if (!hasCanonicalAux) {
       for (const [key, val] of labelSeed ?? []) {
         if (key.startsWith('cite:')) {
@@ -1760,6 +1867,8 @@ export class ShippingChain {
     this.lateGen = -1;
     this.baselineManifest = null;
     this.baselineOpened = null;
+    this.#dropPass();
+    this.#resetContents();
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
     this.waveStartedAt = Date.now();
@@ -1903,6 +2012,11 @@ export class ShippingChain {
       this.lastRejectReason = 'baseline-not-certified';
       return { mode: 'reboot-needed', reason: 'baseline-not-certified' };
     }
+    if (this.lineageBroken) {
+      // (pages were set from values the outputs have left: #breakLineage)
+      this.lastRejectReason = 'outputs-left-baseline';
+      return { mode: 'reboot-needed', reason: 'outputs-left-baseline' };
+    }
     const rootChanged = this.source !== newSource;
     const dependencyContent = (state) => JSON.stringify((state?.dependencies ?? [])
       .map((entry) => [entry.projectPath, entry.hash]));
@@ -1978,6 +2092,7 @@ export class ShippingChain {
       }
     }
     if (!best) return { mode: 'reboot-needed', firstChanged };
+    const bestOld = !!this.checkpoints.get(best.page)?.old;
     // The last certified boundary before every edit since that run: this
     // replay passes it again, and leaves a process waiting there.
     this.certifiedBefore = Math.min(this.certifiedBefore, firstChanged);
@@ -1993,6 +2108,12 @@ export class ShippingChain {
         this.lastRejectReason = 'dependency-mirror-failed';
         return { mode: 'reboot-needed', reason: 'dependency-mirror-failed' };
       }
+    }
+    // A contents pass reads on while the text it has still to read is the
+    // one it started with (SNEED stops it at the first unit edited since).
+    if (this.pass) {
+      if (dependencyUnit !== null || inputStage || this.pass.served >= firstChanged) this.#dropPass();
+      else this.pass.editedFrom = Math.min(this.pass.editedFrom, firstChanged);
     }
     // kill everything in the stale tail
     clearTimeout(this.waveDeadlineTimer);
@@ -2043,6 +2164,10 @@ export class ShippingChain {
       left.changedAfter = Math.max(left.changedAfter, lastChanged);
       this.#standOn(left);
     }
+    // (a replay from before the pages that read the contents files sets
+    // them itself, from the files of now, and every process after it is
+    // its own: none is left for the layer to stand over)
+    if (!bestOld) this.contentsLayer = null;
     if (inputStage) {
       try {
         this.#commitInputStage(inputStage);
@@ -2071,6 +2196,7 @@ export class ShippingChain {
     }
     this.displayedChangedLast = Math.max(this.displayedChangedLast, lastChanged);
     this.gen++;
+    if (bestOld) this.oldGens.add(this.gen);
     this.#sweepSoon();
     this.frontier = frontierPage ? { page: frontierPage, gen: this.gen, state: 'pending' } : null;
     this.ships = this.ships.filter((s) => s.page <= best.page);
@@ -2106,7 +2232,8 @@ export class ShippingChain {
       }
     }
     this.starting.add(this.gen);
-    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}\n`);
+    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}` +
+      `${this.#contentsFor(best.nline ?? 0)}\n`);
     const cutoffMs = this.waveCutoffMs();
     const deadlineGen = this.gen;
     this.waveDeadlineTimer = setTimeout(() => {
@@ -2290,7 +2417,7 @@ export class ShippingChain {
   }
 
   #plantable() {
-    return !(this.disposed || this.err || !this.done || this.lateRoot ||
+    return !(this.disposed || this.err || !this.done || this.lateRoot || this.lineageBroken ||
       this.waveDeadlineTimer || this.baselinePages === null || this.certifiedBefore !== Infinity ||
       this.ships.length !== this.baselinePages);
   }
@@ -2316,10 +2443,11 @@ export class ShippingChain {
     if (base < 0) return false;
     this.#sweepSoon();
     const gen = ++this.plantSeq;
+    if (this.checkpoints.get(base).old) this.oldGens.add(gen);
     this.plant = { gen, page, root: null, unit: firstUnit };
     this.frontier = { page, gen, state: 'pending' };
     this.starting.add(gen);
-    this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page}\n`);
+    this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page} 0 -${this.#contentsFor(this.#nlineAt(base))}\n`);
     return true;
   }
 
@@ -2359,9 +2487,9 @@ export class ShippingChain {
    * boundaries are the certified ones of the source now. */
   #settleLateWave() {
     const manifest = this.#outputManifest(this.rootOutputDir);
-    const sound = this.ships.length === this.baselinePages && (
+    const sound = !this.lineageBroken && this.ships.length === this.baselinePages && (
       JSON.stringify(manifest) === JSON.stringify(this.baselineManifest) ||
-      this.#onlyUnreadDrift(manifest));
+      this.#onlyUnreadDrift(manifest) || this.#rebaseOnMoved(manifest));
     if (!sound) {
       // (refused for being late when the deadline passed; what the replay
       // wrote is known only now)
@@ -2387,8 +2515,352 @@ export class ShippingChain {
    * sound and too late to be shown (`pdf`: its complete PDF, validated). */
   #leaveCompleteRun(pdf) {
     if (!this.rejoin || !this.privatePdf || !this.publishedPdf) return;
-    this.#leaveRun(this.gen, new Map(this.ships.map((ship) => [ship.page, ship])), pdf, [], 0,
-      this.wavePapersPdf === pdf ? this.wavePapers : null);
+    this.#leaveRun(this.gen, new Map(this.ships.map((ship) => [ship.page, ship])), pdf,
+      this.#contentsOver(), 0, this.wavePapersPdf === pdf ? this.wavePapers : null);
+  }
+
+  #resetContents() {
+    // The run whose outputs a replay's are compared with: the boot run,
+    // until a replay moved page numbers alone (#rebaseOnMoved).
+    this.baselineDir = this.workDir;
+    this.rebases = 0;
+    // The units in which the document reads its contents files, by
+    // extension ({ first, last }), as its runs reported them (SCONT); how
+    // often the boot run did; the files read by a route that does not report.
+    this.contentsReads = new Map();
+    this.bootContentsReads = new Map();
+    this.contentsUntracked = new Set();
+    // Labels and TikZ positions whose line in the .aux has left the value
+    // the processes hold (read at \begin{document} of the boot run): the
+    // pages are sound while nothing reads them.
+    this.driftedPages = new Set();
+    this.driftedMarks = new Set();
+    // The units that read a contents file replaced since the chain
+    // started ({ first, last }), and the generations whose processes read
+    // them before: what those hold of these pages is the files of then.
+    this.contentsStale = null;
+    this.oldGens = new Set();
+    this.contentsOwed = null; // { first, last }: units whose pages on display are still those
+    this.contentsLayer = null; // { pdf, from, upTo }: those pages, set from the files of now
+    this.contentsPasses = { started: 0, landed: 0 };
+    this.pass = null; // the replay setting them (#startContentsPass)
+    this.lineageBroken = false;
+  }
+
+  /** Every time the boot run opened a contents file it said so (SCONT): the
+   * log names each file TeX opened. A file read more often than reported is
+   * read by a route the report does not see, and stays as the boot run
+   * found it (#rebaseOnMoved refuses). */
+  #checkContentsReads() {
+    let log = null;
+    try {
+      log = readFileSync(path.join(this.workDir, 'driver-ship.log'), 'latin1').replace(/\r?\n/g, '');
+    } catch { /* not known: nothing is taken as reported */ }
+    for (const ext of ['toc', 'lof', 'lot']) {
+      const opened = log === null
+        ? -1
+        : (log.match(new RegExp(`\\((?:[^()\\s]*/)?driver-ship\\.${ext}(?![A-Za-z0-9])`, 'g')) ?? []).length;
+      if (opened !== (this.bootContentsReads.get(ext) ?? 0)) this.contentsUntracked.add(ext);
+    }
+  }
+
+  /** The unit a process waiting at `page` stood in. */
+  #nlineAt(page) {
+    if (page === 0) return 0;
+    return this.certifiedBoundaries.get(page) ?? this.ships.find((ship) => ship.page === page)?.nline ?? Infinity;
+  }
+
+  /** What a replay forked in unit `nline` is told of the contents files it
+   * has still to read: the ones of the run the outputs are compared with
+   * now (shipd.lua take_contents), where that is no longer the boot run. */
+  #contentsFor(nline) {
+    if (this.baselineDir === this.workDir) return '';
+    const exts = [...this.contentsReads].filter(([, reads]) => nline < reads.first).map(([ext]) => ext);
+    return exts.length ? ` ${path.basename(this.baselineDir)} ${exts.join(',')}` : '';
+  }
+
+  /** A generation whose processes read the contents files before they were
+   * replaced holds those pages as the files of then set them: they are
+   * shown from the pass that set them again. (A generation forked before
+   * the first of them reads the files of now: #contentsFor.) */
+  #contentsOver(gen = this.gen) {
+    return this.contentsLayer && this.oldGens.has(gen) ? [this.contentsLayer] : [];
+  }
+
+  /** Generation `gen` is on display up to unit `nline`: where it read the
+   * contents files itself, from the files of now, nothing is owed. */
+  #contentsSetBy(gen, nline) {
+    if (!this.contentsOwed || this.oldGens.has(gen) || nline <= this.contentsOwed.last) return;
+    this.contentsOwed = null;
+    this.#dropPass();
+  }
+
+  /**
+   * A complete replay wrote other page numbers than the run it is compared
+   * with, and nothing else: a heading, figure or table went to another
+   * page, and its entry in a contents file the document reads changed. The
+   * replay's own pages are those of its text; the pages that read the file
+   * are not, and they alone are set again (#startContentsPass) instead of
+   * the whole document being compiled. From here on the replay's outputs
+   * are the ones every run is compared with.
+   *
+   * Refused, and the wave with it, when the document reads the file where
+   * no process stands before it or by a route that does not report, when
+   * a label or TikZ position that moved has been read, or when pages have
+   * sizes of their own.
+   */
+  #rebaseOnMoved(manifest, dir = this.rootOutputDir) {
+    if (this.lineageBroken || !this.rejoin || !this.privatePdf || this.displayedPapers ||
+        typeof this.baselineAux !== 'string' || !this.checkpoints.get(0)?.alive) return false;
+    const moved = this.#movedPageNumbers(manifest, dir);
+    if (!moved || typeof moved.after.aux !== 'string') return false;
+    const exts = Object.keys(moved.after).filter((ext) => ext !== 'aux');
+    let first = Infinity;
+    let last = 0;
+    for (const ext of exts) {
+      const reads = this.contentsReads.get(ext);
+      if (!reads || reads.first < 1 || this.contentsUntracked.has(ext)) return false;
+      first = Math.min(first, reads.first);
+      last = Math.max(last, reads.last);
+    }
+    if (!exts.length || !this.#auxDriftUnread(this.baselineAux, moved.after.aux, false, new Set(exts))) return false;
+    const before = this.baselineAux.split('\n');
+    const after = moved.after.aux.split('\n');
+    for (let index = 0; index < before.length; index++) {
+      if (before[index] === after[index]) continue;
+      const mark = AUX_MARK.exec(before[index]);
+      if (mark) this.driftedMarks.add(mark[1]);
+      const label = labelPageParts(before[index]);
+      if (label) this.driftedPages.add(label.name);
+    }
+    this.#dropPass();
+    this.baselineManifest = manifest;
+    this.baselineAux = moved.after.aux;
+    this.baselineDir = dir;
+    this.rebases++;
+    // Every process that read one of these files holds its pages as the
+    // files before set them, and so does every run forked from one.
+    this.contentsStale = {
+      first: Math.min(first, this.contentsStale?.first ?? Infinity),
+      last: Math.max(last, this.contentsStale?.last ?? 0),
+    };
+    for (const [page, peer] of this.checkpoints) {
+      if (this.#nlineAt(page) >= this.contentsStale.first) peer.old = true;
+    }
+    for (const gen of [this.gen, this.overtaken?.gen, this.candidate?.gen, this.plant?.gen, this.frontier?.gen]) {
+      if (gen !== undefined) this.oldGens.add(gen);
+    }
+    this.contentsOwed = { ...this.contentsStale };
+    try { this.onRebased?.({ gen: this.gen, outputs: moved }); } catch { /* a seed for the next compile, no more */ }
+    return true;
+  }
+
+  /**
+   * Set the pages that read the contents files again, from the files of
+   * now: a replay beside the one of the text, forked from the newest
+   * process that has read none of them. It is told to meet the run on
+   * display behind the last unit that reads one; the process ending it
+   * there leaves a PDF of the pages up to that boundary (#settlePass). With
+   * no boundary to meet (the lists stand at the end of the document) it
+   * reads to the end (#settlePassEnd). It reads the text as it stood when
+   * it started and is stopped where a later key changed it (SNEED).
+   */
+  #startContentsPass() {
+    const owed = this.contentsOwed;
+    if (!owed || this.pass || this.disposed || this.lineageBroken || this.baselinePages === null) return;
+    let base = this.checkpoints.get(0)?.alive ? 0 : -1;
+    for (const [page, peer] of this.checkpoints) {
+      if (peer.alive && !peer.old && page > base && this.#nlineAt(page) < owed.first) base = page;
+    }
+    if (base < 0) {
+      this.#breakLineage();
+      return;
+    }
+    const meets = [];
+    for (const [page, ship] of this.displayed) {
+      if (page > base && page < this.baselinePages && ship.nline > owed.last && ship.state && ship.held && ship.content) {
+        meets.push(`${page}:${ship.nline}:${ship.state}:${ship.held}:${ship.content}`);
+      }
+    }
+    const gen = ++this.plantSeq;
+    const pass = {
+      gen,
+      rebase: this.rebases,
+      fromPage: base + 1,
+      last: owed.last,
+      served: 0, // last unit it was given
+      editedFrom: Infinity, // first unit edited since it started
+      ships: [],
+      root: null,
+      joiner: null,
+      settling: false,
+      startedAt: Date.now(),
+      timer: null,
+    };
+    this.pass = pass;
+    this.contentsPasses.started++;
+    this.starting.add(gen);
+    this.checkpoints.get(base).send(
+      `RESUME ${gen} 0 0 ${owed.last} ${meets.join(',') || '-'}${this.#contentsFor(this.#nlineAt(base))}\n`);
+    // Past the time a wave may take, the compile of the whole document is
+    // the faster way to these pages.
+    pass.timer = setTimeout(() => {
+      if (this.pass === pass) this.#failPass();
+    }, this.waveCutoffMs());
+    pass.timer.unref?.();
+  }
+
+  /** The process ending a contents pass where it met the run on display
+   * has gone: its PDF holds the pages up to that boundary. */
+  #settlePass(peer) {
+    const pass = this.pass;
+    if (!pass || pass.settling) return;
+    const page = peer.idx;
+    const here = pass.ships.find((ship) => ship.page === page);
+    const there = this.displayed.get(page);
+    const dir = path.join(this.workDir, `ship-g${pass.gen}-join${page}`);
+    const pdf = path.join(dir, 'driver-ship.pdf');
+    if (this.disposed || pass.rebase !== this.rebases || !here || !there?.state || here.nline !== there.nline ||
+        here.state !== there.state || page >= this.baselinePages || here.nline <= pass.last ||
+        !this.#outputsStartBaseline(dir)) {
+      this.#failPass();
+      return;
+    }
+    pass.settling = true;
+    void this.#validateCompletePdf(pdf, page, false).then((valid) => {
+      if (this.disposed || this.pass !== pass) return;
+      if (valid) this.#landPass(pass, pdf, page);
+      else this.#failPass();
+    });
+  }
+
+  /** A contents pass read to the end of the document: with the page
+   * sequence and every output of the run it is compared with reproduced,
+   * its PDF is the paper from its first page on. */
+  #settlePassEnd() {
+    const pass = this.pass;
+    if (!pass || pass.settling) return;
+    const dir = path.join(this.workDir, `ship-g${pass.gen}-root-from-${pass.fromPage - 1}`);
+    const pdf = path.join(dir, 'driver-ship.pdf');
+    const manifest = this.#outputManifest(dir);
+    if (this.disposed || pass.rebase !== this.rebases ||
+        pass.fromPage - 1 + pass.ships.length !== this.baselinePages ||
+        !pass.ships.every((ship, index) => ship.page === pass.fromPage + index) ||
+        (JSON.stringify(manifest) !== JSON.stringify(this.baselineManifest) && !this.#onlyUnreadDrift(manifest, dir))) {
+      this.#failPass();
+      return;
+    }
+    pass.settling = true;
+    void this.#validateCompletePdf(pdf, this.baselinePages).then((valid) => {
+      if (this.disposed || this.pass !== pass) return;
+      if (valid) this.#landPass(pass, pdf, this.baselinePages);
+      else this.#failPass();
+    });
+  }
+
+  /** The pages `pass.fromPage..upTo` are shown from the pass's PDF: over the
+   * run on display, and over every run forked behind them (#contentsOver). */
+  #landPass(pass, pdf, upTo) {
+    this.pass = null;
+    clearTimeout(pass.timer);
+    this.#stopPeers([pass.joiner, pass.root]); // (the root waits where it met)
+    this.contentsPasses.landed++;
+    // Nothing is replayed from a process inside these pages that holds
+    // them as the files before set them (one after them is shown under
+    // the layer: #contentsOver).
+    const inside = (page, gen) => page >= pass.fromPage && page < upTo && this.oldGens.has(gen);
+    for (const [page, peer] of [...this.checkpoints]) {
+      if (!peer.old || page < pass.fromPage || page >= upTo) continue;
+      this.checkpoints.delete(page);
+      this.#stopPeers([peer]);
+    }
+    if (this.plant && inside(this.plant.page, this.plant.gen)) this.#stopPlant();
+    if (this.frontier && inside(this.frontier.page, this.frontier.gen)) this.frontier = null;
+    const layer = { pdf, from: pass.fromPage, upTo, contents: true };
+    const over = (layers) => [layer, ...layers.filter((other) => !other.contents)];
+    this.contentsLayer = layer;
+    this.contentsOwed = null;
+    this.prefixLayers = over(this.prefixLayers);
+    if (this.candidate) this.candidate.prefixLayers = over(this.candidate.prefixLayers);
+    if (this.overtaken) {
+      this.overtaken.prefixLayers = over(this.overtaken.prefixLayers);
+      if (this.oldGens.has(this.overtaken.gen)) this.overtaken.contents = [layer];
+    }
+    // (what the next replay is told these pages show, and stood in)
+    for (const ship of pass.ships) {
+      if (ship.page > upTo) break;
+      for (const shown of [this.displayed.get(ship.page), this.ships.find((other) => other.page === ship.page)]) {
+        if (shown && shown.nline === ship.nline) {
+          shown.state = ship.state;
+          shown.content = ship.content;
+          shown.held = ship.held;
+        }
+      }
+    }
+    this.#sweepSoon();
+    // (the generation on its way shows them with its own wave)
+    if (this.wavePublishedGen !== this.gen || this.lastRejectReason !== null) return;
+    const changedPages = [];
+    for (let at = layer.from; at <= upTo; at++) changedPages.push(at);
+    this.onWave?.({
+      pages: Array.from({ length: this.baselinePages }, (_, index) => index + 1),
+      changedPages,
+      gen: this.gen,
+      snapshotId: this.acceptedSnapshotId,
+      fromPage: layer.from,
+      elapsedMs: Date.now() - pass.startedAt,
+      acceptedAt: pass.startedAt,
+      deadlineAt: Date.now() + this.visibleCutoffMs(),
+      pass: ++this.wavePass,
+    });
+  }
+
+  #stopPeers(peers) {
+    for (const peer of peers) {
+      if (!peer?.alive) continue;
+      peer.send('DIE\n');
+      if (peer.pid) {
+        try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+    }
+  }
+
+  /** Stop a contents pass. What it was to set stays owed. */
+  #dropPass() {
+    const pass = this.pass;
+    if (!pass) return;
+    this.pass = null;
+    clearTimeout(pass.timer);
+    this.starting.delete(pass.gen);
+    this.#stopPeers([pass.joiner, pass.root]);
+    this.#sweepSoon();
+  }
+
+  /** The pages that read the contents files did not come out as pages the
+   * run on display continues: the outputs are no fixed point of this
+   * document yet, and a compile of the whole of it finds one. */
+  #failPass() {
+    this.#dropPass();
+    this.#breakLineage();
+  }
+
+  /** Pages of this lineage were set from values its outputs have left. No
+   * wave of it is shown any more, the wave of the generation now is taken
+   * back as one whose outputs moved, and the next key asks for a chain on
+   * the outputs of now (resume: reboot-needed). */
+  #breakLineage() {
+    if (this.lineageBroken) return;
+    this.lineageBroken = true;
+    this.contentsOwed = null;
+    this.#dropPass();
+    this.#stopPlant();
+    if (this.gen === 0 || this.lastRejectReason !== null) return;
+    clearTimeout(this.waveDeadlineTimer);
+    this.waveDeadlineTimer = null;
+    this.lastRejectReason = 'output-manifest-changed';
+    this.wavePublishedGen = this.gen;
+    if (this.joined) this.joined.settled = true;
+    this.#reportWaveOutcome('rejected', this.lastRejectReason);
   }
 
   /** Nothing of a late replay that ended early or unsound outlives it,
@@ -2478,6 +2950,10 @@ export class ShippingChain {
       done: this.done,
       error: this.err?.message ?? null,
       waveFromPage: this.waveFromPage,
+      // (outputs moved to a replay's; pages that read contents files replaced since)
+      rebases: this.rebases,
+      contentsOwed: !!this.contentsOwed,
+      contentsPasses: { ...this.contentsPasses },
       // (shown, and no replay behind it still reading on to the end)
       waveReady: this.wavePublishedGen === this.gen && !(this.joined?.gen === this.gen && !this.joined.settled),
       waveShown: this.wavePublishedGen === this.gen,
@@ -2531,6 +3007,7 @@ export class ShippingChain {
     this.sweepTimer = null;
     clearTimeout(this.readOnTimer);
     this.readOnTimer = null;
+    clearTimeout(this.pass?.timer);
     for (const peer of this.peers) {
       peer.send('DIE\n');
       if (peer.pid) {

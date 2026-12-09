@@ -702,7 +702,7 @@ async function shipEditOutcome(work, doc, marker, openOptions = {}) {
     let aux = null;
     try { aux = readFileSync(path.join(chain.rootOutputDir, 'driver-ship.aux'), 'utf8'); } catch { /* none written */ }
     const wave = waves.find((candidate) => candidate.gen === generation);
-    if (wave) await openOptions.shown?.(chain, next);
+    if (wave) await openOptions.shown?.(chain, next, waves);
     return { wave, reject: chain.info().rejectReason, auxBefore: chain.baselineAux, aux };
   } finally {
     await chain.close();
@@ -795,22 +795,318 @@ test('a contents file the run starts from and never opens does not make its entr
   assert.ok(wave, `the seed was only there to be read (${reject})`);
 });
 
+// LaTeX until the .aux stops changing: the paper a chain's pages are compared with.
+async function convergedCompile(src, dir) {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'main.tex'), src);
+  let aux = null;
+  for (let pass = 0; pass < 6; pass++) {
+    await execFileP('lualatex', ['-interaction=nonstopmode', 'main.tex'], { cwd: dir, timeout: 300_000 }).catch(() => {});
+    const now = readFileSync(path.join(dir, 'main.aux'), 'utf8');
+    if (now === aux) break;
+    aux = now;
+  }
+  const seedFiles = { aux };
+  for (const ext of ['toc', 'lof', 'lot']) {
+    try { seedFiles[ext] = readFileSync(path.join(dir, `main.${ext}`), 'utf8'); } catch { /* the document writes none */ }
+  }
+  return { pdf: path.join(dir, 'main.pdf'), seedFiles };
+}
+
+const LONGER = 'MOVEMARK with a longer sentence that wraps onto one more line of the text block';
+const pageCount = async (pdf) => Number(/^Pages:\s+(\d+)/m.exec((await execFileP('pdfinfo', [pdf])).stdout)[1]);
+
+// headingsDoc with a table of contents, and as many one-line paragraphs
+// before the edited one as it takes for the edit to move a heading to the
+// next page (which line a page ends on depends on what the contents take:
+// LaTeX is asked).
+async function movingContentsDoc(name, where, more = (doc) => doc) {
+  for (let filler = 0; filler < 12; filler++) {
+    const doc = more(headingsDoc(where)).replace(/^(.*MOVEMARK)/m, `${'Filler line.\n\n'.repeat(filler)}$1`);
+    assert.ok(doc.includes('MOVEMARK') && doc.includes('Filler line.') === filler > 0);
+    const before = await convergedCompile(doc, path.join(WORK, `${name}-cold`));
+    const after = await convergedCompile(doc.replace('MOVEMARK', LONGER), path.join(WORK, `${name}-truth`));
+    if (contentsLines(before.seedFiles.aux).join('\n') !== contentsLines(after.seedFiles.aux).join('\n') &&
+        await pageCount(before.pdf) === await pageCount(after.pdf)) return { doc, before, after };
+  }
+  return assert.fail('no layout in which the edit moves a heading');
+}
+
+// An edit that moves a heading to the next page, in a document that reads
+// its contents files back: what the chain shows once the replay of the
+// text and the pages that read those files have both been set.
+async function contentsEditOutcome(name, where, more, then = null) {
+  const { doc, before, after: truth } = await movingContentsDoc(name, where, more);
+  const { seedFiles } = before;
+  let compared = 0;
+  let passes = [];
+  let rebases = 0;
+  const outcome = await shipEditOutcome(path.join(WORK, name), doc, 'MOVEMARK', {
+    seedFiles,
+    shown: async (chain, next, waves) => {
+      const t0 = Date.now();
+      while (chain.info().contentsOwed && !chain.info().rejectReason && Date.now() - t0 < 30_000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      rebases = chain.info().rebases;
+      passes = waves.filter((wave) => wave.pass);
+      if (chain.info().rejectReason) return;
+      assert.equal(next, doc.replace('MOVEMARK', LONGER));
+      for (const page of chain.info().shipped) {
+        assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth.pdf, page), `page ${page} on display`);
+        compared++;
+      }
+      await then?.(chain, next, waves);
+    },
+  });
+  return { ...outcome, seedAux: seedFiles.aux, compared, passes, rebases };
+}
+
 for (const where of ['front', 'end']) {
-  test(`a heading moved to the next page still rejects the wave under a table of contents at the ${where}`, opts, async () => {
-    const { wave, reject, auxBefore, aux } = await shipEditOutcome(path.join(WORK, `contents-${where}`), headingsDoc(where), 'MOVEMARK');
-    assert.notDeepEqual(contentsLines(aux), contentsLines(auxBefore), 'the edit moved a heading to another page');
-    assert.equal(wave, undefined, 'the table of contents would show the old page');
-    assert.equal(reject, 'output-manifest-changed');
+  test(`a heading moved to the next page under a table of contents at the ${where}: the wave is kept and the contents are set again`, opts, async () => {
+    const { wave, reject, seedAux, auxBefore, aux, compared, passes, rebases } = await contentsEditOutcome(`contents-${where}`, where);
+    assert.notDeepEqual(contentsLines(aux), contentsLines(seedAux), 'the edit moved a heading to another page');
+    assert.ok(wave, `the replay's pages are those of its text (${reject})`);
+    assert.equal(rebases, 1, 'its outputs are the ones compared with from here on');
+    assert.equal(auxBefore, aux);
+    assert.equal(passes.length, 1, 'the pages that read the .toc are shown again, from the new file');
+    assert.equal(reject, null);
+    assert.ok(compared >= 7, 'every page on display is the page LaTeX converges on');
   });
 }
 
-test('a heading moved under a table of contents: its compile starts from the replay\'s page numbers, and the chain from that compile', opts, async () => {
+// Short sections under a table of contents of two pages, with the edited
+// paragraph in the middle of the text: the processes its replays are
+// forked from stand behind the contents.
+const inSection = () => [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  '\\tableofcontents',
+  '',
+  'Opening paragraph.',
+  '',
+  ...Array.from({ length: 30 }, (_, i) => [
+    ...(i === 15 ? ['Middle paragraph MOVEMARK before the rest.', ''] : []),
+    `\\section{Topic ${i + 1}}`,
+    'The quick brown fox jumps over the lazy dog and keeps running along the river bank. '.repeat(2 + (i % 2)),
+    '',
+  ]).flat(),
+  '\\end{document}',
+  '',
+].join('\n');
+
+test('the keys after a heading moved are replayed from where they were, over the contents set again', opts, async () => {
+  // (the edit lies pages behind the table of contents: the processes its
+  // replays are forked from hold the contents page as the old .toc set it)
+  let fromPages = [];
+  const { wave, reject, passes, rebases } = await contentsEditOutcome('contents-then', 'front', inSection, async (chain, next, waves) => {
+    for (const more of [' and', ' one more word']) {
+      const text = next.replace(LONGER, `${LONGER}${more}`);
+      assert.equal(chain.resume(text).mode, 'resumed');
+      const gen = chain.info().gen;
+      fromPages.push(chain.info().waveFromPage);
+      const t0 = Date.now();
+      while (!waves.some((shown) => shown.gen === gen) && !chain.info().rejectReason && Date.now() - t0 < 20_000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(waves.some((shown) => shown.gen === gen), `the key is shown from the chain (${chain.info().rejectReason})`);
+      const truth = await convergedCompile(text, path.join(WORK, 'contents-then-next'));
+      for (const page of [1, 2, chain.info().waveFromPage, chain.info().waveFromPage + 1]) {
+        assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth.pdf, page), `page ${page} after "${more}"`);
+      }
+      next = text;
+    }
+  });
+  assert.ok(wave, `shown (${reject})`);
+  assert.equal(rebases, 1);
+  assert.equal(passes.length, 1);
+  assert.ok(fromPages.every((page) => page > 2), `replayed from the page before the edit, behind the contents (${fromPages})`);
+});
+
+// A chain on a document whose edit moves a heading (movingContentsDoc),
+// open and certified.
+async function withContentsChain(name, where, more, run) {
+  const { doc, before } = await movingContentsDoc(name, where, more);
+  const work = path.join(WORK, name);
+  rmSync(work, { recursive: true, force: true });
+  const chain = new ShippingChain({ workDir: work, docDir: path.dirname(DOC) });
+  const waves = [];
+  const waiting = [];
+  chain.onWave = (wave) => {
+    waves.push(wave);
+    for (const resolve of waiting.splice(0)) resolve(wave);
+  };
+  const until = async (read, label, ms = 30_000) => {
+    const t0 = Date.now();
+    while (!read()) {
+      assert.ok(Date.now() - t0 < ms, label);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  try {
+    await chain.open(doc, { seedFiles: before.seedFiles });
+    await until(() => chain.info().baselineReady && chain.info().done, 'the chain of the opened document', 120_000);
+    await run({ chain, doc, waves, until, nextWave: () => new Promise((resolve) => waiting.push(resolve)) });
+  } finally {
+    await chain.close();
+  }
+}
+
+test('a key behind the contents while they are set again does not stop that', opts, async () => {
+  await withContentsChain('contents-key', 'front', inSection, async ({ chain, doc, waves, until, nextWave }) => {
+    const moved = doc.replace('MOVEMARK', LONGER);
+    const shown = nextWave();
+    assert.equal(chain.resume(moved).mode, 'resumed');
+    await shown; // (the pages of the text: the contents are being set again)
+    assert.equal(chain.info().contentsOwed, true);
+    const typed = moved.replace('before the rest', 'before the rest, typed');
+    assert.equal(chain.resume(typed).mode, 'resumed');
+    const gen = chain.info().gen;
+    await until(() => waves.some((wave) => wave.gen === gen) || chain.info().rejectReason, 'the wave of the key');
+    await until(() => !chain.info().contentsOwed || chain.info().rejectReason, 'the contents');
+    assert.equal(chain.info().rejectReason, null);
+    assert.deepEqual(chain.info().contentsPasses, { started: 1, landed: 1 }, 'the pass read on under the key');
+    const truth = await convergedCompile(typed, path.join(WORK, 'contents-key-typed'));
+    for (const page of chain.info().shipped) {
+      assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth.pdf, page), `page ${page} on display`);
+    }
+  });
+});
+
+test('a key inside the pages that read the contents, while they are owed, sets them itself', opts, async () => {
+  await withContentsChain('contents-key-inside', 'front', inSection, async ({ chain, doc, waves, until, nextWave }) => {
+    const moved = doc.replace('MOVEMARK', LONGER);
+    const shown = nextWave();
+    assert.equal(chain.resume(moved).mode, 'resumed');
+    await shown;
+    // (the opening paragraph stands on the last page of the contents)
+    const typed = moved.replace('Opening paragraph.', 'Opening paragraph, typed.');
+    assert.equal(chain.resume(typed).mode, 'resumed');
+    const gen = chain.info().gen;
+    await until(() => waves.some((wave) => wave.gen === gen) || chain.info().rejectReason, 'the wave of the key');
+    await until(() => !chain.info().contentsOwed || chain.info().rejectReason, 'the contents');
+    assert.equal(chain.info().rejectReason, null);
+    const truth = await convergedCompile(typed, path.join(WORK, 'contents-key-inside-typed'));
+    for (const page of chain.info().shipped) {
+      assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth.pdf, page), `page ${page} on display`);
+    }
+    // and a key behind them afterwards is replayed from behind them
+    const later = typed.replace('before the rest', 'before the rest, later');
+    assert.equal(chain.resume(later).mode, 'resumed');
+    const next = chain.info().gen;
+    await until(() => waves.some((wave) => wave.gen === next) || chain.info().rejectReason, 'the wave of the later key');
+    assert.equal(chain.info().rejectReason, null);
+    const truthLater = await convergedCompile(later, path.join(WORK, 'contents-key-inside-later'));
+    for (const page of chain.info().shipped) {
+      assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truthLater.pdf, page), `page ${page} after the later key`);
+    }
+  });
+});
+
+test('contents that are not set again in the time of a wave take the wave back, and the next key asks for a new chain', opts, async () => {
+  const previous = process.env.TDOM_SHIP_WAVE_CUTOFF;
+  try {
+    await withContentsChain('contents-late', 'front', inSection, async ({ chain, doc, waves, until }) => {
+      const outcomes = [];
+      chain.onWaveOutcome = (event) => outcomes.push(event);
+      const onWave = chain.onWave;
+      chain.onWave = (wave) => {
+        onWave(wave);
+        process.env.TDOM_SHIP_WAVE_CUTOFF = '1'; // (read when the pass starts, right after this)
+      };
+      const moved = doc.replace('MOVEMARK', LONGER);
+      assert.equal(chain.resume(moved).mode, 'resumed');
+      const gen = chain.info().gen;
+      await until(() => chain.info().rejectReason, 'the wave taken back');
+      assert.ok(waves.some((wave) => wave.gen === gen), 'the pages of the text were shown');
+      assert.equal(chain.info().rejectReason, 'output-manifest-changed');
+      assert.ok(outcomes.some((event) => event.gen === gen && event.outcome === 'rejected' && event.reason === 'output-manifest-changed'));
+      assert.deepEqual(chain.resume(`${moved}\n`), { mode: 'reboot-needed', reason: 'outputs-left-baseline' });
+    });
+  } finally {
+    if (previous === undefined) delete process.env.TDOM_SHIP_WAVE_CUTOFF;
+    else process.env.TDOM_SHIP_WAVE_CUTOFF = previous;
+  }
+});
+
+
+test('a heading moved under a table of contents still rejects the wave where its page was read', opts, async () => {
+  // (every page a heading may leave is read: whichever moves, one was)
+  const pages = Array.from({ length: 24 }, (_, i) => `\\pageref{sec:${i + 1}}`).join(',');
+  const { wave, reject, rebases } = await contentsEditOutcome('contents-page-read', 'front', (doc) => doc
+    .replace(/\\section\{Topic (\d+)\}/g, '\\section{Topic $1}\\label{sec:$1}')
+    .replace('Opening paragraph MOVEMARK', `Opening paragraph MOVEMARK (${pages})`));
+  assert.equal(wave, undefined, 'the opening paragraph would show the old pages');
+  assert.equal(reject, 'output-manifest-changed');
+  assert.equal(rebases, 0);
+});
+
+test('a heading moved under a table of contents: the chain shows it and stays, and the next compile starts from its page numbers', opts, async () => {
+  process.env.TDOM_SHIP = '1';
+  process.env.TDOM_SHIP_CATCHUP_MS = '0'; // (the replay of a key is not held for typing to pause)
+  const work = path.join(WORK, 'contents-kept');
+  rmSync(work, { recursive: true, force: true });
+  const { doc } = await movingContentsDoc('contents-kept', 'front');
+  const eng = new CheckpointEngine({ workDir: work, docDir: path.dirname(DOC) });
+  const until = async (read, label, ms = 60_000) => {
+    const t0 = Date.now();
+    while (!read()) {
+      assert.ok(Date.now() - t0 < ms, label);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const ready = () => eng.shipRetry?.state === 'ready' && !eng.shipBooting && eng.shipping?.info?.().baselineReady;
+  try {
+    const arrivals = [];
+    eng.onShipWave = (info) => arrivals.push(info);
+    await eng.open(doc);
+    await until(ready, 'the chain of the opened document', 120_000);
+    eng.canonical.last.ms = 4000; // (as on a long document)
+    const noted = [];
+    const note = eng.canonical.noteOutputsMoved.bind(eng.canonical);
+    eng.canonical.noteOutputsMoved = (rev, outputs, due) => {
+      note(rev, outputs, due);
+      noted.push({ rev, due, exts: Object.keys(outputs.after).sort(), seeded: !!eng.canonical.pendingJob?.outputSeed });
+    };
+    const chain = eng.shipping;
+    const at = doc.indexOf('MOVEMARK') + 'MOVEMARK'.length;
+    await eng.edit(at, at, LONGER.slice('MOVEMARK'.length));
+    const rev = eng.srcRev;
+    await until(() => arrivals.some((a) => a.srcRev === rev && a.pass) || chain.lastRejectReason,
+      'the pages that read the .toc, shown again', 30_000);
+    assert.equal(chain.lastRejectReason, null);
+    assert.ok(arrivals.find((a) => a.srcRev === rev && !a.pass), 'the pages of the text came first');
+    assert.deepEqual(noted, [{ rev, due: false, exts: ['aux', 'toc'], seeded: true }],
+      'the compile of this revision is no more urgent, and starts from the page numbers of the replay');
+    assert.equal(eng.shipOutputsMoved, false);
+    assert.equal(chain.info().rebases, 1);
+    assert.equal(chain.info().contentsOwed, false);
+
+    // the next key is replayed by the same chain, against the outputs of now
+    await eng.edit(at, at, 'x');
+    const next = eng.srcRev;
+    await until(() => arrivals.some((a) => a.srcRev === next) || chain.lastRejectReason, 'the replay of the next key', 30_000);
+    assert.equal(chain.lastRejectReason, null);
+    assert.equal(eng.shipping, chain, 'no chain was started anew');
+  } finally {
+    delete process.env.TDOM_SHIP;
+    delete process.env.TDOM_SHIP_CATCHUP_MS;
+    await eng.close();
+  }
+});
+
+test('a heading moved under a table of contents whose page was read: its compile starts from the replay\'s page numbers, and the chain from that compile', opts, async () => {
   process.env.TDOM_SHIP = '1';
   process.env.TDOM_SHIP_CATCHUP_MS = '0'; // (the replay of a key is not held for typing to pause)
   const work = path.join(WORK, 'contents-rebase');
   rmSync(work, { recursive: true, force: true });
   const eng = new CheckpointEngine({ workDir: work, docDir: path.dirname(DOC) });
-  const doc = headingsDoc('front');
+  // (every page a heading may leave is read: the chain cannot set the old one again)
+  const pages = Array.from({ length: 24 }, (_, i) => `\\pageref{sec:${i + 1}}`).join(',');
+  const { doc } = await movingContentsDoc('contents-rebase', 'front', (plain) => plain
+    .replace(/\\section\{Topic (\d+)\}/g, '\\section{Topic $1}\\label{sec:$1}')
+    .replace('Opening paragraph MOVEMARK', `Opening paragraph MOVEMARK (${pages})`));
   const until = async (read, label, ms = 60_000) => {
     const t0 = Date.now();
     while (!read()) {
@@ -830,19 +1126,20 @@ test('a heading moved under a table of contents: its compile starts from the rep
     first.ms = 4000;
     const noted = [];
     const note = eng.canonical.noteOutputsMoved.bind(eng.canonical);
-    eng.canonical.noteOutputsMoved = (rev, outputs) => {
-      note(rev, outputs);
-      noted.push({ rev, outputs, seeded: !!eng.canonical.pendingJob?.outputSeed });
+    eng.canonical.noteOutputsMoved = (rev, outputs, due) => {
+      note(rev, outputs, due);
+      noted.push({ rev, outputs, due, seeded: !!eng.canonical.pendingJob?.outputSeed });
     };
 
     const refused = eng.shipping;
     const at = doc.indexOf('MOVEMARK') + 'MOVEMARK'.length;
     const t1 = Date.now();
-    await eng.edit(at, at, ' with a longer sentence that wraps onto one more line of the text block');
+    await eng.edit(at, at, LONGER.slice('MOVEMARK'.length));
     const rev = eng.srcRev;
     await until(() => eng.canonical.last?.rev === rev, 'the compile of the edited source');
     assert.equal(noted.length, 1, 'the replay was refused for the outputs it wrote');
     assert.equal(noted[0].rev, rev);
+    assert.notEqual(noted[0].due, false);
     assert.deepEqual(Object.keys(noted[0].outputs.after).sort(), ['aux', 'toc'], 'page numbers of contents entries, in the .aux and the .toc');
     assert.equal(noted[0].seeded, true);
     const moved = eng.canonical.last;
