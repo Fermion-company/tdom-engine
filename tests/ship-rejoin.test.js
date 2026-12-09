@@ -365,3 +365,139 @@ test('a replay the next key overtakes still shows its pages, beside the replay o
     assert.match(await pageText(shown.copy, shown.metAt), /Paragraph75Startawqz/);
   }
 });
+
+// One line a paragraph and nothing that stretches between them: a paragraph
+// that takes a second line moves every page break after it, down to the end
+// of the document. No replay of the text after that meets the run displayed
+// before it.
+const flat = [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  '\\parindent=0pt \\parskip=0pt',
+  '',
+  ...Array.from({ length: 2400 }, (_, i) => `Paragraph${i + 1}Start ${FILL}\n`),
+  '\\end{document}',
+  '',
+].join('\n');
+const WRAP = ` ${'w'.repeat(30)}`; // a word the paragraph's line has no room for
+const sameAsFresh = async (chain, text, name, pages) => {
+  const truth = path.join(WORK, name);
+  await coldSeeds(text, truth);
+  for (const page of pages) {
+    assert.equal(await pageText(chain.publishedPdf, page), await pageText(path.join(truth, 'main.pdf'), page),
+      `page ${page} is the one a fresh LuaLaTeX process sets`);
+  }
+};
+
+test('an overtaken replay that meets the displayed run nowhere leaves its run for the next replay to meet', opts, async () => {
+  const chain = await boot('shifted', flat);
+  const pages = chain.baselinePages;
+  chain.onWave = (wave) => chain.waves.push({ ...wave, lastPagePdf: chain.pdfOfPage(pages) });
+  chain.overtakenWaves = [];
+  chain.onOvertakenWave = (wave) => {
+    chain.overtakenWaves.push({ ...wave, pdf: chain.pdfOfWavePage(wave.gen, pages) });
+    chain.afterOvertaken?.();
+  };
+  // (a key first: the ones that follow start from the process it leaves before the paragraph)
+  const first = typeAt(flat, 300);
+  chain.resume(first);
+  await settled(chain);
+  assert.ok(chain.waves.at(-1).metAt < pages - 10, 'a key that moves no line meets the displayed run at once');
+
+  // The paragraph takes a second line. The next key comes when the replay
+  // of that has all but read to the end of the document...
+  const wrapped = typeAt(first, 300, WRAP);
+  const second = typeAt(wrapped, 300, 'q');
+  const third = typeAt(second, 300, 'x');
+  let wrappedGen = null;
+  chain.onShip = ({ gen, page }) => {
+    if (wrappedGen !== null || gen !== chain.gen || page < pages - 1) return;
+    wrappedGen = gen;
+    assert.equal(chain.resume(second).mode, 'resumed');
+    assert.equal(chain.info().overtaken, wrappedGen);
+  };
+  // ...and the one after it when the overtaken replay has shown its pages.
+  let thirdGen = null;
+  chain.afterOvertaken = () => {
+    chain.afterOvertaken = null;
+    assert.equal(chain.info().leftRun, wrappedGen);
+    assert.equal(chain.resume(third).mode, 'resumed');
+    thirdGen = chain.gen;
+    assert.equal(chain.info().leftRun, null, 'the replay of this key is told to meet it');
+  };
+  const shown = chain.waves.length;
+  assert.equal(chain.resume(wrapped).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length > shown, 'the wave of the third key');
+
+  // every page from its first to the last, of the text it read
+  const behind = chain.overtakenWaves[0];
+  assert.equal(behind.gen, wrappedGen);
+  assert.equal(behind.metAt, undefined, 'it met the displayed run nowhere');
+  assert.deepEqual(behind.pages, Array.from({ length: pages - behind.fromPage + 1 }, (_, i) => behind.fromPage + i));
+  // the replay of the third key met that run a page on, and the pages
+  // after the boundary are that run's until the replay has read on
+  const wave = chain.waves.at(-1);
+  assert.equal(wave.gen, thirdGen);
+  assert.ok(wave.metAt < pages - 10, `met at page ${wave.metAt} of ${pages}`);
+  assert.equal(wave.lastPagePdf, behind.pdf);
+  await settled(chain);
+  assert.equal(chain.settles.at(-1).repainted, false, 'it went on to ship the pages that run had');
+  assert.match(await pageText(chain.publishedPdf, wave.fromPage), /Paragraph300Startxq w{30}/);
+  await sameAsFresh(chain, third, 'shifted-third', [wave.fromPage, wave.metAt, wave.metAt + 1, pages - 1, pages]);
+  assert.deepEqual([...chain.peers].filter((peer) => peer.alive && peer.role !== 'ckpt' && peer.gen < thirdGen), [],
+    'no process of the replays before it is left');
+});
+
+test('a replay past its deadline leaves its run as well, stopped by the next key or not', opts, async () => {
+  const chain = await boot('late', flat);
+  const pages = chain.baselinePages;
+  const first = typeAt(flat, 300);
+  chain.resume(first);
+  await settled(chain);
+  try {
+    // too late to be shown, and at the end of the document before the next key
+    const wrapped = typeAt(first, 300, WRAP);
+    process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
+    assert.equal(chain.resume(wrapped).mode, 'resumed');
+    const lateGen = chain.gen;
+    await until(() => chain.err || chain.info().leftRun === lateGen, 'the late replay at the end of the document');
+    process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+    assert.equal(chain.info().rejectReason, 'deadline-exceeded');
+    let shown = chain.waves.length;
+    const second = typeAt(wrapped, 300, 'q');
+    assert.equal(chain.resume(second).mode, 'resumed');
+    await until(() => chain.err || chain.waves.length > shown, 'the wave of the next key');
+    assert.ok(chain.waves.at(-1).metAt < pages - 10, `met at page ${chain.waves.at(-1).metAt} of ${pages}`);
+    await settled(chain);
+    assert.equal(chain.settles.at(-1).repainted, false);
+    await sameAsFresh(chain, second, 'late-second', [chain.waves.at(-1).metAt, pages - 1, pages]);
+
+    // the next key comes while such a replay still reads on: it is not stopped
+    const again = typeAt(second, 600, WRAP);
+    const third = typeAt(again, 600, 'q');
+    const fourth = typeAt(third, 600, 'x');
+    let againGen = null;
+    chain.onShip = ({ gen, page }) => {
+      if (againGen !== null || gen !== chain.gen || page < pages - 1) return;
+      againGen = gen;
+      process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+      assert.equal(chain.info().rejectReason, 'deadline-exceeded');
+      assert.equal(chain.resume(third).mode, 'resumed');
+      assert.equal(chain.info().overtaken, againGen, 'it reads on behind the replay of that key');
+    };
+    process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
+    assert.equal(chain.resume(again).mode, 'resumed');
+    await until(() => chain.err || (againGen !== null && chain.info().leftRun === againGen), 'the run it leaves');
+    assert.equal(chain.info().overtakenShown, null, 'nothing of it is shown');
+    shown = chain.waves.length;
+    assert.equal(chain.resume(fourth).mode, 'resumed');
+    const fourthGen = chain.gen;
+    await until(() => chain.err || chain.waves.length > shown, 'the wave of the key after that');
+    assert.equal(chain.waves.at(-1).gen, fourthGen);
+    assert.ok(chain.waves.at(-1).metAt < pages - 10, `met at page ${chain.waves.at(-1).metAt} of ${pages}`);
+    await settled(chain);
+    await sameAsFresh(chain, fourth, 'late-fourth', [chain.waves.at(-1).metAt, pages - 1, pages]);
+  } finally {
+    process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+  }
+});
