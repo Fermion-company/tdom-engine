@@ -1,0 +1,194 @@
+// ShippingChain — where a replay ends.
+// A replay that reaches a page boundary past its edit in the state the
+// displayed run stood in there is shown from that boundary at once; it
+// reads on to the end of the document behind the viewer, and whatever it
+// ships otherwise there is shown then.
+// These fork real lualatex processes; skipped without a TeX installation.
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { ShippingChain } from '../engine/checkpoint/shipping.js';
+
+const execFileP = promisify(execFile);
+const WORK = process.env.TDOM_TEST_WORK_ROOT
+  ? path.join(process.env.TDOM_TEST_WORK_ROOT, '.tdom-ship-rejoin-test')
+  : fileURLToPath(new URL('../.tdom-ship-rejoin-test', import.meta.url));
+
+const available = await execFileP('lualatex', ['--version'], { timeout: 15_000 }).then(() => true, () => false);
+const opts = available ? {} : { skip: 'lualatex not installed' };
+
+const ENTRIES = 150;
+const FILL = 'The quick brown fox jumps over the lazy dog.';
+const body = (first = '') => [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  first,
+  ...Array.from({ length: ENTRIES }, (_, i) => `\\section{Topic ${i + 1}}\n\nParagraph${i + 1}Start ${FILL}\n`),
+  '\\end{document}',
+  '',
+].join('\n');
+// A short paragraph per section: page boundaries all along the body.
+const sectioned = body();
+// The same with a word every paragraph from the middle on takes from a
+// definition near the top.
+const defined = body('\\def\\tdomword{A}%\n').replace(/Paragraph(\d+)Start/g, (whole, n) => (
+  Number(n) > 75 ? `${whole} \\tdomword{}` : whole));
+const typeAt = (text, paragraph, insert = 'z') => {
+  const needle = `Paragraph${paragraph}Start`;
+  const at = text.indexOf(needle) + needle.length;
+  return text.slice(0, at) + insert + text.slice(at);
+};
+
+async function coldSeeds(src, dir) {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'main.tex'), src);
+  for (let pass = 0; pass < 2; pass++) {
+    await execFileP('lualatex', ['-interaction=nonstopmode', 'main.tex'], { cwd: dir, timeout: 120_000 });
+  }
+  const aux = readFileSync(path.join(dir, 'main.aux'), 'utf8');
+  const labelSeed = [...aux.matchAll(/\\newlabel\{([^}]+)\}\{\{([^{}]*)\}/g)].map((m) => [m[1], m[2]]);
+  return { labelSeed, contents: {}, seedFiles: { aux } };
+}
+
+async function until(condition, what, timeoutMs = 120_000) {
+  const t0 = Date.now();
+  while (!condition()) {
+    if (Date.now() - t0 > timeoutMs) throw new Error(`timeout: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+const settled = (chain) => until(() => chain.err || (chain.done && chain.info().waveReady === true), 'wave')
+  .then(() => { if (chain.err) throw chain.err; });
+const pageText = async (pdf, page) => (
+  await execFileP('pdftotext', ['-f', String(page), '-l', String(page), '-layout', pdf, '-'], { timeout: 30_000 })
+).stdout;
+
+const previousCutoff = process.env.TDOM_SHIP_WAVE_CUTOFF;
+const chains = [];
+async function boot(name, src) {
+  const workDir = path.join(WORK, name);
+  const seeds = await coldSeeds(src, path.join(WORK, `${name}-truth`));
+  mkdirSync(workDir, { recursive: true });
+  const chain = new ShippingChain({ workDir, docDir: WORK, checkpointBudget: () => 3 });
+  chain.waves = [];
+  chain.settles = [];
+  chain.onWave = (wave) => chain.waves.push(wave);
+  chain.onSettled = (event) => chain.settles.push(event);
+  chains.push(chain);
+  await chain.open(src, seeds);
+  await settled(chain);
+  assert.equal(chain.info().baselineReady, true);
+  return chain;
+}
+
+before(() => {
+  rmSync(WORK, { recursive: true, force: true });
+  mkdirSync(WORK, { recursive: true });
+  // (what is shown and when is the subject here, not the deadline)
+  process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+});
+
+after(async () => {
+  for (const chain of chains) await chain.close().catch(() => {});
+  if (previousCutoff === undefined) delete process.env.TDOM_SHIP_WAVE_CUTOFF;
+  else process.env.TDOM_SHIP_WAVE_CUTOFF = previousCutoff;
+  rmSync(WORK, { recursive: true, force: true });
+});
+
+test('a key in a paragraph is shown from the page where its replay met the displayed run', opts, async () => {
+  const chain = await boot('met', sectioned);
+  const pages = chain.baselinePages;
+  const before75 = chain.ships.find((ship) => ship.nline >= 150)?.page;
+  assert.ok(before75 > 2 && before75 < pages - 2, `the paragraph is in the middle (page ${before75} of ${pages})`);
+  const baselinePdf = chain.publishedPdf;
+
+  const typed = typeAt(sectioned, 75);
+  assert.equal(chain.resume(typed).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length === 1, 'the wave');
+  const wave = chain.waves[0];
+  assert.ok(Number.isInteger(wave.metAt), 'the wave was shown before its replay reached the end');
+  assert.ok(wave.metAt < pages, `it met the displayed run at page ${wave.metAt} of ${pages}`);
+  assert.deepEqual(wave.pages, Array.from({ length: pages }, (_, index) => index + 1), 'every page stays on display');
+  assert.equal(wave.changedPages.at(-1), wave.metAt);
+  // the pages up to that boundary are the replay's, the rest as they stood
+  const early = chain.pdfOfPage(wave.metAt);
+  assert.notEqual(early, baselinePdf);
+  assert.equal(chain.pdfOfPage(wave.metAt + 1), baselinePdf);
+  const shown = await pageText(early, wave.metAt);
+  assert.match(shown, /Paragraph75Startz/);
+  assert.ok((await chain.pageSVG(wave.metAt)).includes('<svg'));
+
+  await settled(chain);
+  // the replay read on to the end: nothing it shipped there differs, its
+  // complete PDF is the one behind every page now
+  assert.equal(chain.waves.length, 1, 'no page is drawn a second time');
+  assert.deepEqual(chain.settles.map((event) => event.repainted), [false]);
+  assert.notEqual(chain.publishedPdf, baselinePdf);
+  assert.equal(chain.pdfOfPage(1), chain.publishedPdf);
+  assert.equal(chain.pdfOfPage(pages), chain.publishedPdf);
+  assert.equal(await pageText(chain.publishedPdf, wave.metAt), shown);
+  assert.equal(chain.ships.length, pages);
+
+  // the next key there replays from the boundary before it and meets again
+  const again = typeAt(typed, 75);
+  const resumed = chain.resume(again);
+  assert.equal(resumed.mode, 'resumed');
+  assert.ok(resumed.fromPage > 1, 'a process waits before the paragraph');
+  await until(() => chain.err || chain.waves.length === 2, 'the second wave');
+  assert.equal(chain.waves[1].metAt, wave.metAt);
+  await settled(chain);
+  assert.match(await pageText(chain.publishedPdf, wave.metAt), /Paragraph75Startzz/);
+
+  // one file per unit of the source, whatever the number of keys
+  assert.equal(readdirSync(path.join(chain.workDir, 'feed')).length, chain.lines.length);
+});
+
+test('pages a replay ships otherwise after it met the displayed run are drawn when it ends', opts, async () => {
+  const chain = await boot('otherwise', defined);
+  const pages = chain.baselinePages;
+  // one character for another inside the definition: as many tokens as
+  // before, so every boundary stands in the state it stood in — and every
+  // paragraph that takes the word prints another
+  const typed = defined.replace('\\def\\tdomword{A}', '\\def\\tdomword{B}');
+  assert.equal(chain.resume(typed).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length >= 1, 'the wave');
+  const wave = chain.waves[0];
+  assert.ok(Number.isInteger(wave.metAt) && wave.metAt < pages, 'the replay met the displayed run on its way');
+  await settled(chain);
+  assert.deepEqual(chain.settles.map((event) => event.repainted), [true]);
+  assert.equal(chain.waves.length, 2, 'the pages that differ are announced');
+  const [, later] = chain.waves;
+  assert.equal(later.gen, wave.gen);
+  assert.equal(later.pass, 1);
+  assert.ok(later.changedPages.length > 0 && later.changedPages.every((page) => page > wave.metAt));
+  const last = later.changedPages.at(-1);
+  assert.match(await pageText(chain.pdfOfPage(last), last), /Start B\b/);
+  assert.equal(chain.pdfOfPage(last), chain.publishedPdf);
+});
+
+test('a key that moves every page after it is shown when its replay ends, as before', opts, async () => {
+  const chain = await boot('moved', sectioned);
+  const pages = chain.baselinePages;
+  // enough text to push a line onto the next page, and so on to the end
+  const typed = typeAt(sectioned, 20, ` ${FILL} ${FILL} ${FILL} ${FILL} ${FILL}`);
+  const resumed = chain.resume(typed);
+  assert.equal(resumed.mode, 'resumed');
+  await until(() => chain.err || chain.done, 'the replay');
+  await until(() => chain.err || chain.waves.length === 1 || chain.info().rejectReason, 'its outcome');
+  if (chain.err) throw chain.err;
+  if (chain.waves.length) {
+    // same number of pages: whatever was shown, nothing stays from before
+    // the edit where the replay shipped otherwise
+    await settled(chain);
+    assert.equal(chain.ships.length, pages);
+    assert.equal(chain.pdfOfPage(pages), chain.publishedPdf);
+  } else {
+    assert.equal(chain.info().rejectReason, 'page-count-changed');
+  }
+});

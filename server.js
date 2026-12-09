@@ -4274,10 +4274,10 @@ const server = http.createServer(async (req, res) => {
       const page = Number(url.searchParams.get('page'));
       if (!chain || chain.gen !== gen || engine.shipGenRev.get(gen) !== rev || !Number.isInteger(page) || page < 1)
         return json(res, { glyphs: [] }, 404);
-      const pdf = chain.publishedPdf ?? chain.pagePdf.get(page);
+      const pdf = chain.pdfOfPage(page);
       if (!pdf || !existsSync(pdf)) return json(res, { glyphs: [] }, 404);
       chain.editGlyphCache ??= new Map();
-      const key = `${gen}:${page}`;
+      const key = `${pdf}\n${page}`;
       if (!chain.editGlyphCache.has(key)) {
         chain.editGlyphCache.set(key, engine.canonical.pdfEditGlyphs(readFileSync(pdf), page).catch(() => null));
         while (chain.editGlyphCache.size > 16) chain.editGlyphCache.delete(chain.editGlyphCache.keys().next().value);

@@ -273,7 +273,7 @@ export class ShippingChain {
     this.labels = new Map(); // key -> {val, page} captured this lineage
     this.pagePdf = new Map(); // page -> pdf path (current generation wins)
     this.pageGen = new Map(); // page -> generation owning pagePdf
-    this.svgCache = new Map(); // `${gen}:${page}` -> svg
+    this.svgCache = new Map(); // `${pdf}\n${page}` -> svg
     this.done = false; // current run reached EOF
     this.onShip = null; // callback({page, nline, gen})
     this.onPaged = null; // callback({page, gen, pdf}) — pixels ready
@@ -315,6 +315,22 @@ export class ShippingChain {
     this.plantSeq = PLANT_GEN_BASE;
     this.plantGens = new Set();
     this.publishedPdf = null; // complete wave-end PDF backing the visible generation
+    // What the viewer is shown, page by page: each page's boundary, the
+    // state its run stood in there and what the page shows (shipd.lua:
+    // tdom_ship_state, page_content). A replay that reaches a boundary past
+    // its edit in that state ends there (shipd.lua: fork_joiner): its PDF
+    // backs the pages up to the boundary (`prefixLayers`, newest first) and
+    // the complete PDF before it the rest, until the replay itself has read
+    // on to the end of the document and its own complete PDF replaces both.
+    this.displayed = new Map();
+    this.displayedChangedLast = 0; // last unit edited since a complete run was shown
+    this.displayedPapers = null;
+    this.prefixLayers = [];
+    this.joiner = null; // the process ending the current replay early
+    this.joined = null; // { gen, page, settled } once such a wave was shown
+    this.wavePass = 0;
+    this.onSettled = null; // callback({gen, elapsedMs, repainted}) — the replay behind a joined wave reached the end
+    this.rejoin = process.env.TDOM_SHIP_REJOIN !== '0';
     this.pdfJsPromise = null;
     this.lastRejectReason = null;
     // Experimental hyperref-compatible lineage: each pager/checkpoint owns
@@ -396,6 +412,10 @@ export class ShippingChain {
           this.#maybeWaveReady();
         }
       }
+      if (peer === this.joiner) {
+        this.joiner = null;
+        this.#settleJoiner(peer);
+      }
       if (peer === this.plant?.root) this.#stopPlant();
       if (peer === this.lateRoot) {
         this.lateRoot = null;
@@ -448,6 +468,23 @@ export class ShippingChain {
       peer.idx = Number(parts[2]);
       peer.pid = Number(parts[3]);
       peer.gen = parts[4] !== undefined ? Number(parts[4]) : this.gen;
+      if (peer.role === 'joiner') {
+        // the replay met the displayed run and this child is ending the
+        // job there; the replay itself reads on behind everything else
+        if (peer.gen !== this.gen || this.wavePublishedGen === this.gen || this.joiner) {
+          peer.send('DIE\n');
+          if (peer.pid) {
+            try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
+          }
+          return;
+        }
+        this.joiner = peer;
+        const root = this.rootPeer;
+        if (root?.alive && Number.isInteger(root.pid) && root.pid > 0) {
+          try { os.setPriority(root.pid, 10); } catch { /* exited meanwhile */ }
+        }
+        return;
+      }
       if (peer.role === 'root') {
         // (a replay for the reader's page: unchanged source, behind everything)
         if (this.plant && peer.gen === this.plant.gen) {
@@ -559,7 +596,7 @@ export class ShippingChain {
         return;
       }
       if (gen !== this.gen) return; // a superseded lineage's late report
-      this.ships.push({ page, nline, gen });
+      this.ships.push({ page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null });
       const frontier = this.frontier;
       if (frontier?.gen === gen && frontier.state === 'pending' && page <= frontier.page) {
         // still on the unchanged prefix: every boundary must fall where the
@@ -632,8 +669,36 @@ export class ShippingChain {
       const document = await task.promise;
       const valid = document.numPages === expectedPages;
       this.wavePapers = valid && this.pageGeometry?.() ? await pdfPapers(document) : null;
+      this.wavePapersPdf = pdf;
       await document.destroy().catch(() => {});
       return valid;
+    } catch {
+      return false;
+    }
+  }
+
+  #notOutput(name) {
+    return name === 'driver-ship.pdf' || name === 'driver-ship.log' ||
+      name === 'driver-ship.tex' || name === 'driver-ship.synctex.gz' || name === 'driver-ship.synctex(busy)' || name === 'tdomfork.so' ||
+      name === 'tdomfork.so.sha256' || name === SHIP_BOOT_FILE ||
+      /^driver-ship(?:-g\d+-p\d+)?\.svg$/.test(name) ||
+      /^feed-u\d+\.tex$/.test(name);
+  }
+
+  /** Whatever a replay that ended early wrote is the start of what the
+   * certified run wrote into the same file. */
+  #outputsStartBaseline(dir) {
+    try {
+      for (const name of readdirSync(dir)) {
+        if (this.#notOutput(name)) continue;
+        const file = path.join(dir, name);
+        if (!statSync(file).isFile()) continue;
+        const part = readFileSync(file);
+        if (!part.length) continue;
+        const whole = readFileSync(path.join(this.workDir, name));
+        if (whole.length < part.length || whole.compare(part, 0, part.length, 0, part.length) !== 0) return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -643,11 +708,7 @@ export class ShippingChain {
     const out = {};
     if (!dir || !existsSync(dir)) return out;
     for (const name of readdirSync(dir).sort()) {
-      if (name === 'driver-ship.pdf' || name === 'driver-ship.log' ||
-          name === 'driver-ship.tex' || name === 'driver-ship.synctex.gz' || name === 'driver-ship.synctex(busy)' || name === 'tdomfork.so' ||
-          name === 'tdomfork.so.sha256' || name === SHIP_BOOT_FILE ||
-          /^driver-ship(?:-g\d+-p\d+)?\.svg$/.test(name) ||
-          /^feed-u\d+\.tex$/.test(name)) continue;
+      if (this.#notOutput(name)) continue;
       const file = path.join(dir, name);
       let stat;
       try { stat = statSync(file); } catch { continue; }
@@ -691,20 +752,25 @@ export class ShippingChain {
   }
 
   #maybeWaveReady() {
-    if (!this.done || this.wavePublishedGen === this.gen) return;
+    // (a wave already shown from where it met the displayed run is settled
+    // here once its replay has reached the end of the document)
+    const joined = this.joined?.gen === this.gen && !this.joined.settled ? this.joined : null;
+    if (!this.done || (this.wavePublishedGen === this.gen && !joined)) return;
     const waveShips = this.ships.filter((ship) => ship.gen === this.gen);
     if (!waveShips.length) return;
     const pageCount = this.ships.length;
     const manifest = this.#outputManifest(this.rootOutputDir);
     const completePdf = path.join(this.rootOutputDir, 'driver-ship.pdf');
-    // Initial sound profile: no rejoin. The replay must reach document end,
-    // preserve the physical page sequence and reproduce every non-PDF output
-    // byte before any page is announced to the renderer.
+    // The replay has reached document end: it must preserve the physical
+    // page sequence and reproduce every non-PDF output byte. Nothing but a
+    // wave that met the displayed run on the way (#settleJoiner) was
+    // announced to the renderer before this.
     if (this.gen !== 0 && pageCount !== this.baselinePages) {
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       this.lastRejectReason = 'page-count-changed';
       this.wavePublishedGen = this.gen; // fail closed for this generation
+      if (joined) joined.settled = true;
       const before = this.baselineManifest ?? {};
       const aux = 'driver-ship.aux';
       let pagination = null;
@@ -732,6 +798,7 @@ export class ShippingChain {
       this.waveDeadlineTimer = null;
       this.lastRejectReason = 'output-manifest-changed';
       this.wavePublishedGen = this.gen; // fail closed for this generation
+      if (joined) joined.settled = true;
       this.#reportWaveOutcome('rejected', this.lastRejectReason);
       return;
     }
@@ -743,9 +810,11 @@ export class ShippingChain {
     if (this.waveValidatingGen === validatingGen) return;
     this.waveValidatingGen = validatingGen;
     void this.#validateCompletePdf(completePdf, pageCount).then((valid) => {
+      const met = this.joined?.gen === validatingGen && !this.joined.settled ? this.joined : null;
       if (this.disposed || validatingGen !== this.gen || validatingSnapshotId !== this.acceptedSnapshotId ||
-          this.wavePublishedGen === validatingGen) return;
+          (this.wavePublishedGen === validatingGen && !met)) return;
       this.wavePublishedGen = validatingGen;
+      if (met) met.settled = true;
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       if (!valid) {
@@ -763,6 +832,7 @@ export class ShippingChain {
       if (validatingGen === 0) {
         this.baselinePages = pageCount;
         this.#certifyBoundaries();
+        this.#displayComplete();
         this.baselineManifest = manifest;
         try {
           this.baselineAux = readFileSync(path.join(this.rootOutputDir, 'driver-ship.aux'), 'utf8');
@@ -784,7 +854,7 @@ export class ShippingChain {
         return;
       }
       const elapsedMs = Date.now() - this.waveStartedAt;
-      if (elapsedMs >= cutoffMs) {
+      if (!met && elapsedMs >= cutoffMs) {
         this.lastRejectReason = 'deadline-exceeded';
         this.#reportWaveOutcome('rejected', this.lastRejectReason);
         this.#certifyBoundaries(); // complete and sound: the lineage is current
@@ -797,21 +867,110 @@ export class ShippingChain {
       // The generation authority is the replay root's one complete PDF,
       // never a tail-page pager artifact. Prefix pages may reference objects
       // finalized after the checkpoint (fonts, links, destinations).
+      // (a wave shown from where it met the displayed run: the pages after
+      // that boundary were left as they stood, on the expectation that this
+      // replay would ship the same ones. Those it shipped otherwise are
+      // shown now.)
+      const overdue = met
+        ? this.ships.filter((ship) => ship.page > met.page && ship.content !== this.displayed.get(ship.page)?.content)
+          .map((ship) => ship.page)
+        : null;
       this.publishedPdf = completePdf;
+      this.prefixLayers = [];
       this.#certifyBoundaries();
-      this.svgCache.clear();
+      this.#displayComplete();
+      if (met && !overdue.length) {
+        this.onSettled?.({ gen: validatingGen, elapsedMs, repainted: false });
+        return;
+      }
+      if (met) this.wavePass++;
       this.onWave?.({
         pages: Array.from({ length: pageCount }, (_, index) => index + 1),
         ...(this.wavePapers ? { papers: this.wavePapers } : {}),
-        changedPages: expected,
+        changedPages: met ? overdue : expected,
         gen: validatingGen,
         snapshotId: validatingSnapshotId,
         fromPage: this.waveFromPage,
         elapsedMs,
         acceptedAt: this.waveStartedAt,
-        deadlineAt: this.waveStartedAt + visibleCutoffMs,
+        deadlineAt: (met ? Date.now() : this.waveStartedAt) + visibleCutoffMs,
+        ...(met && { pass: this.wavePass }),
       });
+      if (met) this.onSettled?.({ gen: validatingGen, elapsedMs, repainted: true });
     });
+  }
+
+  /** The pages on display are one complete run's. */
+  #displayComplete() {
+    this.displayed = new Map(this.ships.map((ship) => [ship.page, ship]));
+    this.displayedChangedLast = 0;
+    this.displayedPapers = this.wavePapers;
+  }
+
+  /**
+   * The process that ended the replay where it met the displayed run is
+   * gone, so its PDF is complete: every page up to that boundary, finished
+   * the usual way. It is shown at once when the boundary stands where the
+   * displayed run's did and in its state, when whatever else the replay
+   * wrote so far is the start of what the certified run wrote, and when the
+   * PDF holds exactly those pages. The pages after the boundary stay as
+   * they are; the replay reads on and #maybeWaveReady compares.
+   */
+  #settleJoiner(peer) {
+    const gen = peer.gen;
+    const page = peer.idx;
+    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null) return;
+    const here = this.ships.find((ship) => ship.gen === gen && ship.page === page);
+    const there = this.displayed.get(page);
+    if (!here || !there?.state || here.nline !== there.nline || here.state !== there.state ||
+        page >= this.baselinePages || here.nline <= this.displayedChangedLast) return;
+    const dir = path.join(this.workDir, `ship-g${gen}-join${page}`);
+    const pdf = path.join(dir, 'driver-ship.pdf');
+    if (!this.#outputsStartBaseline(dir)) return;
+    const snapshotId = this.acceptedSnapshotId;
+    const cutoffMs = this.waveCutoffMs();
+    void this.#validateCompletePdf(pdf, page).then((valid) => {
+      if (!valid || this.disposed || gen !== this.gen || snapshotId !== this.acceptedSnapshotId ||
+          this.wavePublishedGen === gen) return;
+      const elapsedMs = Date.now() - this.waveStartedAt;
+      if (elapsedMs >= cutoffMs) return; // the deadline owns this wave
+      const own = this.wavePapersPdf === pdf ? this.wavePapers : null;
+      if (!!own !== !!this.displayedPapers) return; // pages of their own sizes, and no box for each
+      const papers = own ? [...own, ...this.displayedPapers.slice(page)] : null;
+      this.wavePublishedGen = gen;
+      clearTimeout(this.waveDeadlineTimer);
+      this.waveDeadlineTimer = null;
+      this.joined = { gen, page, settled: false };
+      this.prefixLayers = [{ pdf, upTo: page }, ...this.prefixLayers.filter((layer) => layer.upTo > page)];
+      for (const ship of this.ships) {
+        if (ship.page <= page) this.displayed.set(ship.page, ship);
+      }
+      this.displayedPapers = papers;
+      const changedPages = [];
+      for (let at = this.waveFromPage; at <= page; at++) changedPages.push(at);
+      this.onWave?.({
+        pages: Array.from({ length: this.baselinePages }, (_, index) => index + 1),
+        ...(papers ? { papers } : {}),
+        changedPages,
+        gen,
+        snapshotId,
+        fromPage: this.waveFromPage,
+        metAt: page,
+        elapsedMs,
+        acceptedAt: this.waveStartedAt,
+        deadlineAt: this.waveStartedAt + this.visibleCutoffMs(),
+      });
+      // (a short tail: the replay may have reached the end meanwhile)
+      this.#maybeWaveReady();
+    });
+  }
+
+  /** The PDF a page on display comes from. */
+  pdfOfPage(page) {
+    for (const layer of this.prefixLayers) {
+      if (page <= layer.upTo) return layer.pdf;
+    }
+    return this.publishedPdf ?? this.pagePdf.get(page);
   }
 
   /** \par-complete feed units: segmenter blocks, then \end{document}. */
@@ -1017,7 +1176,7 @@ export class ShippingChain {
     // chain's branches, otherwise viewer SVGs or partially written outputs
     // from a previous process can contaminate the semantic manifest.
     for (const name of readdirSync(this.workDir)) {
-      if (/^ship-g\d+-(?:p\d+|ck\d+|root-from-\d+)$/.test(name)) {
+      if (/^(?:ship-g\d+-(?:p\d+|ck\d+|root-from-\d+|join\d+)|feed)$/.test(name)) {
         rmSync(path.join(this.workDir, name), { recursive: true, force: true });
       } else if (name === 'driver-ship.synctex.gz' || name === 'driver-ship.synctex(busy)' || /^driver-ship(?:-g\d+-p\d+)?\.svg$/.test(name)) {
         rmSync(path.join(this.workDir, name), { force: true });
@@ -1063,6 +1222,12 @@ export class ShippingChain {
     this.wavePublishedGen = -1;
     this.waveValidatingGen = -1;
     this.publishedPdf = null;
+    this.displayed = new Map();
+    this.displayedChangedLast = 0;
+    this.displayedPapers = null;
+    this.prefixLayers = [];
+    this.joiner = null;
+    this.joined = null;
     this.lastRejectReason = null;
     // The daemon's path and the work directory go to Lua in a file beside the
     // driver, read by its bare name (TeX starts in the work directory): a
@@ -1225,6 +1390,13 @@ export class ShippingChain {
       this.lastRejectReason = 'unit-certificate-mismatch';
       return { mode: 'reboot-needed', reason: 'unit-certificate-mismatch' };
     }
+    let lastChanged = firstChanged;
+    if (dependencyUnit === null) {
+      let same = 0;
+      while (same < newLines.length - firstChanged &&
+          newLines[newLines.length - 1 - same] === this.lines[this.lines.length - 1 - same]) same++;
+      lastChanged = Math.max(firstChanged, newLines.length - same);
+    }
     // the newest checkpoint whose consumed-line cursor is strictly before
     // the first changed line can replay the tail exactly
     const rootCheckpoint = this.checkpoints.get(0);
@@ -1266,6 +1438,15 @@ export class ShippingChain {
     this.rootPeer = null; // a superseded feeder's close is not completion
     this.#stopLateRoot();
     this.#stopPlant();
+    const joiner = this.joiner;
+    this.joiner = null;
+    this.joined = null;
+    if (joiner?.alive) {
+      joiner.send('DIE\n');
+      if (joiner.pid) {
+        try { process.kill(joiner.pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+    }
     if (old?.alive) {
       old.send('DIE\n');
       // a feeder deep inside typesetting reads the socket only at its next
@@ -1282,12 +1463,23 @@ export class ShippingChain {
         return { mode: 'reboot-needed', reason: 'dependency-mirror-failed' };
       }
     }
+    // (the text a unit no longer has: no process left alive reads it, and
+    // the pages still showing it map to no source any more)
+    if (this.privatePdf && dependencyUnit === null) {
+      for (let unit = firstChanged; unit <= lastChanged; unit++) {
+        const before = this.lines[unit - 1];
+        if (before === undefined || before === newLines[unit - 1]) continue;
+        const name = `u${unit}-${createHash('md5').update(before).digest('hex')}.tex`;
+        try { rmSync(path.join(this.workDir, 'feed', name), { force: true }); } catch { /* held: stays */ }
+      }
+    }
     this.lines = newLines;
     this.source = newSource;
     if (nextInputState) {
       this.inputState = nextInputState;
       this.acceptedSnapshotId = nextInputState.identity.snapshotId;
     }
+    this.displayedChangedLast = Math.max(this.displayedChangedLast, lastChanged);
     this.gen++;
     this.frontier = frontierPage ? { page: frontierPage, gen: this.gen, state: 'pending' } : null;
     this.ships = this.ships.filter((s) => s.page <= best.page);
@@ -1309,7 +1501,17 @@ export class ShippingChain {
     // the replay root to copy the same font heap over and over.
     const slots = Math.max(0, this.checkpointLimit() - distinctCheckpointPeerCount(this.checkpoints) - (frontierPage ? 1 : 0));
     const stride = slots > 0 ? Math.max(1, Math.ceil((this.baselinePages - best.page) / slots)) : 0;
-    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage}\n`);
+    // Where this replay may meet the run on display: the boundaries past
+    // every unit edited since, each with the state that run stood in there.
+    const meets = [];
+    if (this.rejoin && this.privatePdf && this.publishedPdf) {
+      for (const [page, ship] of this.displayed) {
+        if (page > best.page && page < this.baselinePages && ship.state && ship.nline > this.displayedChangedLast) {
+          meets.push(`${page}:${ship.nline}:${ship.state}`);
+        }
+      }
+    }
+    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}\n`);
     const cutoffMs = this.waveCutoffMs();
     const deadlineGen = this.gen;
     this.waveDeadlineTimer = setTimeout(() => {
@@ -1342,9 +1544,6 @@ export class ShippingChain {
         this.pageGen.delete(page);
         this.pagePdf.delete(page);
       }
-      for (const key of [...this.svgCache.keys()]) {
-        if (key.startsWith(`${deadlineGen}:`)) this.svgCache.delete(key);
-      }
     }, cutoffMs);
     this.waveDeadlineTimer.unref?.();
     return { mode: 'resumed', fromPage: best.page + 1, firstChanged };
@@ -1352,9 +1551,11 @@ export class ShippingChain {
 
   /** Lazy per-page SVG of a shipped page. */
   async pageSVG(page) {
-    const pdf = this.publishedPdf ?? this.pagePdf.get(page);
+    const pdf = this.pdfOfPage(page);
     if (!pdf || !existsSync(pdf)) return null;
-    const key = `${this.gen}:${page}`;
+    // (by the PDF it is drawn from: a page a wave left as it stood is not
+    // drawn again)
+    const key = `${pdf}\n${page}`;
     const hit = this.svgCache.get(key);
     if (hit) return hit;
     // Visible pages are requested concurrently.  A shared driver-ship.svg
@@ -1373,7 +1574,7 @@ export class ShippingChain {
   // Tags in the replay PDF name its private input mirror and byte-exact
   // body slices. Map only those inputs back to their accepted source.
   async editSourceRows(page) {
-    const pdf = this.publishedPdf, state = this.inputState, gen = this.gen;
+    const pdf = this.publishedPdf ? this.pdfOfPage(page) : null, state = this.inputState, gen = this.gen;
     if (!pdf || !state || state.source !== this.source || this.wavePublishedGen !== gen) return null;
     const sidecar = pdf.slice(0, -4) + '.synctex.gz';
     if (!existsSync(sidecar)) return null;
@@ -1381,7 +1582,7 @@ export class ShippingChain {
       readSyncTeXSourcePage(sidecar, page),
       execFileP('pdfinfo', ['-box', '-f', String(page), '-l', String(page), pdf], { timeout: 5000 }),
     ]);
-    if (!sheet || this.publishedPdf !== pdf || this.gen !== gen || this.inputState !== state) return null;
+    if (!sheet || this.pdfOfPage(page) !== pdf || this.gen !== gen || this.inputState !== state) return null;
     // Raw SyncTeX coordinates describe the uncropped, unrotated sheet.
     const box = name => info.stdout.match(new RegExp('^Page\\s+' + page + ' ' + name + ':\\s*(.+)$', 'm'))?.[1].trim();
     const media = box('MediaBox'), crop = box('CropBox');
@@ -1407,8 +1608,8 @@ export class ShippingChain {
       const dep = deps.get(originalSearchInput(input));
       if (dep) { sourceInputs.set(tag, dep); continue; }
       const name = path.relative(this.workDir, input).split(path.sep).join('/');
-      const feed = /^(?:ship-g\d+-(?:root-from-|ck)\d+\/)?feed-u([1-9]\d*)\.tex$/.exec(name);
-      const index = feed ? Number(feed[1]) - 1 : -1;
+      const feed = /^(?:(?:ship-g\d+-(?:root-from-|ck)\d+\/)?feed-u([1-9]\d*)|feed\/u([1-9]\d*)-[0-9a-f]{32})\.tex$/.exec(name);
+      const index = feed ? Number(feed[1] ?? feed[2]) - 1 : -1;
       // The final unit is the generated end-document command. A prefix
       // checkpoint can refer back to an earlier branch's feed file.
       if (index >= 0 && index < this.lines.length - 1 && existsSync(input) &&
@@ -1654,7 +1855,10 @@ export class ShippingChain {
       done: this.done,
       error: this.err?.message ?? null,
       waveFromPage: this.waveFromPage,
-      waveReady: this.wavePublishedGen === this.gen,
+      // (shown, and no replay behind it still reading on to the end)
+      waveReady: this.wavePublishedGen === this.gen && !(this.joined?.gen === this.gen && !this.joined.settled),
+      waveShown: this.wavePublishedGen === this.gen,
+      metAt: this.joined?.gen === this.gen ? this.joined.page : null,
       baselineReady: this.baselinePages !== null,
       completePdf: this.publishedPdf,
       rejectReason: this.lastRejectReason,

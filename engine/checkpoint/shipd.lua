@@ -38,6 +38,9 @@ local ROOT_CHECKPOINTED = false
 local REPLAY_FROM = 0
 local REPLAY_STRIDE = 1
 local REPLAY_TARGET = 0 -- the page boundary just before the edit being replayed
+local REPLAY_CHANGED = 0 -- the last unit whose text is not the displayed run's
+local JOIN_REF = nil -- page -> "units read:state" of the displayed run past the edit
+local JOIN_AT = 0 -- the boundary where this replay stood in that run's state
 
 local function send(s) conn:send(s) end
 
@@ -194,7 +197,7 @@ local function wait_as_checkpoint()
   while true do
     local line = conn:receive('*l')
     if not line then fk._exit(0) end
-    local cmd, a, stride, target = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)')
+    local cmd, a, stride, target, changed, meets = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
     if cmd == 'DIE' then
       fk._exit(0)
     elseif cmd == 'RESUME' then
@@ -214,6 +217,14 @@ local function wait_as_checkpoint()
         REPLAY_FROM = PAGE
         REPLAY_STRIDE = math.max(0, tonumber(stride) or 1)
         REPLAY_TARGET = tonumber(target) or 0
+        REPLAY_CHANGED = tonumber(changed) or 0
+        JOIN_REF, JOIN_AT = nil, 0
+        if meets and meets ~= '' and meets ~= '-' then
+          JOIN_REF = {}
+          for page, units, state in meets:gmatch('(%d+):(%d+):(%x+)') do
+            JOIN_REF[tonumber(page)] = units .. ':' .. state
+          end
+        end
         ROLE = 'root'
         EOF = false
         pcall(function() conn:close() end)
@@ -252,7 +263,7 @@ end
 -- ---------------------------------------------------------------- labels
 
 function tdom_ship_label(key, val)
-  if ROLE == 'pager' then return end
+  if ROLE == 'pager' or ROLE == 'joiner' then return end
   -- amsmath hands \ltx@label (and so the kernel label hook) the key WITH
   -- its braces ({eq:x}); strip one pair like the resident daemon does
   if key:sub(1, 1) == '{' and key:sub(-1) == '}' then key = key:sub(2, -2) end
@@ -265,8 +276,341 @@ end
 -- depend on it (pgf reads positions only for cross-picture references,
 -- including current page). The orchestrator lets an unread mark drift.
 function tdom_ship_posread(id)
-  if ROLE == 'pager' or not id or id == '' or id:find('%s') then return end
+  if ROLE == 'pager' or ROLE == 'joiner' or not id or id == '' or id:find('%s') then return end
   send('SPOS ' .. id .. '\n')
+end
+
+-- ------------------------------------------------------- state at a boundary
+
+-- Two runs that stand at a page boundary in the same state ship the same
+-- pages from there on. What a run holds when a page has just shipped is
+-- reduced to one number here (tdom_ship_state), and what the page shows to
+-- another (page_content): registers, the boxes in them, the material TeX
+-- has read but not yet placed, marks, the internal parameters, where the
+-- reader of the source stands, and how much token and node memory is in
+-- use (a macro that grew or shrank shows there).
+local nd = node.direct
+local ID_HLIST, ID_VLIST, ID_GLYPH = node.id('hlist'), node.id('vlist'), node.id('glyph')
+local ID_GLUE, ID_KERN, ID_PENALTY, ID_RULE = node.id('glue'), node.id('kern'), node.id('penalty'), node.id('rule')
+local MIX = 1099511628211
+local STATE_DEBUG = os.getenv('TDOM_SHIP_STATE_DEBUG') == '1'
+local debug_rows = nil
+
+local function mix_number(h, v)
+  if math.type(v) ~= 'integer' then
+    v = (v ~= v or v == math.huge or v == -math.huge) and -1 or math.floor(v * 1048576 + 0.5)
+  end
+  return (h ~ v) * MIX
+end
+
+local function mix_string(h, s)
+  return (h ~ string.unpack('<i8', md5.sum(s))) * MIX
+end
+
+local function flat(value, out)
+  for _, item in ipairs(value) do
+    if type(item) == 'table' then flat(item, out) else out[#out + 1] = tostring(item) end
+  end
+  return out
+end
+
+local mix_list
+local other_fields = {}
+-- What a \write or a mark carries is left unread: asking a \write node for
+-- its tokens broke the run it was asked in (LuaTeX 1.24, a LuaTeX-ja
+-- document: "Missing \endcsname inserted" at the next line read). Neither
+-- paints anything; what a \write puts into a file is compared file by file
+-- when the run ends, the marks in force are read by name below, and how
+-- many tokens are in use is part of the state (status.dyn_used).
+local NOT_STATE = { next = true, prev = true, id = true, subtype = true, attr = true }
+local ID_WHATSIT, ID_MARK = node.id('whatsit'), node.id('mark')
+local TOKENS_ONLY = { [ID_MARK * 65536] = true }
+for sub, name in pairs(node.whatsits()) do
+  if name == 'write' or name == 'open' or name == 'close' then TOKENS_ONLY[ID_WHATSIT * 65536 + sub] = true end
+end
+
+-- node kinds that are rare in a page: every other field the engine lists for them
+local function mix_other(h, n, id, sub, attrs)
+  local key = id * 65536 + sub
+  if TOKENS_ONLY[key] or (id == ID_MARK and TOKENS_ONLY[ID_MARK * 65536]) then return h end
+  local fields = other_fields[key]
+  if not fields then
+    fields = {}
+    for _, name in pairs(node.fields(id, sub) or {}) do
+      if not NOT_STATE[name] then fields[#fields + 1] = name end
+    end
+    table.sort(fields)
+    other_fields[key] = fields
+  end
+  local plain = nd.tonode(n)
+  for i = 1, #fields do
+    local ok, v = pcall(function() return plain[fields[i]] end)
+    local kind = ok and type(v) or 'nil'
+    if kind == 'number' then h = mix_number(h, v)
+    elseif kind == 'string' then h = mix_string(h, v)
+    elseif kind == 'boolean' then h = (h ~ (v and 1 or 2)) * MIX
+    elseif kind == 'table' then h = mix_string(h, table.concat(flat(v, {}), ' '))
+    elseif kind == 'userdata' and node.is_node(v) then h = mix_list(h, nd.todirect(v), attrs)
+    end
+  end
+  return h
+end
+
+-- attrs: the attribute lists met so far and what each came to; false when
+-- attributes are not to be told (a page that has shipped: nothing reads
+-- its attributes any more, and LuaTeX-ja gives every node a list of its own)
+mix_list = function(h, head, attrs)
+  if not head then return h end
+  for n, id, sub in nd.traverse(head) do
+    h = (h ~ (id * 65536 + sub)) * MIX
+    local attr = attrs and nd.getattributelist(n)
+    if attr then
+      local seen = attrs[attr]
+      if not seen then
+        seen = 7
+        local a = nd.getnext(attr)
+        while a do
+          seen = (seen ~ (nd.getfield(a, 'number') * 4294967296 + nd.getfield(a, 'value'))) * MIX
+          a = nd.getnext(a)
+        end
+        attrs[attr] = seen
+      end
+      h = (h ~ seen) * MIX
+    end
+    if id == ID_GLYPH then
+      local char, font = nd.is_glyph(n)
+      local xo, yo = nd.getoffsets(n)
+      h = (((((h ~ char) * MIX) ~ font) * MIX) ~ (xo * 4294967296 + yo)) * MIX
+      h = (h ~ nd.getexpansion(n)) * MIX
+    elseif id == ID_GLUE then
+      local w, st, sh, sto, sho = nd.getglue(n)
+      h = (((((h ~ w) * MIX) ~ st) * MIX) ~ sh) * MIX
+      h = (h ~ (sto * 16 + sho)) * MIX
+      local leader = nd.getleader(n)
+      if leader then h = mix_list(h, leader, attrs) end
+    elseif id == ID_KERN then
+      h = (h ~ nd.getkern(n)) * MIX
+    elseif id == ID_PENALTY then
+      h = (h ~ nd.getpenalty(n)) * MIX
+    elseif id == ID_HLIST or id == ID_VLIST then
+      local w, ht, dp = nd.getwhd(n)
+      h = (((((h ~ w) * MIX) ~ ht) * MIX) ~ dp) * MIX
+      h = (h ~ nd.getshift(n)) * MIX
+      h = mix_number(h, nd.getfield(n, 'glue_set'))
+      h = (h ~ (nd.getfield(n, 'glue_order') * 16 + nd.getfield(n, 'glue_sign'))) * MIX
+      h = mix_list((h ~ 3) * MIX, nd.getlist(n), attrs)
+      h = (h ~ 5) * MIX
+    elseif id == ID_RULE then
+      local w, ht, dp = nd.getwhd(n)
+      h = (((((h ~ w) * MIX) ~ ht) * MIX) ~ dp) * MIX
+    else
+      h = mix_other(h, n, id, sub, attrs)
+    end
+  end
+  return h
+end
+
+local function note(name, value)
+  if debug_rows then debug_rows[#debug_rows + 1] = name .. '=' .. tostring(value) end
+end
+
+-- TeX's internal parameters (\hsize, \everypar, \parshape, \pagetotal,
+-- \inputlineno, \currentgrouplevel ...), by the command each name stands
+-- for, found once. Of the read-only quantities only those that take no
+-- argument are asked for: \numexpr, \fontcharwd and their kind would read
+-- the document's own tokens as theirs.
+local READ_AS = {
+  assign_int = tex.get, assign_dimen = tex.get, assign_dir = tex.get, set_page_int = tex.get,
+  set_page_dimen = tex.get, set_aux = tex.get, set_prev_graf = tex.get,
+  assign_glue = tex.getglue, assign_mu_glue = tex.getmuglue, assign_toks = tex.gettoks,
+}
+local READ_ALONE = {
+  parshape = true, lastpenalty = true, lastkern = true, lastskip = true, lastnodetype = true,
+  inputlineno = true, badness = true, currentgrouplevel = true, currentgrouptype = true,
+  currentiflevel = true, currentiftype = true, currentifbranch = true,
+}
+local readable = nil
+local function parameters()
+  if readable then return readable end
+  readable = {}
+  local names = tex.primitives()
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local ok, tok = pcall(token.create, name)
+    local read = ok and tok and (READ_AS[tok.cmdname] or (READ_ALONE[name] and tex.get))
+    if read then
+      local fine, v = pcall(read, name)
+      local kind = type(v)
+      if fine and (kind == 'number' or kind == 'string' or kind == 'table' or kind == 'boolean') then
+        readable[#readable + 1] = { name, read }
+      end
+    end
+  end
+  return readable
+end
+
+local function mix_value(h, v)
+  local kind = type(v)
+  if kind == 'number' then return mix_number(h, v) end
+  if kind == 'string' then return mix_string(h, v) end
+  if kind == 'boolean' then return (h ~ (v and 1 or 2)) * MIX end
+  if kind == 'table' then return mix_string(h, table.concat(flat(v, {}), ' ')) end
+  return (h ~ 11) * MIX
+end
+
+local LISTS = { 'contrib_head', 'hold_head', 'page_discards_head', 'split_discards_head' }
+local MARKS = { 'top', 'first', 'bot', 'splitfirst', 'splitbot' }
+
+local function register_top(counter)
+  local n = tex.getcount(counter)
+  return n < 255 and 255 or n
+end
+
+local SHIPOUT_BOX = nil
+local function shipout_box()
+  if SHIPOUT_BOX == nil then
+    local ok, tok = pcall(token.create, 'ShipoutBox')
+    SHIPOUT_BOX = ok and tok and tok.index or -1
+  end
+  return SHIPOUT_BOX
+end
+
+function tdom_ship_state()
+  local h = 1469598103934665603
+  local attrs = {}
+  local before = h
+  local function part(name)
+    if debug_rows then note('-- ' .. name, '') end
+    before = h
+  end
+  for i = 0, register_top(10) do
+    local v = tex.getcount(i)
+    h = (h ~ v) * MIX
+    if debug_rows then note('count' .. i, v) end
+  end
+  part('counts')
+  for i = 0, register_top(11) do
+    local v = tex.getdimen(i)
+    h = (h ~ v) * MIX
+    if debug_rows then note('dimen' .. i, v) end
+  end
+  part('dimens')
+  for i = 0, register_top(12) do
+    local w, st, sh, sto, sho = tex.getglue(i)
+    h = (((((h ~ w) * MIX) ~ st) * MIX) ~ sh) * MIX
+    h = (h ~ (sto * 16 + sho)) * MIX
+    if debug_rows then note('skip' .. i, w .. '+' .. st .. '-' .. sh) end
+  end
+  for i = 0, register_top(13) do
+    local w, st, sh, sto, sho = tex.getmuglue(i)
+    h = (((((h ~ w) * MIX) ~ st) * MIX) ~ sh) * MIX
+    h = (h ~ (sto * 16 + sho)) * MIX
+  end
+  part('skips')
+  for i = 0, register_top(15) do
+    local v = tex.gettoks(i)
+    if v ~= '' then
+      h = mix_string((h ~ i) * MIX, v)
+      if debug_rows then note('toks' .. i, v) end
+    end
+  end
+  part('toks')
+  -- (the page just shipped still lies in \ShipoutBox, which the next page
+  -- replaces: what it shows is page_content's to tell)
+  local shipped = shipout_box()
+  for i = 0, register_top(14) do
+    local box = i ~= shipped and nd.getbox(i)
+    if box then
+      local own = mix_list(i, box, attrs)
+      h = (h ~ own) * MIX
+      if debug_rows then note('box' .. i, string.format('%016x', own)) end
+    end
+  end
+  part('boxes')
+  local ok, attribute_top = pcall(function() return tex.count['e@alloc@attribute@count'] end)
+  for i = 0, (ok and attribute_top or 255) do
+    local v = tex.getattribute(i)
+    h = (h ~ v) * MIX
+    if debug_rows then note('attribute' .. i, v) end
+  end
+  part('attributes')
+  for _, name in ipairs(LISTS) do
+    local head = tex.lists[name]
+    if head then h = mix_list((h ~ 13) * MIX, nd.todirect(head), attrs) end
+    part('list ' .. name)
+  end
+  for level = 0, tex.nest.ptr do
+    local nest = tex.nest[level]
+    h = mix_number(mix_number(mix_number(h, nest.mode), nest.prevdepth or 0), nest.prevgraf or 0)
+    if level > 0 and nest.head then h = mix_list(h, nd.getnext(nd.todirect(nest.head)), attrs) end
+    part('nest' .. level)
+  end
+  for class = 0, status.largest_used_mark do
+    for _, which in ipairs(MARKS) do
+      local v = tex.getmark(which, class)
+      if v and v ~= '' then
+        h = mix_string((h ~ class) * MIX, v)
+        if debug_rows then note('mark ' .. which .. class, v) end
+      end
+    end
+  end
+  part('marks')
+  for _, parameter in ipairs(parameters()) do
+    local a, b, c, d, e = parameter[2](parameter[1])
+    h = mix_value(h, a)
+    if b ~= nil then h = mix_value(mix_value(mix_value(mix_value(h, b), c), d), e) end
+    if debug_rows then
+      note('param ' .. parameter[1], type(a) == 'table' and table.concat(flat(a, {}), ' ') or
+        (tostring(a) .. (b ~= nil and ('+' .. tostring(b) .. '-' .. tostring(c)) or '')))
+    end
+  end
+  part('parameters')
+  h = (h ~ status.input_ptr) * MIX
+  h = (h ~ status.linenumber) * MIX
+  h = (h ~ status.cs_count) * MIX
+  h = (h ~ status.font_ptr) * MIX
+  h = (h ~ status.dyn_used) * MIX
+  -- (the nodes in use, but for those of the page just shipped: a copy of it
+  -- takes as many again)
+  local nodes = status.var_used
+  local page = shipped >= 0 and nd.getbox(shipped)
+  if page then
+    local copy = nd.copy_list(page)
+    nodes = nodes - (status.var_used - nodes)
+    nd.flush_list(copy)
+  end
+  h = (h ~ nodes) * MIX
+  if debug_rows then
+    note('input_ptr', status.input_ptr)
+    note('linenumber', status.linenumber)
+    note('cs_count', status.cs_count)
+    note('font_ptr', status.font_ptr)
+    note('dyn_used', status.dyn_used)
+    note('var_used', nodes)
+    note('node_mem', status.node_mem_usage)
+  end
+  return string.format('%016x', h)
+end
+
+local function page_content()
+  local box = nd.getbox(shipout_box())
+  if not box then return '0' end
+  return string.format('%016x', mix_list(1469598103934665603, box, false))
+end
+
+local function debug_state(page)
+  if not STATE_DEBUG then return end
+  debug_rows = {}
+  local clock = os.clock()
+  local state = tdom_ship_state()
+  lfs.mkdir(WORKDIR .. '/state')
+  local out = io.open(WORKDIR .. '/state/g' .. GEN .. '-p' .. page .. '.txt', 'w')
+  if out then
+    out:write('state=' .. state .. '\ncontent=' .. page_content() .. '\nms=' .. (os.clock() - clock) * 1000 .. '\n')
+    out:write(table.concat(debug_rows, '\n'), '\n')
+    out:close()
+  end
+  debug_rows = nil
 end
 
 -- ---------------------------------------------------------------- shipout
@@ -288,7 +632,9 @@ function tdom_ship_before()
     -- page each (quadratic work on long documents) and are unnecessary once
     -- tail fragments are no longer exposed. The real root ships normally;
     -- shipout/after alone snapshots the reusable TeX/PDF frontier.
-    tex.setcount('global', 'TDOMdiscard', 0)
+    -- (the process that ends a replay early ships nothing of its own: what
+    -- \end flushes on its way out belongs to the pages after the join)
+    tex.setcount('global', 'TDOMdiscard', ROLE == 'joiner' and 1 or 0)
     return
   end
   if ROLE == 'pager' then
@@ -347,8 +693,17 @@ end
 function tdom_ship_after()
   if not PRIVATE_PDF or ROLE ~= 'root' then return end
   PAGE = PAGE + 1
-  send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. '\n')
+  debug_state(PAGE)
+  local state = tdom_ship_state()
+  send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. ' ' .. state .. ' ' .. page_content() .. '\n')
   if EOF then return end
+  -- The edit lies behind (every unit that differs has been read to its end)
+  -- and this boundary is in the state the displayed run had here: from here
+  -- on the two runs are expected to ship the same pages. The feeder acts on
+  -- it between units (tdom_ship_feed).
+  if JOIN_REF and JOIN_AT == 0 and NLINE > REPLAY_CHANGED and JOIN_REF[PAGE] == NLINE .. ':' .. state then
+    JOIN_AT = PAGE
+  end
   -- Besides the sampled boundaries the orchestrator names one: the last
   -- page that ends before the edit, where the next keystroke there resumes.
   local sampled = REPLAY_STRIDE ~= 0 and (PAGE - REPLAY_FROM) % REPLAY_STRIDE == 0
@@ -400,6 +755,45 @@ local function next_unit()
   end
 end
 
+-- A unit is read from a file named after its place and its text: the same
+-- file for every run that reads that text there. LaTeX remembers the names
+-- of the files it has read, and a name one character longer would be all
+-- that tells apart two runs standing in the same state (tdom_ship_state
+-- counts the tokens in use); a file per run and unit also grew without
+-- bound over a session.
+local FEED_DIR_MADE = false
+local function feed_path(unit, text)
+  if not PRIVATE_PDF then return BRANCHDIR .. '/feed-u' .. unit .. '.tex' end
+  local dir = WORKDIR .. '/feed'
+  if not FEED_DIR_MADE then
+    lfs.mkdir(dir)
+    FEED_DIR_MADE = true
+  end
+  return dir .. '/u' .. unit .. '-' .. md5.sumhexa(text) .. '.tex'
+end
+
+-- The replay stood in the displayed run's state at JOIN_AT. A child ends
+-- the job here, between two units, where \end is an ordinary command: its
+-- PDF holds every page shipped so far, finished the usual way, and is what
+-- the viewer is shown at once. This process reads on to the end of the
+-- document; what it finds there is compared with what was shown.
+local function fork_joiner()
+  local dir = WORKDIR .. '/ship-g' .. GEN .. '-join' .. PAGE
+  local branch = prepare_branch(dir)
+  local prepared_input = prepare_private_input()
+  local pid = fk.fork()
+  if pid == 0 then
+    adopt_private_input(prepared_input)
+    adopt_branch(dir, branch)
+    ROLE = 'joiner'
+    pcall(function() conn:close() end)
+    connect('joiner', PAGE)
+    return true
+  end
+  release_private_input(prepared_input)
+  return false
+end
+
 -- One step of the feeder. Called from the TeX-side tail loop
 -- (\TDOMshiploop) so each printed unit is a single input level that opens
 -- and CLOSES before the next step — a Lua-side recursion would stack input
@@ -424,7 +818,19 @@ function tdom_ship_feed()
     tex.print('\\csname @@end\\endcsname')
     return
   end
+  if ROLE == 'joiner' then
+    tex.print('\\csname @@end\\endcsname')
+    return
+  end
   ensure_root_checkpoint()
+  if JOIN_REF and JOIN_AT > 0 then
+    JOIN_REF = nil
+    if not EOF and fork_joiner() then
+      tex.setcount('global', 'TDOMdiscard', 1)
+      tex.print('\\csname @@end\\endcsname')
+      return
+    end
+  end
   local u = next_unit()
   if u == nil then
     send('SEND ' .. PAGE .. ' ' .. NLINE .. '\n')
@@ -436,11 +842,20 @@ function tdom_ship_feed()
   -- source before their next shipout is discarded. Never let two forked
   -- processes truncate/rewrite the same feed file while another TeX scanner
   -- still has it open: generation+unit alone is not process-unique.
-  local name = 'feed-u' .. NLINE .. '.tex'
-  ACTIVE_FEED = BRANCHDIR .. '/' .. name
-  local feed = assert(io.open(ACTIVE_FEED, 'wb'))
-  feed:write(u)
-  feed:close()
+  ACTIVE_FEED = feed_path(NLINE, u)
+  if not PRIVATE_PDF then
+    local feed = assert(io.open(ACTIVE_FEED, 'wb'))
+    feed:write(u)
+    feed:close()
+  elseif lfs.attributes(ACTIVE_FEED, 'size') ~= #u then
+    -- (complete under its name or not there at all: another run may be
+    -- reading the same text at this moment)
+    local partial = ACTIVE_FEED .. '.' .. fk.getpid()
+    local feed = assert(io.open(partial, 'wb'))
+    feed:write(u)
+    feed:close()
+    assert(os.rename(partial, ACTIVE_FEED))
+  end
   -- Only this small wrapper is injected. The user's source itself passes
   -- through the ordinary TeX input stack, current catcodes and callbacks.
   -- kpathsea retains the process's original working-directory state across

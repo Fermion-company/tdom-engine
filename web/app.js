@@ -4568,7 +4568,7 @@ function stageShipViewAnchor(batch) {
   const anchor = captureViewAnchor();
   if (!anchor || anchor.kind === 'page' || typeof fetch !== 'function') return;
   const pages = [anchor.page, anchor.page + 1, anchor.page - 1].filter((n) => batch.allPages?.has(n))
-    .map((n) => ({ page: n, glyphs: () => displayedShipGlyphs(n, `/ship/${n}.svg?g=${batch.gen}&r=${batch.srcRev}`) }));
+    .map((n) => ({ page: n, glyphs: () => displayedShipGlyphs(n, `/ship/${n}.svg?g=${batch.gen}&r=${batch.srcRev}${batch.pass ? `&p=${batch.pass}` : ''}`) }));
   void exactLinePlace(anchor, pages).catch(() => null).then((stage) => {
     if (shipWaveBatch === batch) batch.viewStage = stage;
   });
@@ -5126,7 +5126,7 @@ function updateCanonState(n) {
   let targetSrc = null;
   if (stageCanonical || useShip) {
     const src = useShip
-      ? `/ship/${n}.svg?g=${ship.gen}&r=${ship.srcRev}`
+      ? `/ship/${n}.svg?g=${ship.gen}&r=${ship.srcRev}${ship.pass ? `&p=${ship.pass}` : ''}`
       : `/canonical/${n}.svg?c=${shownGen.id}`;
     targetSrc = src;
     img = queueCanonicalImageSwap(
@@ -12483,6 +12483,9 @@ function receivePreviewEvent(msg) {
         documentEpoch: Number(msg.documentEpoch),
         gen: Number(msg.gen),
         srcRev: Number(msg.srcRev),
+        // (pages of a generation already shown, shipped otherwise by the
+        // replay that read on to the end: the same generation, drawn again)
+        pass: Number(msg.pass) || 0,
         acceptedAt: Number(msg.acceptedAt),
         receivedAt: Date.now(),
         engineElapsedMs: Number(msg.elapsedMs),
@@ -12496,6 +12499,7 @@ function receivePreviewEvent(msg) {
         shipPages.set(page, {
           gen: batch.gen,
           srcRev: batch.srcRev,
+          pass: batch.pass,
           batchKey: key,
           deadlineAt: batch.deadlineAt,
           // Rotated/resized pages carry their own displayed box (#64).
