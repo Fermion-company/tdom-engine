@@ -141,7 +141,7 @@ cold preview は古い checkpoint から block を読み、間の block を実�
 - 前の block が Lua の状態を変えて同じ本文の読まれ方が変わる場合（scanner を切り替えるフラグ）、本文が同じ block の観測は前のまま残る。正規版の記録が拾う。
 - 描画が、gate の読む定義以外の内容に依存する場合（別の block の `\setlength`、柱、カウンタ）、その内容を変えた編集で行が動かなかったページは、次の正規の紙面が届くまで前の紙面を見せる（`canon` 命令一般の扱いと同じ）。
 - `shipout/before` のコードが正規版の記録の後で足す描画は記録に現れない。
-- package が内部で使う同じ仕組みは gate が読まない（`eso-pic` などは §8.4 のとおり package 名で unsafe にしている）。
+- package が内部で使う同じ仕組みは gate が読まない（`eso-pic` などは §8.4 のとおり package 名で `shipping-exact` にし、全ページを正規の紙面で出す）。
 
 ## 10.3 diff と checkpoint rekey
 

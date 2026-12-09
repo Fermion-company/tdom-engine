@@ -485,7 +485,7 @@ test('safety gate: clean documents pass, page-mechanism hazards demote', () => {
     'Hello \\ref{a} $x^2$.'
   );
   assert.equal(clean.safe, true);
-  assert.equal(classifyDocument('\\documentclass{article}\\usepackage{eso-pic}', '').safe, false);
+  assert.equal(classifyDocument('\\documentclass{article}\\usepackage{everypage}', '').safe, false);
   const twoColumn = classifyDocument('\\documentclass[a4paper,twocolumn]{article}', 'body');
   assert.equal(twoColumn.safe, true);
   assert.equal(twoColumn.previewPolicy, 'canonical-anchor');
@@ -1054,7 +1054,7 @@ test('unsafe preamble demotes to opaque and still renders via canonical', opts, 
     const r = await eng.open(
       [
         '\\documentclass{article}',
-        '\\usepackage{eso-pic}',
+        '\\usepackage{everypage}',
         '\\begin{document}',
         'Opaque mode document body.',
         '\\end{document}',
@@ -1066,7 +1066,7 @@ test('unsafe preamble demotes to opaque and still renders via canonical', opts, 
     // display cadence once the document turned out to be opaque
     assert.ok(eng.canonical.running || eng.canonical.timerDueAt - Date.now() <= eng.canonical.displayDebounceMs + 50,
       'the opaque display compile is not held for the structured baseline debounce');
-    assert.ok(r.modeReasons.some((x) => x.includes('eso-pic')), 'reason names the package');
+    assert.ok(r.modeReasons.some((x) => x.includes('everypage')), 'reason names the package');
     assert.equal(eng.getDisplayLists().length, 0, 'no provisional pages in opaque mode');
     assert.ok(
       eng.getDOM().blocks.some((block) =>

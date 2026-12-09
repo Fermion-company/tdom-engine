@@ -50,6 +50,22 @@ test('a macro that adds paint at shipout no longer makes the document recompile-
   assert.deepEqual(classifyStructuralAliases(env, T`\begin{glass}a\end{glass}`).shipoutPaint, ['env:glass']);
 });
 
+test('a package that only paints pages keeps the document resident, every page on its exact paper', () => {
+  for (const name of ['draftwatermark', 'eso-pic', 'background', 'xwatermark']) {
+    const gate = classifyDocument(`\\documentclass{article}\n\\usepackage{${name}}\n`, 'Body.');
+    assert.equal(gate.safe, true, name);
+    assert.equal(gate.previewPolicy, 'shipping-exact', name);
+    assert.ok(gate.previewReasons.includes(`page paint (package ${name})`), name);
+  }
+  // hooks for any code at shipout stay document-wide, and so does a paint
+  // hook the preamble fills itself
+  assert.equal(classifyDocument(T`\documentclass{article}
+\AddToHook{shipout/background}{\put(0,-\paperheight){\rule{1cm}{1cm}}}
+`, 'Body.').safe, false);
+  assert.equal(classifyDocument(T`\documentclass{article}\usepackage{everypage}`, 'Body.').safe, false);
+  assert.equal(classifyDocument(T`\documentclass{article}\AddToHook{shipout/before}{\global\setbox\ShipoutBox\vbox{}}`, 'Body.').safe, false);
+});
+
 test('the shipout hooks that can discard or rebuild a page stay document-wide', () => {
   const unsafe = (preamble, body) => assert.equal(classifyDocument(preamble, body).safe, false, `${preamble}|${body}`);
   unsafe(PRE, T`\AddToHook{shipout/before}{x}`);
@@ -640,4 +656,54 @@ test('paint no call of a block accounts for makes every page wait', { skip: !tex
   assert.deepEqual(engine.canonical.last.shipPaint, { pages: [at] });
   assert.equal(engine.shipPaintStray, false);
   waitsFrom(engine, at);
+});
+
+test('a watermark package: the replay ships every page with its paint, and a key is on that paper', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const before = { ship: process.env.TDOM_SHIP, pdf: process.env.TDOM_SHIP_PRIVATE_PDF };
+  process.env.TDOM_SHIP = '1';
+  process.env.TDOM_SHIP_PRIVATE_PDF = '1';
+  t.after(() => {
+    for (const [name, value] of [['TDOM_SHIP', before.ship], ['TDOM_SHIP_PRIVATE_PDF', before.pdf]]) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  const fill = 'The survey team read each gauge twice and wrote both values in the register. ';
+  const text = T`\documentclass{article}
+\usepackage{draftwatermark}
+\SetWatermarkText{PAINTED}
+\begin{document}
+` + Array.from({ length: 30 }, (_, i) => `Entry${i + 1}Start ${fill.repeat(7)}\n\n`).join('') + T`\end{document}
+`;
+  const engine = await opened(t, text, { canonical: true });
+  assert.equal(engine.mode, 'structured');
+  assert.equal(engine.previewPolicy, 'shipping-exact');
+  const chainSettled = async () => {
+    for (let i = 0; i < 2400 && !(engine.shipping?.info().baselineReady && engine.shipping.done &&
+        engine.shipping.info().waveReady !== false); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(engine.shipping?.info().baselineReady, true, 'the chain certified its baseline');
+  };
+  await settled(engine);
+  await chainSettled();
+  const pageText = async (page) => (await promisify(execFile)('pdftotext',
+    ['-f', String(page), '-l', String(page), engine.shipping.publishedPdf, '-'])).stdout;
+  const pages = engine.shipping.baselinePages;
+  assert.ok(pages >= 3, `${pages} pages`);
+  // (the watermark is set at an angle: pdftotext gives its letters on lines of their own)
+  const letters = (shown) => shown.replace(/\s/g, '');
+  for (let page = 1; page <= pages; page++) assert.match(letters(await pageText(page)), /PAINTED/, `page ${page}`);
+
+  const gen = engine.shipping.gen;
+  const at = text.indexOf('Entry12Start') + 'Entry12Start'.length;
+  await type(engine, at, 'q');
+  for (let i = 0; i < 2400 && !(engine.shipping.gen > gen && engine.shipping.done &&
+      engine.shipping.info().waveReady === true); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.ok(engine.shipping.gen > gen, 'the key was replayed, not recompiled');
+  assert.equal(engine.shipping.info().rejectReason, null);
+  let seen = 0;
+  for (let page = 1; page <= pages; page++) {
+    const shown = await pageText(page);
+    assert.match(letters(shown), /PAINTED/, `page ${page} after the key`);
+    if (/Entry12Startq/.test(shown)) seen = page;
+  }
+  assert.ok(seen > 0, 'the typed character is on its page');
 });

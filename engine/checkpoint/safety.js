@@ -24,12 +24,8 @@ import { classifyStructuralAliases, maskStructuralDefinitions } from './structur
 // mechanisms invisible to the harvested galley stream.
 const UNSAFE_PACKAGES = [
   'flowfram',
-  'eso-pic',
   'everypage',
   'everypage-1x',
-  'background',
-  'xwatermark',
-  'draftwatermark',
   'atbegshi',
   'everyshi',
   // NOT pdfpages: loading it is harmless (macro definitions only). The
@@ -50,6 +46,19 @@ const UNSAFE_PACKAGES = [
 // and clicks resolve through the canonical page's own rotation
 // (tex64-internal #64).
 const LANDSCAPE_PACKAGES = ['pdflscape', 'lscape'];
+// These packages draw behind or over pages LaTeX has already built (a
+// watermark, a picture at a fixed place on the paper). No line moves, and
+// the resident ships no page, so it cannot draw that paint: every page is
+// shown from its exact paper, and the document stays resident for what is
+// not on the paper (structure, the place of the caret, the characters typed
+// over the exact page). They made the whole document recompile-only while
+// a replay took as long as a compile; it now ends where it meets the
+// displayed run (shipping.js), and a key on page 19 of 39 is on its exact
+// paper after 0.12 s instead of the 2.3 s of a compile.
+// NOT here: everypage, atbegshi, everyshi (hooks for any code at shipout,
+// as the raw shipout hooks below), and a paint hook the preamble fills
+// itself (structural-aliases.js reads it as a change of the output hooks).
+const PAGE_PAINT_PACKAGES = ['eso-pic', 'background', 'xwatermark', 'draftwatermark'];
 const LANDSCAPE_BODY_RE = /\\begin\s*\{\s*landscape\s*\}/;
 const TATE_CLASS_RE = /\\(?:documentclass|LoadClass)\s*(?:\[[^\]]*\]\s*)?\{\s*ltjt(?:article|book|report)\s*\}/;
 const JLREQ_TATE_RE = /\\(?:documentclass|LoadClass)\s*\[\s*(?:[^\]]*,\s*)?tate\s*(?:,[^\]]*)?\]\s*\{\s*jlreq\s*\}/;
@@ -187,11 +196,13 @@ export function classifyPreamble(preamble) {
   const pkgRe = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g;
   let m;
   let landscapePages = false;
+  const pagePaint = new Set();
   while ((m = pkgRe.exec(actions))) {
     for (const raw of m[1].split(',')) {
       const name = raw.trim();
       if (UNSAFE_PACKAGES.includes(name)) reasons.push(`package ${name}`);
       if (LANDSCAPE_PACKAGES.includes(name)) landscapePages = true;
+      if (PAGE_PAINT_PACKAGES.includes(name)) pagePaint.add(name);
     }
   }
   for (const [re, why] of UNSAFE_PREAMBLE) {
@@ -212,7 +223,7 @@ export function classifyPreamble(preamble) {
   const beamer = BEAMER_CLASS_RE.test(actions);
   const tate = TATE_CLASS_RE.test(actions) || JLREQ_TATE_RE.test(actions) || TATE_BODY_RE.test(actions);
   const exactReasons = [...(landscapePages ? ['landscape pages'] : []), ...(beamer ? ['beamer frame output routine'] : []),
-    ...(tate ? [TATE_PREVIEW_REASON] : [])];
+    ...(tate ? [TATE_PREVIEW_REASON] : []), ...[...pagePaint].map((name) => `page paint (package ${name})`)];
   return {
     safe: reasons.length === 0,
     reasons: [...new Set(reasons)],
