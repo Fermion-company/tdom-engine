@@ -27,14 +27,24 @@ export function pagesOwed(pages) {
 // pageHfSig) or one value for every page.
 /**
  * The display lists of the pages that need one, and the patches for those
- * that differ from what the viewers show. With `limit`, only the `limit`
- * pages nearest to page `focus` are built now; the others stay owed. Pages
- * already owed are left to the pump unless `owedToo` (the pump's own call):
- * a keystroke that follows one which moved every page builds its own page,
- * not three more of the pages still on their way.
+ * that differ from what the viewers show. With `limit`, only `limit` pages
+ * are built now and the others stay owed: first the pages the edit is on
+ * (`edited`), then those nearest to page `focus`. Pages already owed are
+ * left to the pump unless `owedToo` (the pump's own call): a keystroke that
+ * follows one which moved every page builds its own page, not three more of
+ * the pages still on their way.
+ *
+ * The pages the edit is on come before any other, and are built although
+ * owed: they are where the keystroke is seen. Pages before them can need a
+ * list as well. A page that prints the table of contents is built again at
+ * every source revision (display-list.js blockReadsPageState), and where
+ * the contents took four pages those four were the nearest to the first
+ * page that needed a list: the page typed on was owed at every key, and
+ * no letter was shown until the typing paused (130 pages, 75 keys at 80 ms:
+ * the first after 6.3 s, each of the others 80 ms sooner).
  */
 export function buildPagePatches(pages, prevPages, hfSig, displayList,
-  { limit = Infinity, focus = null, owedToo = false, bodyContext, bodyChanged } = {}) {
+  { limit = Infinity, focus = null, owedToo = false, edited = null, bodyContext, bodyChanged } = {}) {
   const prevHashes = new Map(prevPages.map((p) => [p.number, shownOf(p)]));
   const patches = [];
   const dirtyPages = [];
@@ -50,11 +60,13 @@ export function buildPagePatches(pages, prevPages, hfSig, displayList,
   let later = null;
   if (Number.isFinite(limit)) {
     const need = pages.filter((page) => stale(page) || owed(page));
-    const fresh = owedToo ? need : need.filter((page) => !owed(page));
+    const own = (page) => !!edited?.(page);
+    const fresh = owedToo ? need : need.filter((page) => !owed(page) || own(page));
     if (need.length > limit || fresh.length < need.length) {
-      const center = Number.isFinite(focus) ? focus : (fresh[0] ?? need[0])?.number;
+      const center = Number.isFinite(focus) ? focus : (fresh.find(own) ?? fresh[0] ?? need[0])?.number;
       const now = new Set([...fresh]
-        .sort((a, b) => Math.abs(a.number - center) - Math.abs(b.number - center) || a.number - b.number)
+        .sort((a, b) => own(b) - own(a) ||
+          Math.abs(a.number - center) - Math.abs(b.number - center) || a.number - b.number)
         .slice(0, Math.max(0, limit)));
       // (a shrink sends the surviving tail whatever happens: below)
       if (pages.length < prevPages.length) now.add(pages.at(-1));

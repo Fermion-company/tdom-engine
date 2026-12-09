@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { reconcile } from './pagebuilder.js';
-import { nextEditHold, editPageRenderIds, focusRescueIds } from './update-helpers.js';
+import { nextEditHold, editPageRenderIds, focusRescueIds, pagesDrawing } from './update-helpers.js';
 import { buildPagePatches, EAGER_PAGES } from './page-patches.js';
 import { buildUpdateResponse } from './update-response.js';
 import { physicalReplayReady, residentPaintable } from './ship-pacing.js';
@@ -44,12 +44,20 @@ export function finalizeUpdate(engine, {
   // (since which revision each page's head and foot inputs are what they are
   // now: its display list carries it, engine-v3.js #noteFurnitureInputs)
   noteFurnitureInputs(pages);
-  // (the pages nearest the edit now, the others a few at a time afterwards:
-  // page-patches.js EAGER_PAGES. A boot delivers every page.)
+  // (the pages the edit is on and those nearest to them now, the others a
+  // few at a time afterwards: page-patches.js EAGER_PAGES. A boot delivers
+  // every page.)
+  const editPages = rebooted ? null : pagesDrawing(pages, dirtySource);
   const { patches, dirtyPages, later } = buildPagePatches(pages, engine.pages, (page) => engine.furnitureSig(page.number, page), displayList,
-    { limit: rebooted ? Infinity : EAGER_PAGES, bodyContext: `${engine.srcRev}/${pages.length}`,
+    { limit: rebooted ? Infinity : EAGER_PAGES, edited: editPages?.size ? (page) => editPages.has(page) : null,
+      bodyContext: `${engine.srcRev}/${pages.length}`,
       bodyChanged: (page, stamp) => displayListBodyChanged(page, noted?.specs?.[page.number - 1], stamp) });
-  if (dirtyPages.length) engine.owedFocus = dirtyPages[0];
+  // (where the owed pages are counted from: the edit's own page, not a page
+  // before it that was built again for another reason)
+  if (dirtyPages.length) {
+    const own = editPages?.size ? pages.find((page) => editPages.has(page) && dirtyPages.includes(page.number)) : null;
+    engine.owedFocus = own?.number ?? dirtyPages[0];
+  }
   if (!advanceSrcRev) {
     // A cold resume owes the keystroke its page: when another walk already
     // typeset the block and published the page through the async channel,

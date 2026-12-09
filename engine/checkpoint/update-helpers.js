@@ -137,6 +137,19 @@ export function focusRescueIds(pages, focusIds, rescueQueue) {
   return ids;
 }
 
+/** The pages that draw a block of `ids`: its lines, its floats, or the
+ * place kept for it while its picture is on the way. */
+export function pagesDrawing(pages, ids) {
+  const found = new Set();
+  if (!ids?.size) return found;
+  const has = (entries) => !!entries?.some((entry) => ids.has(entry.blockId));
+  for (const page of pages) {
+    if (page.draw?.some((draw) => ids.has(draw.u?.blockId)) || page.pendingExact?.some((id) => ids.has(id)) ||
+        has(page.topFloats) || has(page.botFloats)) found.add(page);
+  }
+  return found;
+}
+
 export function nextEditHold(fgStop, dirtyBlocks, blocks, editHold) {
   const locusPins = [fgStop];
   for (const id of dirtyBlocks) {

@@ -74,6 +74,51 @@ test('with a limit, the pages nearest the focus are built and the others are owe
   assert.deepEqual([built, sent(result), result.later], [[], [], 0]);
 });
 
+test('the pages the edit is on are built before pages nearer the start that need a list, owed or not', () => {
+  const { built, list } = builder();
+  // forty pages shown; the first five are built again at every revision (a table of contents)
+  let pages = Array.from({ length: 40 }, (_, i) => page(i + 1, `a${i + 1}`));
+  buildPagePatches(pages, [], 'hf', list);
+  const key = (stamp, typed) => pages.map((p) => (p.number <= 5 ? page(p.number, `toc${p.number}@${stamp}`)
+    : p.number === 31 ? page(31, `typed${typed}`) : p));
+  const on31 = (p) => p.number === 31;
+
+  // without the edit's pages told, the first pages that need a list are taken (as before)
+  built.length = 0;
+  let next = key(1, 1);
+  let result = buildPagePatches(next, pages, 'hf', list, { limit: 4 });
+  assert.deepEqual(built, [1, 2, 3, 4]);
+  assert.equal(result.later, 2, 'page 5 and the page typed on');
+  // …and the page typed on, owed since, is left to the pump at the next key as well
+  pages = next;
+  built.length = 0;
+  next = pages.map((p) => (p.number <= 4 ? page(p.number, `toc${p.number}@2`) : p));
+  result = buildPagePatches(next, pages, 'hf', list, { limit: 4 });
+  assert.ok(!built.includes(31), 'the case this test is about');
+
+  // told, the page typed on is built although owed, then the pages nearest to it
+  pages = next;
+  built.length = 0;
+  next = key(3, 3);
+  result = buildPagePatches(next, pages, 'hf', list, { limit: 4, edited: on31 });
+  assert.deepEqual(built, [3, 4, 5, 31]);
+  assert.deepEqual(sent(result), [3, 4, 5, 31]);
+  assert.equal(next[30].owed, undefined);
+  assert.equal(result.later, 2, 'the two pages farthest from the edit');
+  // each further key: its own page again, and the same neighbours
+  pages = next;
+  built.length = 0;
+  next = key(4, 4);
+  result = buildPagePatches(next, pages, 'hf', list, { limit: 4, edited: on31 });
+  assert.deepEqual(built, [3, 4, 5, 31]);
+  // a limit smaller than the pages of the edit still builds only that many, nearest the focus
+  pages = next;
+  built.length = 0;
+  next = pages.map((p) => (p.number >= 30 && p.number <= 33 ? page(p.number, `moved${p.number}`) : p));
+  result = buildPagePatches(next, pages, 'hf', list, { limit: 2, focus: 31, edited: (p) => p.number >= 30 && p.number <= 33 });
+  assert.deepEqual(built, [30, 31]);
+});
+
 test('an owed page is sent only if it differs from what the viewers show, whoever builds its list', () => {
   const { built, list } = builder();
   let pages = Array.from({ length: 6 }, (_, i) => page(i + 1, `a${i + 1}`));
