@@ -775,12 +775,14 @@ end
 -- The replay stood in the displayed run's state at JOIN_AT. A child ends
 -- the job here, between two units, where \end is an ordinary command: its
 -- PDF holds every page shipped so far, finished the usual way, and is what
--- the viewer is shown at once. This process reads on to the end of the
--- document; what it finds there is compared with what was shown.
+-- the viewer is shown at once. This process waits until it is told to read
+-- on to the end of the document (SGO: typing has paused, or the child's
+-- PDF was not shown); what it finds there is compared with what was shown.
 local function fork_joiner()
   local dir = WORKDIR .. '/ship-g' .. GEN .. '-join' .. PAGE
   local branch = prepare_branch(dir)
   local prepared_input = prepare_private_input()
+  send('SJOIN ' .. PAGE .. '\n')
   local pid = fk.fork()
   if pid == 0 then
     adopt_private_input(prepared_input)
@@ -791,6 +793,14 @@ local function fork_joiner()
     return true
   end
   release_private_input(prepared_input)
+  fk.set_interactive(0)
+  while true do
+    local line = conn:receive('*l')
+    if not line then fk._exit(0) end
+    local cmd = line:match('^(%S+)')
+    if cmd == 'SGO' then break end
+    if cmd == 'DIE' then fk._exit(0) end
+  end
   return false
 end
 

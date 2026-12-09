@@ -35,6 +35,22 @@ const envMs = (name, fallback) => {
 };
 
 export const shipCatchupMs = () => envMs('TDOM_SHIP_CATCHUP_MS', DEFAULT_CATCHUP_MS);
+
+/**
+ * How long a paintable keystroke's replay is held: as long as the replay
+ * itself is expected to take before its pages are shown (what the last one
+ * took from the process it left before the edit, where the next one
+ * starts), at most the catch-up period. A replay the next key cuts off
+ * is wasted work of at most its own length; one that takes a tenth of a
+ * second (it ends where it meets the displayed run, shipping.js) no longer
+ * waits nine tenths for typing to pause. Reading on to the end of the
+ * document, the long part, waits behind it (ShippingChain#readOnWhenQuiet).
+ */
+export function shipHoldMs(engine) {
+  const catchup = shipCatchupMs();
+  const shown = engine.shipping?.shownEstimateMs?.();
+  return Number.isFinite(shown) && shown >= 0 ? Math.min(catchup, shown) : catchup;
+}
 export const shipIdleMs = () => envMs('TDOM_SHIP_IDLE_MS', DEFAULT_IDLE_MS);
 
 function hasInputChanges(changes) {
@@ -158,8 +174,9 @@ export function deferShipUpdate(engine, text, projectInputChanges, run, editedBl
     return;
   }
   engine.shipDeferred = { text, projectInputChanges, srcRev: engine.srcRev, block: editedBlock };
+  engine.shipping?.noteKey?.();
   clearTimeout(engine.shipDeferTimer);
-  engine.shipDeferTimer = setTimeout(() => flushDeferredShipUpdate(engine, run, { yieldToCanonical: true }), shipCatchupMs());
+  engine.shipDeferTimer = setTimeout(() => flushDeferredShipUpdate(engine, run, { yieldToCanonical: true }), shipHoldMs(engine));
   engine.shipDeferTimer.unref?.();
 }
 

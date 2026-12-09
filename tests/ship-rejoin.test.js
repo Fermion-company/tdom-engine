@@ -195,3 +195,45 @@ test('a key that moves every page after it is shown when its replay ends, as bef
     assert.equal(chain.info().rejectReason, 'page-count-changed');
   }
 });
+
+test('the replay behind a held key reads on once typing has paused', opts, async () => {
+  const chain = await boot('paused', sectioned);
+  const reading = [];
+  let held = false;
+  const record = chain.onWave;
+  chain.onWave = (wave) => {
+    record(wave);
+    // (another key the viewer paints itself, typed while the wave is on display)
+    if (held) chain.noteKey();
+    setImmediate(() => reading.push(chain.rootPeer?.readingOn === true));
+  };
+  const first = typeAt(sectioned, 75);
+  assert.equal(chain.resume(first).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length === 1, 'the wave');
+  assert.ok(Number.isInteger(chain.waves[0].metAt));
+  await settled(chain);
+  // what the next key here is expected to take is what this one took
+  assert.ok(chain.shownEstimateMs() >= 0 && chain.shownEstimateMs() < 60_000);
+
+  held = true;
+  chain.noteKey();
+  assert.equal(chain.resume(typeAt(first, 75)).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length === 2, 'the second wave');
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+  // a key that reaches the chain at once is read on from at once; behind a
+  // held one the replay waits where it met the displayed run
+  assert.deepEqual(reading, [true, false]);
+  assert.equal(chain.info().waveShown, true);
+  assert.equal(chain.info().waveReady, false);
+  await settled(chain);
+  assert.deepEqual(chain.settles.map((event) => event.repainted), [false, false]);
+});
+
+test('a held key waits as long as its replay is expected to take', async () => {
+  const { shipHoldMs, shipCatchupMs } = await import('../engine/checkpoint/ship-pacing.js');
+  const engine = (shown) => ({ shipping: { shownEstimateMs: () => shown } });
+  assert.equal(shipHoldMs(engine(null)), shipCatchupMs());
+  assert.equal(shipHoldMs(engine(120)), 120);
+  assert.equal(shipHoldMs(engine(60_000)), shipCatchupMs());
+  assert.equal(shipHoldMs({}), shipCatchupMs());
+});

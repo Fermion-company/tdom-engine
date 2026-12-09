@@ -26,6 +26,7 @@ import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
+import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
 import { paginationAuxChange } from './shipping-seeds.js';
 import { ensureShim } from './forkshim.js';
@@ -330,6 +331,21 @@ export class ShippingChain {
     this.wavePass = 0;
     this.onSettled = null; // callback({gen, elapsedMs, repainted}) — the replay behind a joined wave reached the end
     this.rejoin = process.env.TDOM_SHIP_REJOIN !== '0';
+    // The replay behind a wave shown this way waits until it is told to
+    // read on. For a key whose replay was held until typing paused
+    // (ship-pacing.js: the viewer paints such keys itself) that is once no
+    // key has come for as long as reading on is expected to take (what
+    // those pages took in the displayed run), at most the catch-up period:
+    // a key meanwhile replaces it unread. For any other key it is at once.
+    this.readOnTimer = null;
+    this.keyAt = 0; // when the held key the running replay is for was typed
+    this.heldKeyAt = 0; // a held key typed since that has not been replayed yet
+    this.lastShipAt = 0;
+    // What a replay of the next key at the same place is expected to take
+    // before its pages are shown: what this one took from the boundary it
+    // left a process at (the next one starts there) to its announcement.
+    this.shownMs = null;
+    this.nextStartsAt = 0;
     this.sweepTimer = null;
     // Replays a waiting process was told to start and that have not said
     // hello yet: that process is still filling their directories.
@@ -361,6 +377,8 @@ export class ShippingChain {
   }
 
   #reportWaveOutcome(outcome, reason = null, pagination = null) {
+    // (what a wave here takes is not known from one that was not shown)
+    if (outcome === 'rejected') this.shownMs = null;
     try {
       this.onWaveOutcome?.({
         gen: this.gen,
@@ -417,7 +435,8 @@ export class ShippingChain {
       }
       if (peer === this.joiner) {
         this.joiner = null;
-        this.#settleJoiner(peer);
+        // (not shown: the replay completes the wave the ordinary way, now)
+        if (!this.#settleJoiner(peer)) this.#readOn(peer.gen);
       }
       if (peer === this.plant?.root) this.#stopPlant();
       if (peer === this.lateRoot) {
@@ -564,6 +583,15 @@ export class ShippingChain {
       }
       return;
     }
+    if (kind === 'SJOIN') {
+      // (a replay root stands where it met the displayed run and waits)
+      peer.waitingAt = Number(parts[1]);
+      if (peer.readingOn || peer === this.lateRoot) {
+        peer.readingOn = true;
+        peer.send('SGO\n');
+      }
+      return;
+    }
     if (kind === 'SNEED') {
       if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root) {
         peer.send('DIE\n');
@@ -600,7 +628,13 @@ export class ShippingChain {
         return;
       }
       if (gen !== this.gen) return; // a superseded lineage's late report
-      this.ships.push({ page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null });
+      const shippedAt = Date.now();
+      this.ships.push({
+        page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null,
+        ms: Math.max(0, shippedAt - this.lastShipAt),
+      });
+      this.lastShipAt = shippedAt;
+      if (page === this.frontier?.page && this.frontier.gen === gen) this.nextStartsAt = shippedAt;
       const frontier = this.frontier;
       if (frontier?.gen === gen && frontier.state === 'pending' && page <= frontier.page) {
         // still on the unchanged prefix: every boundary must fall where the
@@ -889,6 +923,7 @@ export class ShippingChain {
         return;
       }
       if (met) this.wavePass++;
+      else this.shownMs = Date.now() - this.nextStartsAt;
       this.onWave?.({
         pages: Array.from({ length: pageCount }, (_, index) => index + 1),
         ...(this.wavePapers ? { papers: this.wavePapers } : {}),
@@ -924,23 +959,27 @@ export class ShippingChain {
   #settleJoiner(peer) {
     const gen = peer.gen;
     const page = peer.idx;
-    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null) return;
+    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null) return false;
     const here = this.ships.find((ship) => ship.gen === gen && ship.page === page);
     const there = this.displayed.get(page);
     if (!here || !there?.state || here.nline !== there.nline || here.state !== there.state ||
-        page >= this.baselinePages || here.nline <= this.displayedChangedLast) return;
+        page >= this.baselinePages || here.nline <= this.displayedChangedLast) return false;
     const dir = path.join(this.workDir, `ship-g${gen}-join${page}`);
     const pdf = path.join(dir, 'driver-ship.pdf');
-    if (!this.#outputsStartBaseline(dir)) return;
+    if (!this.#outputsStartBaseline(dir)) return false;
     const snapshotId = this.acceptedSnapshotId;
     const cutoffMs = this.waveCutoffMs();
     void this.#validateCompletePdf(pdf, page).then((valid) => {
-      if (!valid || this.disposed || gen !== this.gen || snapshotId !== this.acceptedSnapshotId ||
+      if (this.disposed || gen !== this.gen || snapshotId !== this.acceptedSnapshotId ||
           this.wavePublishedGen === gen) return;
       const elapsedMs = Date.now() - this.waveStartedAt;
-      if (elapsedMs >= cutoffMs) return; // the deadline owns this wave
       const own = this.wavePapersPdf === pdf ? this.wavePapers : null;
-      if (!!own !== !!this.displayedPapers) return; // pages of their own sizes, and no box for each
+      // (past the deadline, or pages of their own sizes and no box for
+      // each: the replay completes the wave the ordinary way)
+      if (!valid || elapsedMs >= cutoffMs || !!own !== !!this.displayedPapers) {
+        this.#readOn(gen);
+        return;
+      }
       const papers = own ? [...own, ...this.displayedPapers.slice(page)] : null;
       this.wavePublishedGen = gen;
       clearTimeout(this.waveDeadlineTimer);
@@ -965,9 +1004,56 @@ export class ShippingChain {
         acceptedAt: this.waveStartedAt,
         deadlineAt: this.waveStartedAt + this.visibleCutoffMs(),
       });
-      // (a short tail: the replay may have reached the end meanwhile)
-      this.#maybeWaveReady();
+      this.shownMs = Date.now() - this.nextStartsAt;
+      this.#readOnWhenQuiet(gen, page);
     });
+    return true;
+  }
+
+  /** Tell the replay waiting behind a wave to read on to the end. */
+  #readOn(gen) {
+    clearTimeout(this.readOnTimer);
+    this.readOnTimer = null;
+    const root = [this.rootPeer, this.lateRoot].find((peer) => peer?.alive && peer.gen === gen);
+    if (this.disposed || !root || root.readingOn) return;
+    root.readingOn = true;
+    if (root.waitingAt == null) return; // told when it gets there (SJOIN)
+    this.lastShipAt = Date.now();
+    root.send('SGO\n');
+  }
+
+  #readOnWhenQuiet(gen, fromPage) {
+    clearTimeout(this.readOnTimer);
+    this.readOnTimer = null;
+    if (this.disposed || gen !== this.gen || !this.rootPeer?.alive || this.rootPeer.readingOn) return;
+    const typedAt = Math.max(this.keyAt, this.heldKeyAt);
+    let rest = 0;
+    for (let page = fromPage + 1; typedAt && page <= this.baselinePages; page++) {
+      rest += this.displayed.get(page)?.ms ?? Infinity;
+    }
+    const wait = typedAt ? Math.min(shipCatchupMs(), rest) - (Date.now() - typedAt) : 0;
+    if (!(wait > 0)) {
+      this.#readOn(gen);
+      return;
+    }
+    this.readOnTimer = setTimeout(() => {
+      this.readOnTimer = null;
+      this.#readOnWhenQuiet(gen, fromPage);
+    }, wait);
+    this.readOnTimer.unref?.();
+  }
+
+  /** A key was typed whose replay is held until typing pauses
+   * (ship-pacing.js): the replay waiting behind the wave on display waits
+   * on, and so will the one for this key. */
+  noteKey() {
+    this.heldKeyAt = Date.now();
+  }
+
+  /** What the last wave shown took from resume to announcement: what the
+   * next one at the same place is expected to take. */
+  shownEstimateMs() {
+    return this.shownMs;
   }
 
   /** The PDF a page on display comes from. */
@@ -1262,6 +1348,10 @@ export class ShippingChain {
     this.joiner = null;
     this.joined = null;
     this.starting.clear();
+    clearTimeout(this.readOnTimer);
+    this.readOnTimer = null;
+    this.lastShipAt = Date.now();
+    this.shownMs = null;
     this.lastRejectReason = null;
     // The daemon's path and the work directory go to Lua in a file beside the
     // driver, read by its bare name (TeX starts in the work directory): a
@@ -1475,6 +1565,10 @@ export class ShippingChain {
     const joiner = this.joiner;
     this.joiner = null;
     this.joined = null;
+    clearTimeout(this.readOnTimer);
+    this.readOnTimer = null;
+    this.keyAt = this.heldKeyAt;
+    this.heldKeyAt = 0;
     if (joiner?.alive) {
       joiner.send('DIE\n');
       if (joiner.pid) {
@@ -1531,6 +1625,8 @@ export class ShippingChain {
     this.waveFromPage = best.page + 1;
     this.wavePrefixPage = best.page;
     this.waveStartedAt = Date.now();
+    this.lastShipAt = this.waveStartedAt;
+    this.nextStartsAt = this.waveStartedAt;
     // Sample the known tail within its available budget before forking.
     // Creating and then immediately retiring every page checkpoint forces
     // the replay root to copy the same font heap over and over.
@@ -1575,6 +1671,8 @@ export class ShippingChain {
       if (root?.alive) this.#adoptLateRoot(root);
       else if (root) this.#dropLateWave();
       else this.lateGen = deadlineGen; // still on its way here: adopted when it says hello
+      // (nothing of it is shown: it does not wait where it meets the displayed run)
+      this.#readOn(deadlineGen);
       for (const [page, pageGen] of [...this.pageGen]) {
         if (pageGen !== deadlineGen) continue;
         this.pageGen.delete(page);
@@ -1676,6 +1774,20 @@ export class ShippingChain {
     if (!(peer?.alive && peer.gen === frontier.gen)) return;
     frontier.state = 'ready';
     if (this.plant?.gen !== frontier.gen) return;
+    // A key here is replayed from this process through the page its unit
+    // ends on and the next: what the displayed run took for those pages is
+    // what that replay is expected to take, until one was measured.
+    let through = Infinity;
+    for (const [page, ship] of this.displayed) {
+      if (ship.nline >= this.plant.unit && page < through) through = page;
+    }
+    let expected = 0;
+    for (let page = frontier.page + 1; page <= through + 1 && expected < Infinity; page++) {
+      const ship = this.displayed.get(page);
+      if (!ship) break;
+      expected += ship.ms ?? Infinity;
+    }
+    this.shownMs = Number.isFinite(expected) ? expected : null;
     // The process stands at a certified boundary of the current source: from
     // here on it is one of that run's, and its replay has nothing left to do.
     const lineage = this.ships.find((ship) => ship.page === frontier.page)?.gen ?? this.gen;
@@ -1742,7 +1854,7 @@ export class ShippingChain {
     if (base < 0) return false;
     this.#sweepSoon();
     const gen = ++this.plantSeq;
-    this.plant = { gen, page, root: null };
+    this.plant = { gen, page, root: null, unit: firstUnit };
     this.frontier = { page, gen, state: 'pending' };
     this.starting.add(gen);
     this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page}\n`);
@@ -1927,6 +2039,8 @@ export class ShippingChain {
     this.waveDeadlineTimer = null;
     clearTimeout(this.sweepTimer);
     this.sweepTimer = null;
+    clearTimeout(this.readOnTimer);
+    this.readOnTimer = null;
     for (const peer of this.peers) {
       peer.send('DIE\n');
       if (peer.pid) {
