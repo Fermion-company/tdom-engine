@@ -448,22 +448,28 @@ test('an overtaken replay that meets the displayed run nowhere leaves its run fo
     'no process of the replays before it is left');
 });
 
-test('a replay past its deadline leaves its run as well, stopped by the next key or not', opts, async () => {
+test('a replay the compile was let go beside is shown at the end of the document, overtaken by the next key or not', opts, async () => {
   const chain = await boot('late', flat);
   const pages = chain.baselinePages;
   const first = typeAt(flat, 300);
   chain.resume(first);
   await settled(chain);
   try {
-    // too late to be shown, and at the end of the document before the next key
+    // it meets the run on display nowhere, and is at the end of the document before the next key
     const wrapped = typeAt(first, 300, WRAP);
     process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
-    assert.equal(chain.resume(wrapped).mode, 'resumed');
-    const lateGen = chain.gen;
-    await until(() => chain.err || chain.info().leftRun === lateGen, 'the late replay at the end of the document');
-    process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
-    assert.equal(chain.info().rejectReason, 'deadline-exceeded');
     let shown = chain.waves.length;
+    assert.equal(chain.resume(wrapped).mode, 'resumed');
+    const overdueGen = chain.gen;
+    await until(() => chain.err || chain.waves.length > shown, 'the wave of the replay that read to the end');
+    process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+    assert.equal(chain.waves.at(-1).gen, overdueGen);
+    assert.equal(chain.waves.at(-1).metAt, undefined);
+    assert.equal(chain.info().overdue, true, 'the compile was let go beside it');
+    assert.equal(chain.info().rejectReason, null);
+    await settled(chain);
+    await sameAsFresh(chain, wrapped, 'overdue-wrapped', [chain.waves.at(-1).fromPage, pages - 1, pages]);
+    shown = chain.waves.length;
     const second = typeAt(wrapped, 300, 'q');
     assert.equal(chain.resume(second).mode, 'resumed');
     await until(() => chain.err || chain.waves.length > shown, 'the wave of the next key');
@@ -481,14 +487,14 @@ test('a replay past its deadline leaves its run as well, stopped by the next key
       if (againGen !== null || gen !== chain.gen || page < pages - 1) return;
       againGen = gen;
       process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
-      assert.equal(chain.info().rejectReason, 'deadline-exceeded');
+      assert.equal(chain.info().overdue, true);
       assert.equal(chain.resume(third).mode, 'resumed');
       assert.equal(chain.info().overtaken, againGen, 'it reads on behind the replay of that key');
     };
     process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
     assert.equal(chain.resume(again).mode, 'resumed');
     await until(() => chain.err || (againGen !== null && chain.info().leftRun === againGen), 'the run it leaves');
-    assert.equal(chain.info().overtakenShown, null, 'nothing of it is shown');
+    assert.equal(chain.info().overtakenShown?.gen, againGen, 'its pages are shown beside what is displayed');
     shown = chain.waves.length;
     assert.equal(chain.resume(fourth).mode, 'resumed');
     const fourthGen = chain.gen;

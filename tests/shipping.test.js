@@ -221,33 +221,34 @@ test('12-keystroke burst publishes only the terminal complete-PDF generation', o
   }
 });
 
-test('a complete but late generation never reaches the renderer', opts, async () => {
+test('a replay that outlasts the time the compile is held back for it is shown when it is complete', opts, async () => {
   const previousCutoff = process.env.TDOM_SHIP_WAVE_CUTOFF;
   process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
   const waves = [];
-  chain.onWave = (wave) => waves.push(wave);
+  const outcomes = [];
+  chain.onWave = (wave) => waves.push({ ...wave, at: Date.now() });
+  chain.onWaveOutcome = (event) => outcomes.push({ ...event, at: Date.now() });
   try {
     const current = chain.source;
     const marker = 'citations';
     const at = current.lastIndexOf(marker);
     assert.ok(at > 0);
-    assert.equal(chain.resume(current.slice(0, at) + 'z' + current.slice(at)).mode, 'resumed');
-    const rejectedGen = chain.gen;
+    const typed = current.slice(0, at) + 'z' + current.slice(at);
+    assert.equal(chain.resume(typed).mode, 'resumed');
+    const gen = chain.gen;
     await waitDone(chain);
-    assert.equal(chain.info().rejectReason, 'deadline-exceeded');
-    assert.equal(waves.length, 0);
-    assert.equal(
-      [...chain.pageGen.values()].includes(rejectedGen),
-      false,
-      'a timed-out wave contributes no page artifact to the authority map'
-    );
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(
-      [...chain.pageGen.values()].includes(rejectedGen),
-      false,
-      'late pager EXIT stays drain-only after the deadline'
-    );
+    // the compile was let go beside the replay, and the replay was not given up
+    assert.deepEqual(outcomes.map((event) => [event.gen, event.outcome]), [[gen, 'overdue']]);
+    assert.equal(chain.info().rejectReason, null);
+    assert.deepEqual(waves.map((wave) => wave.gen), [gen]);
+    assert.ok(waves[0].at >= outcomes[0].at, 'the wave came after the compile was let go');
+    assert.ok(waves[0].deadlineAt > waves[0].at, 'the renderer has time to put its pages up');
+    const truth = await coldCompile(typed, path.join(WORK, 'truth-overdue'));
+    for (const page of chain.info().shipped) {
+      assert.equal(await pageText(chain.pdfOfPage(page), page), await pageText(truth, page), `page ${page}`);
+    }
   } finally {
+    chain.onWaveOutcome = null;
     if (previousCutoff === undefined) delete process.env.TDOM_SHIP_WAVE_CUTOFF;
     else process.env.TDOM_SHIP_WAVE_CUTOFF = previousCutoff;
   }
@@ -288,8 +289,7 @@ test('standard two-column output ships the same physical pages as cold LuaLaTeX'
     );
     // This case verifies the page-count safety gate, not replay speed. Give
     // the deliberately repaginated nine-page tail enough time to reach that
-    // gate even on a shared CI runner; the dedicated deadline test above
-    // independently proves that late generations stay invisible.
+    // gate even on a shared CI runner, before the compile is let go beside it.
     process.env.TDOM_SHIP_WAVE_CUTOFF = '30000';
     const result = local.resume(expanded);
     assert.equal(result.mode, 'resumed');

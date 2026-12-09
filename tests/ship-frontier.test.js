@@ -128,11 +128,13 @@ test('a checkpoint taken inside \\tableofcontents resumes with the rest of the c
   assert.equal(waves[0].fromPage, 3);
 });
 
-test('a wave past its deadline leaves the boundary before the edit for the next keystroke', opts, async () => {
+test('a replay the compile was let go beside is shown, and leaves the boundary before the edit for the next keystroke', opts, async () => {
   // root and one more process: nothing near the edit survives the boot
   const chain = await boot('late', sectioned, { checkpointBudget: () => 2 });
   const waves = [];
+  const outcomes = [];
   chain.onWave = (wave) => waves.push(wave);
+  chain.onWaveOutcome = (event) => outcomes.push(event.outcome);
   const middle = Math.floor(ENTRIES / 2);
   const typed = typeAt(sectioned, middle);
 
@@ -142,10 +144,10 @@ test('a wave past its deadline leaves the boundary before the edit for the next 
   const frontier = chain.info().frontier;
   assert.ok(frontier && frontier.page >= first.fromPage, 'the replay is told the last boundary before the edit');
   await settled(chain);
-  assert.equal(chain.info().rejectReason, 'deadline-exceeded');
-  assert.equal(waves.length, 0, 'a late wave is not shown');
-  // its replay goes on to the end of the document behind the keystroke path
-  await until(() => chain.lateRoot === null && chain.info().pages === chain.baselinePages, 'late replay');
+  assert.deepEqual(outcomes, ['overdue'], 'the compile was let go beside the replay');
+  assert.equal(chain.info().rejectReason, null);
+  assert.equal(waves.length, 1, 'its wave is shown when it is complete');
+  assert.equal(chain.info().pages, chain.baselinePages);
   assert.equal(chain.info().frontier.state, 'ready');
   assert.ok(chain.info().checkpointPages.includes(frontier.page));
 
@@ -155,8 +157,8 @@ test('a wave past its deadline leaves the boundary before the edit for the next 
   assert.equal(second.fromPage, frontier.page + 1, 'the next keystroke there resumes one page before the edit');
   await settled(chain);
   assert.equal(chain.info().rejectReason, null);
-  assert.equal(waves.length, 1);
-  assert.equal(waves[0].fromPage, frontier.page + 1);
+  assert.equal(waves.length, 2);
+  assert.equal(waves[1].fromPage, frontier.page + 1);
 
   // a keystroke further down plants its own, past this one
   const further = chain.resume(typeAt(typeAt(typed, middle), ENTRIES - 2));

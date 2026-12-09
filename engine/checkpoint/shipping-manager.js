@@ -538,8 +538,13 @@ export function makeShippingChain(engine, queueShipBoot) {
   chain.onWaveOutcome = (event) => {
     const { gen, outcome, reason, pagination } = event;
     if (heldForItsRevision(gen, () => chain.onWaveOutcome(event))) return;
-    if (outcome !== 'rejected' || chain !== engine.shipping ||
-        engine.shipGenRev.get(gen) !== engine.srcRev) return;
+    if (chain !== engine.shipping || engine.shipGenRev.get(gen) !== engine.srcRev) return;
+    if (outcome === 'overdue') {
+      // (the replay goes on, and its wave is shown if it comes first)
+      engine.canonical?.releaseAuthorityDeferral?.();
+      return;
+    }
+    if (outcome !== 'rejected') return;
     const repaginated = reason === 'page-count-changed' && !engine.shipStale &&
       chain.acceptedSnapshotId && chain.acceptedSnapshotId === engine.shipDesiredInputSnapshot &&
       engine.shipGenSnapshot.get(gen) === chain.acceptedSnapshotId;

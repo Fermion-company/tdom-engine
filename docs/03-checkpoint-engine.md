@@ -23,7 +23,7 @@
 
 ShippingChain は root bytes に加えて、現在の静的 expander が実際に読んだ project input の logical path・bytes・read order を revision snapshot に固定する。過去の include cache は snapshot/mirror に持ち込まない。既知の単一 brace-literal `\input` の plain-text 変更だけは、その input を読む root feed unit より前の page checkpoint から再開する。chain 専用 mirror が同じ logical path を immutable bytes で shadow し、変更前 child の input buffer を持つ unit 内 checkpoint は再利用しない。root と child の両方に既存の replay safety profile を適用する。未知 reader、`\include`、複数・削除・構造変更は baseline/canonical へ戻し、旧 shipping generation を新 `srcRev` に付け替えない。
 
-編集 wave の通常期限は700msである。直近 canonical の実測時間より500ms以上短い場合だけ最大3000msまで延長し、その表示猶予中は display-demand canonical を開始しない。これにより遅い ship と全文 compile を同時に走らせず、ship が拒否された時点では待機を即解除する。完全PDFの検証、ページ数、出力manifest、source snapshotの各 gateは期限を延長しても省略しない。
+編集 wave のために display-demand canonical を待たせる時間は通常700msである。直近 canonical の実測時間より500ms以上短い場合だけ最大3000msまで延長する。ship が拒否された時点か、この時間を過ぎた時点で待機を解除する。過ぎたあとも ship の replay は続け、全文 compile と並走させて先に完成したほうを表示する。完全PDFの検証、ページ数、出力manifest、source snapshotの各 gateは、時間を過ぎた wave でも省略しない。
 
 `ensureShim` は `engine/checkpoint/prebuilt/tdomfork-<platform>-<arch>.so`、workDir の
 `tdomfork.so`、ローカル `cc` の順に試す。同梱版とキャッシュは隣の `.so.sha256` が
