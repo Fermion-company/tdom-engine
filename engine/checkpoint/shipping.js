@@ -20,6 +20,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync, utimesSync,
+  promises as fsPromises,
 } from '../fs.js';
 import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
@@ -408,6 +409,8 @@ export class ShippingChain {
     this.shownMs = null;
     this.nextStartsAt = 0;
     this.sweepTimer = null;
+    this.sweeping = null; // the removal of stale run directories under way
+    this.sweepAgain = false;
     // Replays a waiting process was told to start and that have not said
     // hello yet: that process is still filling their directories.
     this.starting = new Set();
@@ -1732,12 +1735,16 @@ export class ShippingChain {
   /** Remove, behind the keystroke path, the run directories nothing stands
    * in or reads from any more. Every replay makes one of its own, a copy
    * of the outputs so far included; nothing removed them before the chain
-   * was opened anew. */
+   * was opened anew. The files are unlinked off this thread: a book's run
+   * directories took 50-80 ms to remove one after the other, and a key
+   * typed meanwhile waited for it. */
   #sweepSoon() {
     if (this.sweepTimer || this.disposed) return;
     this.sweepTimer = setTimeout(() => {
       this.sweepTimer = null;
       if (this.disposed) return;
+      // (one sweep at a time: what it leaves is looked at again after it)
+      if (this.sweeping) { this.sweepAgain = true; return; }
       const keep = new Set([path.basename(this.rootOutputDir)]);
       const hold = (file) => { if (file) keep.add(path.basename(path.dirname(file))); };
       hold(this.publishedPdf);
@@ -1760,11 +1767,23 @@ export class ShippingChain {
       ]);
       let names = [];
       try { names = readdirSync(this.workDir); } catch { /* being removed */ }
-      for (const name of names) {
+      const stale = names.filter((name) => {
         const run = /^ship-g(\d+)-/.exec(name);
-        if (!run || keep.has(name) || running.has(Number(run[1]))) continue;
-        try { rmSync(path.join(this.workDir, name), { recursive: true, force: true }); } catch { /* still held: next time */ }
-      }
+        return run && !keep.has(name) && !running.has(Number(run[1]));
+      });
+      if (!stale.length) return;
+      this.sweeping = (async () => {
+        for (const name of stale) {
+          if (this.disposed) return;
+          await fsPromises.rm(path.join(this.workDir, name), { recursive: true, force: true })
+            .catch(() => { /* still held: next time */ });
+        }
+      })().finally(() => {
+        this.sweeping = null;
+        if (!this.sweepAgain) return;
+        this.sweepAgain = false;
+        this.#sweepSoon();
+      });
     }, 0);
     this.sweepTimer.unref?.();
   }
@@ -3129,6 +3148,8 @@ export class ShippingChain {
       this.server = null;
       await new Promise((resolve) => server.close(resolve));
     }
+    // (no file of this chain is being unlinked once this returns)
+    await this.sweeping;
     // (Windows: the chain's directory can be removed once this returns)
     await releasedByProcesses(path.join(this.workDir, 'driver-ship.log'), 3000, path.join(this.workDir, 'tdomfork.so'));
   }
