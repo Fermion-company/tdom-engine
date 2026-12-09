@@ -12506,6 +12506,18 @@ function receivePreviewEvent(msg) {
           paper: msg.papers?.[page - 1] ?? null,
         });
       }
+      // The wave's pages are the exact paper of this source revision, as a
+      // canonical compile's are. An overlay addressed to an older page
+      // leaves with that page when the wave's image replaces it
+      // (retireCanonicalAnchorOnPage); kept, its page stayed out of the
+      // wave, the wave's other pages waited for it in vain, and the exact
+      // paper came with the next canonical compile instead (2.3 s instead
+      // of 0.12 s on a 39-page article that loads pdflscape).
+      const activeAnchor = canonicalAnchorPendingPatch ?? canonicalAnchorPreview;
+      if (activeAnchor && batch.srcRev >= Number(activeAnchor.targetSrcRev ?? activeAnchor.srcRev)) {
+        canonicalAnchorPendingPatch = null;
+        if (canonicalAnchorPreview) canonicalAnchorPreview.retiring = true;
+      }
       // There may be no visible page during a reset/resize. The backing
       // generation is already committed; its first future page is rendered
       // lazily from the complete PDF rather than a stale pager fragment.
