@@ -683,7 +683,8 @@ async function shipEditOutcome(work, doc, marker, openOptions = {}) {
   const waves = [];
   chain.onWave = (wave) => waves.push(wave);
   try {
-    await chain.open(doc, openOptions);
+    const { shown: _shown, ...chainOptions } = openOptions;
+    await chain.open(doc, chainOptions);
     const t0 = Date.now();
     while ((!chain.info().baselineReady || !chain.info().done) && Date.now() - t0 < 120_000) {
       await new Promise((r) => setTimeout(r, 25));
@@ -700,8 +701,9 @@ async function shipEditOutcome(work, doc, marker, openOptions = {}) {
     while (!chain.done && !chain.err && Date.now() - t1 < 30_000) await new Promise((r) => setTimeout(r, 20));
     let aux = null;
     try { aux = readFileSync(path.join(chain.rootOutputDir, 'driver-ship.aux'), 'utf8'); } catch { /* none written */ }
-    return { wave: waves.find((wave) => wave.gen === generation), reject: chain.info().rejectReason,
-      auxBefore: chain.baselineAux, aux };
+    const wave = waves.find((candidate) => candidate.gen === generation);
+    if (wave) await openOptions.shown?.(chain, next);
+    return { wave, reject: chain.info().rejectReason, auxBefore: chain.baselineAux, aux };
   } finally {
     await chain.close();
   }
@@ -862,6 +864,96 @@ test('a heading moved under a table of contents: its compile starts from the rep
     delete process.env.TDOM_SHIP_CATCHUP_MS;
     await eng.close();
   }
+});
+
+// The sections of headingsDoc with a label each, and one sentence that
+// refers to the heading the edit moves to the next page ("Topic 4").
+const labelledDoc = (packages, reference) => headingsDoc(null)
+  .replace('\\begin{document}', `${packages}\n\\begin{document}`)
+  .replace(/\\section\{Topic (\d+)\}/g, '\\section{Topic $1}\\label{sec:$1}')
+  .replace('Opening paragraph MOVEMARK', `Opening paragraph (${reference}) MOVEMARK`);
+const labelLine = (aux, name) => (aux ?? '').split('\n').find((line) => line.startsWith(`\\newlabel{${name}}`));
+
+async function labelledEditOutcome(name, packages, reference) {
+  const doc = labelledDoc(packages, reference);
+  const cold = path.join(WORK, `${name}-cold`);
+  await coldCompile(doc, cold);
+  let compared = 0;
+  const outcome = await shipEditOutcome(path.join(WORK, name), doc, 'MOVEMARK', {
+    seedFiles: { aux: readFileSync(path.join(cold, 'main.aux'), 'utf8') },
+    shown: async (chain, next) => {
+      const truth = await coldCompile(next, path.join(WORK, `${name}-truth`));
+      for (const page of chain.info().shipped) {
+        assert.equal(await pageText(chain.publishedPdf, page), await pageText(truth, page), `page ${page} of the wave`);
+        compared++;
+      }
+    },
+  });
+  return { ...outcome, compared };
+}
+
+test('a label moved to the next page keeps the wave while nothing reads its page', opts, async () => {
+  const { wave, reject, auxBefore, aux, compared } = await labelledEditOutcome('label-page-unread', '', 'see section \\ref{sec:4}');
+  assert.match(labelLine(auxBefore, 'sec:4'), /^\\newlabel\{sec:4\}\{\{4\}\{1\}/);
+  assert.match(labelLine(aux, 'sec:4'), /^\\newlabel\{sec:4\}\{\{4\}\{2\}/, 'the edit moved the label to page 2');
+  assert.ok(wave, `\\ref reads the number of the section, not its page (${reject})`);
+  assert.equal(reject, null);
+  assert.ok(compared >= 7, 'every page of the wave is the page a fresh compile sets');
+});
+
+test('a label moved to the next page still rejects the wave where \\pageref reads its page', opts, async () => {
+  const { wave, reject, auxBefore, aux } = await labelledEditOutcome('label-page-read', '', 'on page \\pageref{sec:4}');
+  assert.notEqual(labelLine(aux, 'sec:4'), labelLine(auxBefore, 'sec:4'));
+  assert.equal(wave, undefined, 'the opening paragraph would show the old page');
+  assert.equal(reject, 'output-manifest-changed');
+});
+
+test('the page of a label that does not move may be read', opts, async () => {
+  const { wave, reject, auxBefore, aux } = await labelledEditOutcome('label-page-other', '', 'on page \\pageref{sec:20}');
+  assert.equal(labelLine(aux, 'sec:20'), labelLine(auxBefore, 'sec:20'));
+  assert.notEqual(labelLine(aux, 'sec:4'), labelLine(auxBefore, 'sec:4'));
+  assert.ok(wave, `the page that was read is the page it still has (${reject})`);
+});
+
+// Which heading the edit moves depends on what the packages do to the
+// spacing: LaTeX is asked (the opening paragraph is one short line whichever
+// section it names).
+async function movedSection(name, packages, referenceOf) {
+  const probe = labelledDoc(packages, referenceOf('sec:1'));
+  const lines = async (doc, dir) => {
+    await coldCompile(doc, path.join(WORK, dir));
+    return readFileSync(path.join(WORK, dir, 'main.aux'), 'utf8').split('\n').filter((line) => /^\\newlabel\{sec:\d+\}/.test(line));
+  };
+  const before = await lines(probe, `${name}-probe-a`);
+  const after = await lines(probe.replace('MOVEMARK', 'MOVEMARK with a longer sentence that wraps onto one more line of the text block'), `${name}-probe-b`);
+  const moved = before.find((line, index) => line !== after[index]);
+  assert.ok(moved, 'the edit moves a heading to another page');
+  return /^\\newlabel\{(sec:\d+)\}/.exec(moved)[1];
+}
+
+test('hyperref: \\ref and \\autoref keep the wave and \\pageref rejects it', opts, async () => {
+  const hyperref = '\\usepackage{hyperref}';
+  // (short enough to leave the opening paragraph on one line)
+  const linked = (label) => `\\ref{${label}}, \\autoref{${label}}`;
+  const label = await movedSection('label-hyperref', hyperref, linked);
+  const kept = await labelledEditOutcome('label-hyperref', hyperref, linked(label));
+  assert.notEqual(labelLine(kept.aux, label), labelLine(kept.auxBefore, label));
+  assert.ok(kept.wave, `the link goes to the heading, wherever its page (${kept.reject})`);
+  assert.ok(kept.compared >= 7);
+  const paged = (name) => `on page \\pageref{${name}}`;
+  const read = await labelledEditOutcome('label-hyperref-page', hyperref, paged(await movedSection('label-hyperref-page', hyperref, paged)));
+  assert.equal(read.wave, undefined);
+  assert.equal(read.reject, 'output-manifest-changed');
+});
+
+test('cleveref: \\cref keeps the wave and \\cpageref rejects it', opts, async () => {
+  const kept = await labelledEditOutcome('label-cref', '\\usepackage{cleveref}', 'see \\cref{sec:4}');
+  assert.notEqual(labelLine(kept.aux, 'sec:4@cref'), labelLine(kept.auxBefore, 'sec:4@cref'), 'cleveref\'s record holds the page as well');
+  assert.ok(kept.wave, `\\cref reads the type and the number (${kept.reject})`);
+  assert.ok(kept.compared >= 7);
+  const read = await labelledEditOutcome('label-cpageref', '\\usepackage{cleveref}', 'see \\cpageref{sec:4}');
+  assert.equal(read.wave, undefined);
+  assert.equal(read.reject, 'output-manifest-changed');
 });
 
 test('an \\include from a subdirectory boots the chain and replays (tex64-internal #62)', opts, async () => {

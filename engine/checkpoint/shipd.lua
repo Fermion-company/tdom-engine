@@ -281,6 +281,91 @@ function tdom_ship_posread(id)
   send('SPOS ' .. id .. '\n')
 end
 
+-- The page of a label was read. A label's page moves whenever the text
+-- above it grows by a line across a page end; the pages depend on it only
+-- where something reads it (\pageref, varioref, a page range), and most
+-- documents never do. The driver puts \TDOMshippg{n} in front of the page of
+-- every label the chain booted with (tdom_ship_pgwrap), so whatever expands
+-- or sets that page reports here first; the orchestrator lets the page of a
+-- label nothing has read drift, as it does a TikZ position.
+local PG_SENT = {}
+function tdom_ship_pgread(index)
+  if ROLE == 'pager' or ROLE == 'joiner' or PG_SENT[index] then return end
+  PG_SENT[index] = true
+  send('SPG ' .. index .. '\n')
+end
+
+-- cleveref's own record of a label (name@cref) is read by name: the page
+-- field is cut apart with delimited macros, which a token in front of it
+-- would break, and cleveref reaches it through one macro (\cpageref@getref).
+function tdom_ship_pgreadname(csname)
+  if ROLE == 'pager' or ROLE == 'joiner' or not csname or PG_SENT[csname] then return end
+  PG_SENT[csname] = true
+  send('SPGN ' .. (csname:gsub('.', function(c) return string.format('%02x', c:byte()) end)) .. '\n')
+end
+
+function tdom_ship_pgcref()
+  send('SPGC\n')
+end
+
+local function group_end(s, i)
+  if s:sub(i, i) ~= '{' then return nil end
+  local depth, n = 0, #s
+  while i <= n do
+    local c = s:sub(i, i)
+    if c == '\\' then
+      i = i + 1
+    elseif c == '{' then
+      depth = depth + 1
+    elseif c == '}' then
+      depth = depth - 1
+      if depth == 0 then return i end
+    end
+    i = i + 1
+  end
+  return nil
+end
+
+-- The label as TeX holds it is {value}{page}rest with a page of plain text
+-- (12, iv, A-3): only then is the page given its reporter. Anything else is
+-- answered as not watched (SPGM), and its page may not drift.
+local function watchable(body)
+  if not body then return false end
+  local head = group_end(body, 1)
+  local page = head and group_end(body, head + 1)
+  if not page then return false end
+  local text = body:sub(head + 2, page - 1)
+  if #text == 0 or #text > 24 or not text:match('^[%w%.%-]+$') then return false end
+  local depth, i, n = 0, page + 1, #body
+  while i <= n do
+    local c = body:sub(i, i)
+    if c == '\\' then
+      i = i + 1
+    elseif c == '{' then
+      depth = depth + 1
+    elseif c == '}' then
+      depth = depth - 1
+      if depth < 0 then return false end
+    end
+    i = i + 1
+  end
+  return depth == 0
+end
+
+function tdom_ship_pgwrap()
+  for index, name in ipairs(TDOM_SHIP_PAGE_LABELS or {}) do
+    if watchable(token.get_macro('r@' .. name)) then
+      -- (the name goes in as plain characters: a label may hold a character
+      -- that is active or special once the document has begun)
+      tex.sprint('\\TDOMshippgwrap{' .. index .. '}{')
+      tex.sprint(-2, name)
+      tex.sprint('}')
+    else
+      send('SPGM ' .. index .. '\n')
+    end
+  end
+end
+
 -- ------------------------------------------------------- state at a boundary
 
 -- Two runs that stand at a page boundary in the same state ship the same

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { pageNumberOutputsChange, paginationAuxChange } from '../engine/checkpoint/shipping-seeds.js';
+import { labelPageParts, pageNumberOutputsChange, pageWatchCandidates, paginationAuxChange } from '../engine/checkpoint/shipping-seeds.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -167,6 +167,42 @@ test('a replay may seed numeric page references but never other label fields or 
     b + '\\relax\n',
   ]) assert.equal(paginationAuxChange(a, unsafe, 1, 2), false);
   assert.equal(paginationAuxChange(a, b, 1, 3), false);
+});
+
+test('a label line is cut at its page only when it is one label and nothing else', () => {
+  const raw = String.raw;
+  assert.deepEqual(labelPageParts(raw`\newlabel{eq:x}{{1}{12}{One \{a\}}{equation.1}{}}`),
+    { name: 'eq:x', head: '1', page: '12', tail: raw`{One \{a\}}{equation.1}{}` });
+  assert.deepEqual(labelPageParts(raw`\newlabel{my eq}{{2.1}{iv}}` + '\r'), { name: 'my eq', head: '2.1', page: 'iv', tail: '' });
+  assert.deepEqual(labelPageParts(raw`\newlabel{eq:x@cref}{{[equation][1][]1}{[1][12][]12}{}{}{}}`),
+    { name: 'eq:x@cref', head: '[equation][1][]1', page: '[1][12][]12', tail: '{}{}{}' });
+  for (const [line, why] of [
+    [raw`\newlabel{x}{{1}{2}}\newlabel{y}{{1}{2}}`, 'another command after it'],
+    [raw`\newlabel{x}{{1}{2}} % note`, 'a comment'],
+    [raw`\newlabel{x}{{1}{2}}{3}`, 'more after the record'],
+    [raw`\newlabel{x}{{1}}`, 'no page'],
+    [raw`\newlabel{x}{{1}{2}}}`, 'a brace too many'],
+    [raw`\newlabel{x}{{1}{2}{open}`, 'not closed on this line'],
+    [raw`\newlabel{a\b}{{1}{2}}`, 'a control sequence in the name'],
+    [raw` \newlabel{x}{{1}{2}}`, 'not at the start of the line'],
+    [raw`\bibcite{x}{{1}{2}}`, 'not a label'],
+  ]) assert.equal(labelPageParts(line), null, why);
+});
+
+test('the labels a chain watches are those a line of their own defines, without cleveref\'s records', () => {
+  const raw = String.raw;
+  const aux = [
+    raw`\relax `,
+    raw`\@writefile{toc}{\contentsline {section}{\numberline {1}One}{1}{}\protected@file@percent }`,
+    raw`\newlabel{sec:one}{{1}{1}{One}{section.1}{}}`,
+    raw`\newlabel{sec:one@cref}{{[section][1][]1}{[1][1][]1}{}{}{}}`,
+    raw`\newlabel{eq:x}{{1}{3}{One}{equation.1}{}}`,
+    raw`\newlabel{eq:x}{{1}{9}{One}{equation.1}{}}`,
+    raw`\newlabel{odd}{{1}{2}}\relax`,
+    '',
+  ].join('\n');
+  assert.deepEqual(pageWatchCandidates(aux), ['sec:one', 'eq:x']);
+  assert.deepEqual(pageWatchCandidates(undefined), []);
 });
 
 test('a replay may seed the page numbers of labels and contents entries, and nothing else it wrote', () => {

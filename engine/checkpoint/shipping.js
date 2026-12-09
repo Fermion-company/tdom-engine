@@ -28,7 +28,7 @@ import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
 import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
-import { pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
+import { labelPageParts, pageNumberOutputsChange, pageWatchCandidates, paginationAuxChange } from './shipping-seeds.js';
 import { ensureShim } from './forkshim.js';
 import { distinctCheckpointPeerCount } from './checkpoint-retirement.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
@@ -290,6 +290,12 @@ export class ShippingChain {
     // baseline aux they are compared against (tex64-internal #64).
     this.positionReads = new Set();
     this.baselineAux = null;
+    // Labels whose page the boot run watches (by their place in the list it
+    // was given), and those whose page something has read (#pageDriftUnread).
+    this.pageLabels = [];
+    this.pageWatched = new Set();
+    this.pageReads = new Set();
+    this.crefPagesWatched = false;
     this.labels = new Map(); // key -> {val, page} captured this lineage
     this.pagePdf = new Map(); // page -> pdf path (current generation wins)
     this.pageGen = new Map(); // page -> generation owning pagePdf
@@ -724,6 +730,23 @@ export class ShippingChain {
       if (parts[1]) this.positionReads.add(parts[1]);
       return;
     }
+    if (kind === 'SPG' || kind === 'SPGM') {
+      const name = this.pageLabels[Number(parts[1]) - 1];
+      if (name === undefined) return;
+      if (kind === 'SPG') this.pageReads.add(name);
+      else this.pageWatched.delete(name);
+      return;
+    }
+    if (kind === 'SPGN') {
+      // (the control sequence cleveref read: r@<name>@cref)
+      const csname = Buffer.from(parts[1] ?? '', 'hex').toString('utf8');
+      if (csname.startsWith('r@')) this.pageReads.add(csname.slice(2));
+      return;
+    }
+    if (kind === 'SPGC') {
+      this.crefPagesWatched = true;
+      return;
+    }
     if (kind === 'SPDFROOT') {
       this.err = new Error('pdf-opened-at-root (hyperref-class document)');
       this.done = true;
@@ -916,6 +939,10 @@ export class ShippingChain {
    *   moved to the next page changed its entry, and every wave after it was
    *   refused, the exact picture 2-4 s after the key (39 pages: 1.8-3.7 s
    *   against 0.1-0.2 s).
+   * - The page of a label nothing reads (#pageDriftUnread). A labelled
+   *   equation, figure or heading that a longer paragraph moved to the next
+   *   page changes the page in its \newlabel line; \ref and \eqref read
+   *   the value beside it.
    */
   #auxDriftUnread(beforeText, afterText, partial = false) {
     const opened = this.baselineOpened;
@@ -934,9 +961,22 @@ export class ShippingChain {
       if (before[index] === after[index]) continue;
       const was = MARK.exec(before[index]);
       const now = MARK.exec(after[index]);
-      if (!was || !now || was[1] !== now[1] || this.positionReads.has(was[1])) return false;
+      if (was && now && was[1] === now[1] && !this.positionReads.has(was[1])) continue;
+      if (!this.#pageDriftUnread(before[index], after[index])) return false;
     }
     return true;
+  }
+
+  /** The two lines are one label whose page alone differs, and nothing this
+   * lineage has set read that page: the boot run watches the page of every
+   * label it started with (shipd.lua: tdom_ship_pgwrap) and of cleveref's
+   * records. */
+  #pageDriftUnread(before, after) {
+    const was = labelPageParts(before);
+    const now = labelPageParts(after);
+    if (!was || !now || was.name !== now.name || was.head !== now.head || was.tail !== now.tail) return false;
+    if (this.pageReads.has(was.name)) return false;
+    return was.name.endsWith('@cref') ? this.crefPagesWatched : this.pageWatched.has(was.name);
   }
 
   #maybeWaveReady() {
@@ -1624,6 +1664,24 @@ export class ShippingChain {
       "\\ifdefined\\pgfsys@getposition\\let\\TDOMshipgetpos\\pgfsys@getposition" +
         "\\def\\pgfsys@getposition#1{\\directlua{tdom_ship_posread('\\luaescapestring{#1}')}\\TDOMshipgetpos{#1}}\\fi"
     );
+    // report every page of a label the document reads (shipd.lua:
+    // tdom_ship_pgread). \TDOMshippgwrap{n}{name} rebuilds \r@name with
+    // \TDOMshippg{n} in front of its page and every other token as it was
+    // (\TDOMshippgG keeps a rest of one group from losing its braces).
+    L.push('\\def\\TDOMshippg#1{\\directlua{tdom_ship_pgread(#1)}}');
+    L.push('\\def\\TDOMshippgwrap#1#2{\\begingroup\\expandafter\\expandafter\\expandafter\\TDOMshippgA' +
+      '\\csname r@#2\\endcsname\\TDOMshippgQ\\TDOMshippgE{#1}{#2}}');
+    L.push('\\def\\TDOMshippgA#1#2{\\TDOMshippgB{#1}{#2}\\TDOMshippgG}');
+    L.push('\\def\\TDOMshippgB#1#2#3\\TDOMshippgQ\\TDOMshippgE#4#5{' +
+      '\\toks0{{#1}{\\TDOMshippg{#4}#2}}\\toks2\\expandafter{\\@gobble#3}' +
+      '\\expandafter\\xdef\\csname r@#5\\endcsname{\\the\\toks0 \\the\\toks2 }\\endgroup}');
+    if (hasCanonicalAux) L.push('\\directlua{tdom_ship_pgwrap()}');
+    L.push(
+      '\\ifdefined\\cpageref@getref\\let\\TDOMshipcpgetref\\cpageref@getref' +
+        "\\def\\cpageref@getref#1#2{\\directlua{tdom_ship_pgreadname('\\luaescapestring{" +
+        "\\expandafter\\csstring\\csname r@#1@cref\\endcsname}')}\\TDOMshipcpgetref{#1}{#2}}" +
+        '\\directlua{tdom_ship_pgcref()}\\fi'
+    );
     if (!hasCanonicalAux) {
       for (const [key, val] of labelSeed ?? []) {
         if (key.startsWith('cite:')) {
@@ -1721,6 +1779,12 @@ export class ShippingChain {
     this.lastShipAt = Date.now();
     this.shownMs = null;
     this.lastRejectReason = null;
+    // (the labels TeX defines from the seeded .aux; a chain that boots from
+    // a label table has no page to compare a replay's against)
+    this.pageLabels = pageWatchCandidates(seedFiles?.aux);
+    this.pageWatched = new Set(this.pageLabels);
+    this.pageReads = new Set();
+    this.crefPagesWatched = false;
     // The daemon's path and the work directory go to Lua in a file beside the
     // driver, read by its bare name (TeX starts in the work directory): a
     // path in TeX source breaks on `%`, `#`, a brace or two spaces in a row.
@@ -1728,6 +1792,7 @@ export class ShippingChain {
       '-- Written by the engine next to driver-ship.tex; read once at boot.',
       `dofile(${luaLiteral(path.join(DIR, 'shipd.lua'))})`,
       `function tdom_ship_boot_here() tdom_ship_boot(${this.port}, ${luaLiteral(this.workDir)}, ${this.privatePdf ? 1 : 0}) end`,
+      `TDOM_SHIP_PAGE_LABELS = {${this.pageLabels.map((name) => luaLiteral(name, { slashes: false })).join(',')}}`,
       '',
     ].join('\n'));
     writeFileSync(

@@ -94,6 +94,67 @@ function readGroup(text, at) {
   return null;
 }
 
+// (a "%" that is not "\%": TeX reads the rest of the line as a comment)
+function hasComment(text) {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '%') return true;
+  }
+  return false;
+}
+
+function balanced(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/**
+ * A line of an .aux that is one \newlabel and nothing else, cut at the page:
+ * \newlabel{name}{{head}{page}tail}. Two such lines that agree in name, head
+ * and tail differ in the page alone.
+ */
+export function labelPageParts(line) {
+  const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+  if (!text.startsWith('\\newlabel{') || hasComment(text)) return null;
+  const name = readGroup(text, 9);
+  if (!name || !name.value || /[{}\\\s]/.test(name.value.replace(/ /g, '')) || text[name.end] !== '{') return null;
+  const record = readGroup(text, name.end);
+  if (!record || record.end !== text.length || record.value[0] !== '{') return null;
+  const head = readGroup(record.value, 0);
+  if (!head || record.value[head.end] !== '{') return null;
+  const page = readGroup(record.value, head.end);
+  if (!page) return null;
+  const tail = record.value.slice(page.end);
+  if (!balanced(tail)) return null;
+  return { name: name.value, head: head.value, page: page.value, tail };
+}
+
+/**
+ * The labels of the .aux a chain boots from whose page the chain asks TeX to
+ * watch: every label a \newlabel line of its own defines. cleveref's own
+ * records (name@cref) are left as they are: cleveref cuts their page apart
+ * with delimited macros and reads it through one macro of its own, which is
+ * watched instead. The boot run answers for each name whether the label it
+ * holds could be watched.
+ */
+export function pageWatchCandidates(aux) {
+  const names = new Set();
+  const text = String(aux ?? '');
+  if (text.length > 4 * 1024 * 1024) return [];
+  for (const line of text.split('\n')) {
+    const parts = labelPageParts(line);
+    if (parts && !parts.name.endsWith('@cref')) names.add(parts.name);
+    if (names.size > 20000) return [];
+  }
+  return [...names];
+}
+
 /**
  * Every value a canonical aux writes for each label, in write order.
  * beamer writes the same overlay label once per slide it is active on and
