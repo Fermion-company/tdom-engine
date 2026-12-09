@@ -51,8 +51,8 @@ import { fnv1a } from '../hash.js';
 import { withProjectInputs, isPathInside, originalSearchInput } from '../project-inputs.js';
 import { mapSourceLines } from '../../web/source-line-map.js';
 import { parseFlsFiles, MAX_FLS_INPUTS } from './fls.js';
-import { buildPdfPaintPage, PDF_PAINT_INDEX_VERSION } from './canonical-paint-index.js';
-import { pdfEditGlyphs } from './pdf-edit-geometry.js';
+import { PDF_PAINT_INDEX_VERSION } from './canonical-paint-index.js';
+import { PdfReader } from './pdf-reader.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
 import { forgetSyncTeXBatchHelper, prepareSyncTeXBatchHelper, querySyncTeXRange } from './synctex-batch.js';
 import {
@@ -374,8 +374,8 @@ export class CanonicalRenderer {
     // extracted lazily. Canonical arrival prewarms the document parser; an
     // edit then pays only the candidate pages, not every page of a 500-page
     // paper. A requested page set is returned atomically or not at all.
-    this.pdfJsPromise = null;
-    this.pdfDocumentCache = new Map(); // id -> PDFDocumentProxy
+    this.pdfReader = null; // pdf.js on a thread of its own (pdf-reader.js)
+    this.pdfDocumentCache = new Set(); // ids whose PDF the reader holds open
     this.pdfDocumentInFlight = new Map(); // id -> shared open promise
     this.paintPageCache = new Map(); // `${id}:${page}` -> paint page
     this.paintPageInFlight = new Map(); // `${id}:${page}` -> shared extraction promise
@@ -819,9 +819,7 @@ export class CanonicalRenderer {
     }
     this.textCache.delete(generation.id);
     this.textBoxCache.delete(generation.id);
-    const pdfDocument = this.pdfDocumentCache.get(generation.id);
-    this.pdfDocumentCache.delete(generation.id);
-    Promise.resolve(pdfDocument?.destroy?.()).catch(() => {});
+    if (this.pdfDocumentCache.delete(generation.id)) this.#dropPdfDocument(generation.id);
     for (const key of this.paintPageCache.keys()) {
       if (key.startsWith(prefix)) this.paintPageCache.delete(key);
     }
@@ -992,9 +990,7 @@ export class CanonicalRenderer {
     this.textInFlight.clear();
     this.textBoxCache.clear();
     this.textBoxInFlight.clear();
-    for (const document of this.pdfDocumentCache.values()) {
-      Promise.resolve(document?.destroy?.()).catch(() => {});
-    }
+    for (const id of this.pdfDocumentCache) this.#dropPdfDocument(id);
     this.pdfDocumentCache.clear();
     this.pdfDocumentInFlight.clear();
     this.paintPageCache.clear();
@@ -3244,51 +3240,44 @@ export class CanonicalRenderer {
     return results;
   }
 
-  async #loadPdfJs() {
-    if (this.pdfJsPromise) return this.pdfJsPromise;
-    this.pdfJsPromise = (async () => {
+  /** pdf.js parses a PDF and builds its fonts in stretches of 100-250 ms
+   * for a book. The reader does that on a thread of its own: on this one
+   * it stood between a keystroke and its answer whenever a compile landed
+   * while the user typed. */
+  #reader() {
+    if (!this.pdfReader) {
       const configured = String(process.env.TDOM_PDFJS_PATH ?? '').trim();
-      let module;
-      if (configured) {
-        const specifier = path.isAbsolute(configured) ? pathToFileURL(configured).href : configured;
-        module = await import(specifier);
-      } else {
-        module = await import('pdfjs-dist/legacy/build/pdf.mjs');
-      }
-      if (typeof module?.getDocument !== 'function' || !module?.OPS || !module?.Util) {
-        throw new Error('pdf.js paint index API unavailable');
-      }
-      return module;
-    })();
-    return this.pdfJsPromise;
+      this.pdfReader = new PdfReader({
+        specifier: configured
+          ? (path.isAbsolute(configured) ? pathToFileURL(configured).href : configured)
+          : 'pdfjs-dist/legacy/build/pdf.mjs',
+      });
+    }
+    return this.pdfReader;
   }
 
+  #dropPdfDocument(id) {
+    void this.pdfReader?.ask('drop', { key: id }).catch(() => {});
+  }
+
+  /** Have the reader open one generation's PDF and keep it. Resolves true
+   * once it is open, null where it cannot be read or was retired. */
   #pdfDocument(id) {
     const generation = this.#resolveGeneration(id);
     if (!generation) return Promise.resolve(null);
-    if (this.pdfDocumentCache.has(generation.id)) {
-      return Promise.resolve(this.pdfDocumentCache.get(generation.id));
-    }
+    if (this.pdfDocumentCache.has(generation.id)) return Promise.resolve(true);
     const pending = this.pdfDocumentInFlight.get(generation.id);
     if (pending) return pending;
     let job;
     job = (async () => {
-      const pdfjs = await this.#loadPdfJs();
-      if (!this.#resolveGeneration(generation.id)) return null;
-      const bytes = new Uint8Array(readFileSync(generation.pdf));
-      const task = pdfjs.getDocument({
-        data: bytes,
-        disableWorker: true,
-        stopAtErrors: true,
-        isEvalSupported: false,
-      });
-      const document = await task.promise;
+      const reader = this.#reader();
+      if (!(await reader.ask('open', { key: generation.id, file: generation.pdf }))) return null;
       if (!this.#resolveGeneration(generation.id)) {
-        await document.destroy().catch(() => {});
+        void reader.ask('drop', { key: generation.id }).catch(() => {});
         return null;
       }
-      this.pdfDocumentCache.set(generation.id, document);
-      return document;
+      this.pdfDocumentCache.add(generation.id);
+      return true;
     })().catch(() => null).finally(() => {
       if (this.pdfDocumentInFlight.get(generation.id) === job) {
         this.pdfDocumentInFlight.delete(generation.id);
@@ -3307,23 +3296,9 @@ export class CanonicalRenderer {
     if (pending) return pending;
     let job;
     job = (async () => {
-      const [pdfjs, document] = await Promise.all([this.#loadPdfJs(), this.#pdfDocument(generation.id)]);
-      if (!document || !this.#resolveGeneration(generation.id)) return null;
-      const page = await document.getPage(pageNumber);
-      const [textContent, operatorList] = await Promise.all([
-        page.getTextContent({ disableNormalization: true }),
-        page.getOperatorList(),
-      ]);
-      const result = buildPdfPaintPage({
-        pageNumber,
-        textContent,
-        operatorList,
-        viewport: page.getViewport({ scale: 1 }),
-        OPS: pdfjs.OPS,
-        Util: pdfjs.Util,
-      });
+      if (!(await this.#pdfDocument(generation.id)) || !this.#resolveGeneration(generation.id)) return null;
+      const result = await this.#reader().ask('paint', { key: generation.id, file: generation.pdf, page: pageNumber });
       if (result && this.#resolveGeneration(generation.id)) this.paintPageCache.set(key, result);
-      page.cleanup?.();
       return result;
     })().catch(() => null).finally(() => {
       if (this.paintPageInFlight.get(key) === job) this.paintPageInFlight.delete(key);
@@ -3426,27 +3401,16 @@ export class CanonicalRenderer {
     generation.editGlyphs ??= new Map();
     if (!generation.editGlyphs.has(pageNumber)) {
       generation.editGlyphs.set(pageNumber, (async () => {
-        const [pdfjs, document] = await Promise.all([this.#loadPdfJs(), this.#pdfDocument(generation.id)]);
-        if (!document || !this.#resolveGeneration(generation.id)) return null;
-        const page = await document.getPage(pageNumber);
-        const operatorList = await page.getOperatorList();
-        const glyphs = pdfEditGlyphs({ operatorList, viewport: page.getViewport({ scale: 1 }),
-          commonObjs: page.commonObjs, OPS: pdfjs.OPS, Util: pdfjs.Util });
+        if (!(await this.#pdfDocument(generation.id)) || !this.#resolveGeneration(generation.id)) return null;
+        const glyphs = await this.#reader().ask('glyphs', { key: generation.id, file: generation.pdf, page: pageNumber });
         return this.#resolveGeneration(generation.id) ? glyphs : null;
       })().catch(() => null));
     }
     return generation.editGlyphs.get(pageNumber);
   }
 
-  async pdfEditGlyphs(bytes, pageNumber) {
-    const pdfjs = await this.#loadPdfJs();
-    const document = await pdfjs.getDocument({ data: new Uint8Array(bytes),
-      isEvalSupported: false, stopAtErrors: true }).promise;
-    try {
-      const page = await document.getPage(pageNumber);
-      return pdfEditGlyphs({ operatorList: await page.getOperatorList(), viewport: page.getViewport({ scale: 1 }),
-        commonObjs: page.commonObjs, OPS: pdfjs.OPS, Util: pdfjs.Util });
-    } finally { await document.destroy(); }
+  pdfEditGlyphs(bytes, pageNumber) {
+    return this.#reader().ask('glyphsOf', { bytes, page: pageNumber });
   }
 
   /**
@@ -3589,6 +3553,7 @@ export class CanonicalRenderer {
 
   dispose() {
     this.disposed = true;
+    void this.pdfReader?.close();
     forgetSyncTeXBatchHelper(this.workDir);
     this.compileEpoch++;
     clearTimeout(this.authorityResumeTimer);

@@ -65,6 +65,7 @@ host.stop();                                     // SIGTERM。常駐 TeX ツリ�
 - `PATH`: `binDirs` に渡されたホストの TeX bin ディレクトリを先頭に置き、続けて `/opt/homebrew/bin` `/usr/local/bin` `/usr/bin` `/bin` を足す。poppler（`pdftocairo` / `pdftotext` / `pdfinfo`）と fork shim をビルドする `cc` は TeX ツリーの外にあり、GUI から起動されたアプリは PATH をほとんど継承しない。
 - Windows では `/opt/homebrew/bin` などの追加は意味を持たない。ホストは `binDirs` に TeX Live の bin と Poppler の directory を渡す。engine は Poppler の `pdftotext`・`pdfinfo` を `pdftocairo` のある directory から取る。shim は同梱版を使う（docs/03 §3.1）。`proc.kill('SIGTERM')` は Windows では即時終了で、engine の shutdown handler は走らない。常駐 TeX の tree は job で回収される（docs/03 §3.2a）。
 - `TDOM_PDFJS_PATH` / `TDOM_HOST_WEB_ROOT`: ホストが既に持っている pdf.js やアセットを再利用させる。エンジンを単体で依存ゼロに保ったまま、同じものを二重に入れずに済む。
+- `TDOM_PDF_THREAD`（既定は有効）: pdf.js を専用の thread で動かす（docs/10 §10.4s）。`0` にすると server の thread で動かす。thread で pdf.js を読み込めない環境では、指定しなくても server の thread に切り替わる。
 
 ポートは 4646 起点で空きを探す。エンジンの開発既定は 4633 で、checkout で `npm start` している開発者と埋め込みエンジンが同じポートを取り合わないようにしている。
 

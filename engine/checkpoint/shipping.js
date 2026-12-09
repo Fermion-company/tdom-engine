@@ -33,6 +33,7 @@ import { ensureShim } from './forkshim.js';
 import { distinctCheckpointPeerCount } from './checkpoint-retirement.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
 import { pdfPageSvgArgs } from './util/svg.js';
+import { PdfReader } from './pdf-reader.js';
 
 const execFileP = promisify(execFile);
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -142,22 +143,6 @@ function singleReplayUnit(oldUnits, newUnits) {
     changed = index;
   }
   return changed;
-}
-
-/** Displayed box of every page, as the canonical renderer reports it:
- * width/height after /Rotate, in bp. */
-async function pdfPapers(document) {
-  const papers = [];
-  for (let index = 1; index <= document.numPages; index++) {
-    const page = await document.getPage(index);
-    const [x1, y1, x2, y2] = page.view;
-    const rotation = ((Math.round(Number(page.rotate) || 0) % 360) + 360) % 360;
-    const quarterTurn = rotation === 90 || rotation === 270;
-    const w = Math.abs(x2 - x1);
-    const h = Math.abs(y2 - y1);
-    papers.push({ w: quarterTurn ? h : w, h: quarterTurn ? w : h, rotation });
-  }
-  return papers;
 }
 
 class Peer {
@@ -426,7 +411,7 @@ export class ShippingChain {
     // Replays a waiting process was told to start and that have not said
     // hello yet: that process is still filling their directories.
     this.starting = new Set();
-    this.pdfJsPromise = null;
+    this.pdfReader = null;
     this.lastRejectReason = null;
     // The generation whose replay the compile was let go beside (-1: none).
     this.overdueGen = -1;
@@ -880,43 +865,35 @@ export class ShippingChain {
     }
   }
 
-  async #validateCompletePdf(pdf, expectedPages, papers = true) {
-    if (!existsSync(pdf)) return false;
-    try {
-      if (!this.pdfJsPromise) {
-        this.pdfJsPromise = (async () => {
-          const configured = String(process.env.TDOM_PDFJS_PATH ?? '').trim();
-          const local = path.join(DIR, '../../web/pdfjs/pdf.min.mjs');
-          const specifier = configured
-            ? (path.isAbsolute(configured) ? pathToFileURL(configured).href : configured)
-            : pathToFileURL(local).href;
-          const module = await import(specifier);
-          if (typeof module?.getDocument !== 'function') throw new Error('pdf.js unavailable');
-          if (module.GlobalWorkerOptions) {
-            const worker = configured && path.isAbsolute(configured)
-              ? path.join(path.dirname(configured), path.basename(configured).includes('.min.')
-                ? 'pdf.worker.min.mjs'
-                : 'pdf.worker.mjs')
-              : path.join(DIR, '../../web/pdfjs/pdf.worker.min.mjs');
-            module.GlobalWorkerOptions.workerSrc = pathToFileURL(worker).href;
-          }
-          return module;
-        })();
-      }
-      const pdfjs = await this.pdfJsPromise;
-      const task = pdfjs.getDocument({
-        data: new Uint8Array(readFileSync(pdf)),
-        disableWorker: true,
-        stopAtErrors: true,
-        isEvalSupported: false,
+  /** The reader of finished PDFs: a thread of its own (pdf-reader.js). */
+  #pdfReader() {
+    if (!this.pdfReader) {
+      const configured = String(process.env.TDOM_PDFJS_PATH ?? '').trim();
+      const local = path.join(DIR, '../../web/pdfjs/pdf.min.mjs');
+      const worker = configured && path.isAbsolute(configured)
+        ? path.join(path.dirname(configured), path.basename(configured).includes('.min.')
+          ? 'pdf.worker.min.mjs'
+          : 'pdf.worker.mjs')
+        : path.join(DIR, '../../web/pdfjs/pdf.worker.min.mjs');
+      this.pdfReader = new PdfReader({
+        specifier: configured
+          ? (path.isAbsolute(configured) ? pathToFileURL(configured).href : configured)
+          : pathToFileURL(local).href,
+        workerSrc: pathToFileURL(worker).href,
       });
-      const document = await task.promise;
-      const valid = document.numPages === expectedPages;
+    }
+    return this.pdfReader;
+  }
+
+  async #validateCompletePdf(pdf, expectedPages, papers = true) {
+    if (this.disposed || !existsSync(pdf)) return false;
+    try {
+      const read = await this.#pdfReader().ask('count', { file: pdf, papers: papers && !!this.pageGeometry?.() });
+      const valid = read?.pages === expectedPages;
       if (papers) {
-        this.wavePapers = valid && this.pageGeometry?.() ? await pdfPapers(document) : null;
+        this.wavePapers = valid ? read.papers : null;
         this.wavePapersPdf = pdf;
       }
-      await document.destroy().catch(() => {});
       return valid;
     } catch {
       return false;
@@ -2020,6 +1997,7 @@ export class ShippingChain {
     // would outlive the engine (a reboot's open raced engine.close() and
     // left a checkpoint lualatex and the server holding the host process).
     this.#refuseIfClosed();
+    this.#pdfReader().start();
     // Generation directory names restart at zero with each server process.
     // Remove an older chain's private branches before Lua creates this
     // chain's branches, otherwise viewer SVGs or partially written outputs
@@ -3126,6 +3104,7 @@ export class ShippingChain {
     clearTimeout(this.readOnTimer);
     this.readOnTimer = null;
     clearTimeout(this.pass?.timer);
+    void this.pdfReader?.close();
     for (const peer of this.peers) {
       peer.send('DIE\n');
       if (peer.pid) {
