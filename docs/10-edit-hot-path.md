@@ -72,8 +72,9 @@ Shipping replay の plain edit admission は brace depth 0 を要求しない。
 より前であることを要求する。したがって `\footnote{...}` や TikZ node の braced visible text も、その
 argument 全体を再入力できる cut からだけ replay する。複数ページを生成する巨大 macro argument は一つの
 unit のままなので、その unit を既に token list 化した内部 page checkpoint は選ばれない。math、comment、
-control word、inline verb / verbatim、TeX 特殊文字は fail closed のままである。moving argument が `.lof`
-などの出力 manifest を変えた generation は実行できても `TreeCommitCut` を通さず、旧 exact page を保つ。
+control word、inline verb / verbatim、TeX 特殊文字は fail closed のままである。moving argument が
+出力 manifest を変えた generation は実行できても `TreeCommitCut` を通さず、旧 exact page を保つ。違いが
+どの実行も読み返さない `.aux` の行だけの場合は通す（`\listoffigures` の無い文書の `\caption` など。11.7）。
 通常の小文書は
 `structured` のままなので、この保守策のために canonical 全文 compile を foreground で待たない。
 Phase B では lexical paragraph children と `AtomicLayoutRegion` を分離し、領域内でも証明できる

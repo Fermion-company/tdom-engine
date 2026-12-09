@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import { ShippingChain, joinOpenBracketArguments } from '../engine/checkpoint/shipping.js';
+import { ShippingChain, joinOpenBracketArguments, contentsEntryFile } from '../engine/checkpoint/shipping.js';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 
 const execFileP = promisify(execFile);
@@ -677,13 +677,13 @@ test('pdflscape pages stay structured and ship in their own geometry (tex64-inte
   }
 });
 
-async function shipEditOutcome(work, doc, marker) {
+async function shipEditOutcome(work, doc, marker, openOptions = {}) {
   rmSync(work, { recursive: true, force: true });
   const chain = new ShippingChain({ workDir: work, docDir: path.dirname(DOC) });
   const waves = [];
   chain.onWave = (wave) => waves.push(wave);
   try {
-    await chain.open(doc);
+    await chain.open(doc, openOptions);
     const t0 = Date.now();
     while ((!chain.info().baselineReady || !chain.info().done) && Date.now() - t0 < 120_000) {
       await new Promise((r) => setTimeout(r, 25));
@@ -696,7 +696,12 @@ async function shipEditOutcome(work, doc, marker) {
     while (!waves.some((wave) => wave.gen === generation) && !chain.info().rejectReason && Date.now() - t1 < 10_000) {
       await new Promise((r) => setTimeout(r, 20));
     }
-    return { wave: waves.find((wave) => wave.gen === generation), reject: chain.info().rejectReason };
+    // (the replay reads on to the end after a wave shown from where it met the displayed run)
+    while (!chain.done && !chain.err && Date.now() - t1 < 30_000) await new Promise((r) => setTimeout(r, 20));
+    let aux = null;
+    try { aux = readFileSync(path.join(chain.rootOutputDir, 'driver-ship.aux'), 'utf8'); } catch { /* none written */ }
+    return { wave: waves.find((wave) => wave.gen === generation), reject: chain.info().rejectReason,
+      auxBefore: chain.baselineAux, aux };
   } finally {
     await chain.close();
   }
@@ -738,6 +743,64 @@ test('a TikZ position the document reads back still rejects a drifted replay', o
   assert.equal(wave, undefined, 'a moved mark the page read keeps the wave out');
   assert.equal(reject, 'output-manifest-changed');
 });
+
+// Sections whose headings sit close to the page ends: one more line in the
+// opening paragraph moves one heading to the next page ("Topic 4" from page
+// 1 to page 2 without a table of contents) and changes nothing else in the
+// .aux (TeX Live 2026: 7 pages before and after).
+const headingsDoc = (contents) => [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  ...(contents === 'front' ? ['\\tableofcontents', ''] : []),
+  'Opening paragraph MOVEMARK before the sections.',
+  '',
+  ...Array.from({ length: 24 }, (_, i) => [
+    `\\section{Topic ${i + 1}}`,
+    'The quick brown fox jumps over the lazy dog and keeps running along the river bank. '
+      .repeat(contents === 'front' ? 7 + (i % 3) : 8 + (i % 2)),
+    '',
+  ]).flat(),
+  ...(contents === 'end' ? ['\\clearpage', '\\tableofcontents'] : []),
+  '\\end{document}',
+  '',
+].join('\n');
+const contentsLines = (aux) => (aux ?? '').split('\n').filter((line) => contentsEntryFile(line) === 'toc');
+const otherLines = (aux) => (aux ?? '').split('\n').filter((line) => contentsEntryFile(line) === null);
+
+test('a contents entry is one \\@writefile command on a line of its own', () => {
+  const raw = String.raw;
+  assert.equal(contentsEntryFile(raw`\@writefile{toc}{\contentsline {section}{\numberline {59}Topic 59}{25}{}\protected@file@percent }`), 'toc');
+  assert.equal(contentsEntryFile(raw`\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces A \} brace}}{3}{}}`), 'lof');
+  assert.equal(contentsEntryFile(raw`\@writefile{toc}{a}\newlabel{x}{{1}{2}}`), null, 'another command after it');
+  assert.equal(contentsEntryFile(raw`\@writefile{toc}{open`), null, 'not closed on this line');
+  assert.equal(contentsEntryFile(raw`\newlabel{sec}{{4}{2}{}{}{}}`), null);
+});
+
+test('a heading moved to the next page keeps the wave when the document opens no contents file', opts, async () => {
+  const { wave, reject, auxBefore, aux } = await shipEditOutcome(path.join(WORK, 'contents-unopened'), headingsDoc(null), 'MOVEMARK');
+  assert.notDeepEqual(contentsLines(aux), contentsLines(auxBefore), 'the edit moved a heading to another page');
+  assert.deepEqual(otherLines(aux), otherLines(auxBefore), 'and changed no other line of the .aux');
+  assert.ok(wave, `an entry nothing reads back does not reject the wave (${reject})`);
+  assert.equal(reject, null);
+});
+
+test('a contents file the run starts from and never opens does not make its entries count', opts, async () => {
+  // (the engine seeds the chain with the contents files of the last compile)
+  const seeds = { toc: '\\contentsline {section}{\\numberline {1}Topic 1}{1}{}%\n', lof: '', lot: '' };
+  const { wave, reject, auxBefore, aux } = await shipEditOutcome(path.join(WORK, 'contents-seeded'), headingsDoc(null), 'MOVEMARK',
+    { contents: seeds });
+  assert.notDeepEqual(contentsLines(aux), contentsLines(auxBefore), 'the edit moved a heading to another page');
+  assert.ok(wave, `the seed was only there to be read (${reject})`);
+});
+
+for (const where of ['front', 'end']) {
+  test(`a heading moved to the next page still rejects the wave under a table of contents at the ${where}`, opts, async () => {
+    const { wave, reject, auxBefore, aux } = await shipEditOutcome(path.join(WORK, `contents-${where}`), headingsDoc(where), 'MOVEMARK');
+    assert.notDeepEqual(contentsLines(aux), contentsLines(auxBefore), 'the edit moved a heading to another page');
+    assert.equal(wave, undefined, 'the table of contents would show the old page');
+    assert.equal(reject, 'output-manifest-changed');
+  });
+}
 
 test('an \\include from a subdirectory boots the chain and replays (tex64-internal #62)', opts, async () => {
   // \include writes chapters/ch1.aux relative to the process's own

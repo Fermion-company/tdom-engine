@@ -19,7 +19,7 @@ import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcess
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
-  mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync,
+  mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync, utimesSync,
 } from '../fs.js';
 import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
@@ -41,6 +41,8 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 // canonical; without it the baseline would end short of the index.
 const SHIP_SEED_EXTENSIONS = ['aux', 'toc', 'lof', 'lot', 'out', 'ind'];
 const SHIP_BOOT_FILE = 'tdom-ship-boot.lua';
+// (the time given to the files the baseline run starts from: one it opens for writing gets another)
+const SEED_TIME = new Date(Date.UTC(2000, 0, 1));
 // Replays that only leave a process for the reader's page are numbered apart
 // from the generations of the source.
 const PLANT_GEN_BASE = 1_000_000;
@@ -196,6 +198,23 @@ export function includeDirectories(source) {
 // until every bracket argument a control word opened is closed again. A
 // bracket that stays open that long is literal text (verbatim), not an
 // argument, and must not fold the rest of the body into one unit.
+/**
+ * The contents file a line of an .aux is an entry for: `toc` for
+ * \@writefile{toc}{...} when that one command is the whole line, else null.
+ */
+export function contentsEntryFile(line) {
+  const head = /^\\@writefile\{([A-Za-z0-9]+)\}\{/.exec(line);
+  if (!head) return null;
+  let depth = 1;
+  for (let at = head[0].length; at < line.length; at++) {
+    const ch = line[at];
+    if (ch === '\\') at++;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return at === line.length - 1 ? head[1] : null;
+  }
+  return null;
+}
+
 const MAX_JOINED_UNITS = 32;
 
 export function joinOpenBracketArguments(units) {
@@ -292,6 +311,8 @@ export class ShippingChain {
     this.err = null;
     this.baselinePages = null;
     this.baselineManifest = null;
+    this.baselineOpened = null; // names the baseline run opened for writing (null: not known)
+    this.seedTimes = new Map();
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
     this.waveStartedAt = 0;
@@ -762,7 +783,8 @@ export class ShippingChain {
   }
 
   /** Whatever a replay that ended early wrote is the start of what the
-   * certified run wrote into the same file. */
+   * certified run wrote into the same file (or differs from it in .aux lines
+   * nothing reads back: #auxDriftUnread). */
   #outputsStartBaseline(dir) {
     try {
       for (const name of readdirSync(dir)) {
@@ -772,12 +794,32 @@ export class ShippingChain {
         const part = readFileSync(file);
         if (!part.length) continue;
         const whole = readFileSync(path.join(this.workDir, name));
-        if (whole.length < part.length || whole.compare(part, 0, part.length, 0, part.length) !== 0) return false;
+        if (whole.length >= part.length && whole.compare(part, 0, part.length, 0, part.length) === 0) continue;
+        if (name !== 'driver-ship.aux' ||
+            !this.#auxDriftUnread(whole.toString('utf8'), part.toString('utf8'), true)) return false;
       }
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** The output files of the baseline run that it opened for writing: those
+   * it did not start from, and those whose time is no longer the one their
+   * seed was given. */
+  #outputsOpened() {
+    const opened = new Set();
+    try {
+      for (const name of readdirSync(this.workDir)) {
+        if (this.#notOutput(name)) continue;
+        let stat;
+        try { stat = statSync(path.join(this.workDir, name)); } catch { continue; }
+        if (stat.isFile() && stat.mtimeMs !== this.seedTimes.get(name)) opened.add(name);
+      }
+    } catch {
+      return null;
+    }
+    return opened;
   }
 
   #outputManifest(dir) {
@@ -795,14 +837,10 @@ export class ShippingChain {
   }
 
   /**
-   * The replay's outputs differ from the baseline only in TikZ position
-   * marks nobody in this lineage read back. mdframed's tikz frames and
-   * other `remember picture` drawings record every picture's position, so
-   * any edit above them moves these marks; the pages depend on a mark only
-   * when a cross-picture reference (or current page) reads it, and each
-   * such read is reported (SPOS). Any other byte still rejects the wave.
+   * The replay's outputs differ from the baseline only in .aux lines nobody
+   * in this lineage reads back. Any other byte still rejects the wave.
    */
-  #onlyUnreadPositionDrift(manifest) {
+  #onlyUnreadDrift(manifest) {
     const base = this.baselineManifest ?? {};
     const names = new Set([...Object.keys(base), ...Object.keys(manifest)]);
     const differing = [...names].filter((name) => base[name] !== manifest[name]);
@@ -814,11 +852,44 @@ export class ShippingChain {
     } catch {
       return false;
     }
-    const before = this.baselineAux.split('\n');
-    const after = current.split('\n');
-    if (before.length !== after.length) return false;
+    return this.#auxDriftUnread(this.baselineAux, current);
+  }
+
+  /**
+   * `after` (a replay's .aux; with `partial`, of a replay that ended early)
+   * is `before` (the certified run's) but for lines nothing reads back:
+   *
+   * - TikZ position marks. mdframed's tikz frames and other `remember
+   *   picture` drawings record every picture's position, so any edit above
+   *   them moves these marks; the pages depend on a mark only when a
+   *   cross-picture reference (or current page) reads it, and each such
+   *   read is reported (SPOS).
+   * - Entries for a contents file nobody opened. LaTeX copies a
+   *   \@writefile{ext}{...} line into \jobname.ext at the end of a run only
+   *   when \@starttoc{ext} opened that file, and reads the entry back
+   *   through that file alone (the .aux itself is read with \@writefile
+   *   switched off). Whether the document opens the file is known from the
+   *   baseline run (#outputsOpened); a run that does writes the changed
+   *   entry into it, and that file then differs as well. A document with
+   *   sections and no table of contents: a heading that a longer paragraph
+   *   moved to the next page changed its entry, and every wave after it was
+   *   refused, the exact picture 2-4 s after the key (39 pages: 1.8-3.7 s
+   *   against 0.1-0.2 s).
+   */
+  #auxDriftUnread(beforeText, afterText, partial = false) {
+    const opened = this.baselineOpened;
+    const unopened = (line) => {
+      const ext = contentsEntryFile(line);
+      return ext !== null && opened !== null && !opened.has(`driver-ship.${ext}`);
+    };
+    const before = beforeText.split('\n').filter((line) => !unopened(line));
+    const after = afterText.split('\n').filter((line) => !unopened(line));
+    if (partial) {
+      // (whole lines only: a replay that ended has closed its files)
+      if (after.pop() !== '' || after.length > before.length) return false;
+    } else if (before.length !== after.length) return false;
     const MARK = /^\\pgfsyspdfmark \{([^{}\s]+)\}\{-?\d+\}\{-?\d+\}$/;
-    for (let index = 0; index < before.length; index++) {
+    for (let index = 0; index < after.length; index++) {
       if (before[index] === after[index]) continue;
       const was = MARK.exec(before[index]);
       const now = MARK.exec(after[index]);
@@ -869,7 +940,7 @@ export class ShippingChain {
     }
     if (this.gen !== 0 &&
         JSON.stringify(manifest) !== JSON.stringify(this.baselineManifest) &&
-        !this.#onlyUnreadPositionDrift(manifest)) {
+        !this.#onlyUnreadDrift(manifest)) {
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       this.lastRejectReason = 'output-manifest-changed';
@@ -911,6 +982,7 @@ export class ShippingChain {
         this.#certifyBoundaries();
         this.#displayComplete();
         this.baselineManifest = manifest;
+        this.baselineOpened = this.#outputsOpened();
         try {
           this.baselineAux = readFileSync(path.join(this.rootOutputDir, 'driver-ship.aux'), 'utf8');
         } catch {
@@ -1498,6 +1570,7 @@ export class ShippingChain {
     this.#stopPlant();
     this.lateGen = -1;
     this.baselineManifest = null;
+    this.baselineOpened = null;
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
     this.waveStartedAt = Date.now();
@@ -1547,6 +1620,18 @@ export class ShippingChain {
     for (const [ext, content] of Object.entries(contents ?? {})) {
       if (seedFiles?.[ext] !== undefined) continue;
       writeFileSync(path.join(this.workDir, `driver-ship.${ext}`), content);
+    }
+    // Which of these files the baseline run opens for writing is read from
+    // their times once it has ended (#outputsOpened). A seed the run only
+    // reads keeps the time it is given here.
+    this.seedTimes = new Map();
+    for (const name of readdirSync(this.workDir)) {
+      if (!/^driver-ship\.[A-Za-z0-9]+$/.test(name) || name === 'driver-ship.tex') continue;
+      const file = path.join(this.workDir, name);
+      try {
+        utimesSync(file, SEED_TIME, SEED_TIME);
+        this.seedTimes.set(name, statSync(file).mtimeMs);
+      } catch { /* not there to be read either */ }
     }
     // --shell-escape: package.loadlib (the fork shim) is blocked in
     // restricted mode, same reason the resident root runs unrestricted
@@ -2067,7 +2152,7 @@ export class ShippingChain {
     const manifest = this.#outputManifest(this.rootOutputDir);
     const sound = this.ships.length === this.baselinePages && (
       JSON.stringify(manifest) === JSON.stringify(this.baselineManifest) ||
-      this.#onlyUnreadPositionDrift(manifest));
+      this.#onlyUnreadDrift(manifest));
     if (sound) this.#certifyBoundaries();
     else this.#dropLateWave();
   }

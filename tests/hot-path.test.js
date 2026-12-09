@@ -1311,10 +1311,16 @@ test('mixed heavy document resumes exact waves from visible edits in rich TeX co
       // tex64-internal #64: a letter typed inside math replays like prose;
       // the raster comparison below proves the published PDF exact.
       ['math token', 'n(n+1)', 'm(n+1)', true],
-      // Caption text is a moving argument and changes the .lof output.  The
-      // tail may execute, but it must not replace the visible authority while
-      // the retained prefix was built from the old auxiliary-file universe.
-      ['float caption argument', 'CAPTIONMARKA', 'CAPTIONMARKB', false],
+      // Caption text is a moving argument and changes the \@writefile{lof}
+      // line of the .aux. This document has no \listoffigures: no run opens
+      // the .lof, so nothing was or will be set from that line, and the
+      // raster comparison below holds the wave to a fresh LuaLaTeX process.
+      ['float caption argument', 'CAPTIONMARKA', 'CAPTIONMARKB', true],
+      // A label the retained prefix reads back (Figure~\ref on an earlier
+      // page). The tail may execute, but it must not replace the visible
+      // authority while that prefix was built from the old auxiliary-file
+      // universe.
+      ['float label read back', '\\label{fig:mixed-heavy}', '\\label{fig:mixed-heavy-renamed}', false],
     ];
     for (const [label, before, after, expectWave] of scenarios) {
       assert.ok(source.includes(before), `${label}: source marker exists`);
