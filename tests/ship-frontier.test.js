@@ -165,3 +165,20 @@ test('a wave past its deadline leaves the boundary before the edit for the next 
   await settled(chain);
   assert.equal(chain.info().rejectReason, null);
 });
+
+// Before any key there is no edit to stand next to. With room for two
+// processes besides the root, the run that certifies the document leaves the
+// coarsest boundary of a binary grid and the last one: an edit near the end
+// replays from the later half, an edit on the last page from one page
+// before it. (Keeping whichever boundary reported first left page 2: the
+// first key near the end of a 52-page document then replayed all of it,
+// 1250 ms to the exact page where 600 ms had been.)
+test('the run that certifies a document leaves a resume point in its later half', opts, async () => {
+  const chain = await boot('grid', sectioned, { checkpointBudget: () => 3 });
+  const pages = chain.baselinePages;
+  assert.ok(pages > 9, `the document has ${pages} pages`);
+  // (the last boundary is kept as the newest; the grid is over the ones before it)
+  const coarsest = 2 ** Math.floor(Math.log2(pages - 2));
+  assert.ok(coarsest > (pages - 2) / 2);
+  assert.deepEqual(chain.info().checkpointPages, [0, coarsest, pages - 1]);
+});

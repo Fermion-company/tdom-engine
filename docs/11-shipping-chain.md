@@ -70,7 +70,7 @@ shipping chain は page PDF と page SVG cache を持つ。
 - page PDF は `ship-g<gen>-p<page>/driver-ship.pdf` に置かれる。
 - `pageSVG(page)` は `pdftocairo -svg` で lazy 変換する。
 - SVG cache key は `gen:page` である。
-- checkpoint process は resident と共有する論理上限の中で最大3個を使い、root・編集直前の局所 frontier・直前の certified prefix base・最後の page を優先する。残りは page 間隔が最も狭いものから手放す（`trimCheckpoints`）。
+- checkpoint process は resident と共有する論理上限の中で最大3個を使い、root・編集直前の局所 frontier・直前の certified prefix base・最後の page を優先する。残りは page 番号が 2 の高い冪で割り切れる境界から残す（同じなら後ろの page）。編集がまだ無いとき、root のほかに残るのは文書の後半にある境界 1 つと最後の page である（`trimCheckpoints`）。
 - 局所 frontier は、最後に certified された実行の page 境界のうち、それ以降に編集された最初の unit より前で終わる最後の page である（`certifiedBoundaries` / `certifiedBefore`）。`resume()` は `RESUME <gen> <stride> <page>` でその page を replay root に伝え、root は stride の標本とは別にその境界で checkpoint を fork する。replay が報告する `(page, nline)` が certified の値と一致した場合だけ frontier として保持し、同じ場所の次の keystroke はそこから再開する。
 - 締め切りを過ぎた wave は renderer に出さない。その replay root は `lateRoot` として優先度を下げ、文書末尾まで進む。page 数と PDF 以外の出力が baseline と一致すれば、その境界が certified の値になる（`#settleLateWave`）。一致しなければ certified prefix と frontier までを残して捨てる（`#dropLateWave`）。次の keystroke は他の replay と同じく `lateRoot` を止めて再開する。
 - page 境界の fork は、読みかけの通常ファイル（feed unit、`\tableofcontents` が読んでいる `.toc`、`\input` の途中のファイル）ごとに同じ位置の descriptor を fork の前に開き、子がそれを引き継ぐ（`tdomfork.c` の `prepare_read_fds` / `adopt_read_fds` / `close_read_fds`）。Windows は feed unit だけを引き継ぐ。

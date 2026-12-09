@@ -1488,12 +1488,16 @@ export class ShippingChain {
         protectedPeers.add(this.checkpoints.get(page));
       }
       const candidates = pages.filter(page => !protectedPeers.has(this.checkpoints.get(page)));
-      let victim = candidates.at(-1);
-      let smallest = Infinity;
-      for (let i = 1; i + 1 < pages.length; i++) {
-        if (protectedPeers.has(this.checkpoints.get(pages[i]))) continue;
-        const gap = pages[i + 1] - pages[i - 1];
-        if (gap < smallest) { smallest = gap; victim = pages[i]; }
+      // Where the next key lands is not known, and boundaries arrive one by
+      // one. The ones kept are the coarsest of a binary grid (32 before 16
+      // before 8 ...; of two alike, the later): what survives a run does
+      // not depend on the order its checkpoints reported in, and a resume
+      // point stands in the later half of the document.
+      let victim;
+      let finest = Infinity;
+      for (const page of candidates) {
+        const level = 31 - Math.clz32(page & -page);
+        if (level < finest) { finest = level; victim = page; }
       }
       if (victim === undefined) break;
       const peer = this.checkpoints.get(victim);
