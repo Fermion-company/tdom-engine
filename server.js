@@ -67,6 +67,7 @@ import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
+import { eventBacklog, EVENT_RETRY_MS } from './engine/event-backlog.js';
 import { pdfPageSvgArgs } from './engine/checkpoint/util/svg.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -1882,24 +1883,26 @@ function refreshProjectBibliography(changedFile) {
 }
 
 const sseClients = new Set();
-// A stalled client (suspended tab, slept laptop) must not buffer every
-// patch payload in this process forever: past the high-water mark we drop
-// the connection — EventSource reconnects and resyncs by itself.
-const SSE_MAX_BUFFER = 8 * 1024 * 1024;
+// (what a viewer past the mark was owed when it was last looked at: event-backlog.js)
+const sseBehind = new WeakMap();
 function writeEvent(res, jsonStr) {
   try {
-    // The mark is for a client that is not reading: it is looked at before
-    // the event is written, so it counts what the client has left untaken,
-    // not the event in hand. Looked at after the write, one event larger
-    // than the mark (a reboot's pages of a long document; before
-    // page-patches.js EAGER_PAGES, a keystroke that moved 96 pages) cut off
-    // a viewer that was keeping up: nothing reached it for the three seconds
-    // EventSource takes to connect again, and what was sent meanwhile was lost.
-    if (res.writableLength > SSE_MAX_BUFFER) {
+    // Looked at before the event is written, so it counts what the client
+    // has left untaken, not the event in hand: one event larger than the
+    // mark (a reboot's pages of a long document) is no sign of a client
+    // that is not reading.
+    const state = eventBacklog(sseBehind.get(res) ?? null, {
+      waiting: res.writableLength,
+      written: res.socket?.bytesWritten ?? 0,
+      now: performance.now(),
+    });
+    if (state.cut) {
       sseClients.delete(res);
       res.destroy();
       return;
     }
+    if (state.behind) sseBehind.set(res, state.behind);
+    else sseBehind.delete(res);
     res.write(`data: ${jsonStr}\n\n`);
   } catch {
     sseClients.delete(res);
@@ -4419,7 +4422,7 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       });
-      res.write(':ok\n\n');
+      res.write(`retry: ${EVENT_RETRY_MS}\n:ok\n\n`);
       // (a viewer that keeps the lists it is sent takes later ones as cuts: broadcastAtLists)
       if (url.searchParams.get('lists') === 'cut') listStreams.set(res, new Map());
       sseClients.add(res);
