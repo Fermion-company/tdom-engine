@@ -21,6 +21,12 @@ if os.type == 'windows' then
     assert(type(shim[name]) == 'function', 'tdomfork.so missing function: ' .. name)
   end
   assert(type(shim.transport) == 'table' and type(shim.transport.connect) == 'function', 'tdomfork.so has no transport')
+else
+  -- what the POSIX library adds: a descriptor of its own for every file a
+  -- fork is in the middle of reading
+  for _, name in ipairs({ 'prepare_read_fds', 'adopt_read_fds', 'close_read_fds' }) do
+    assert(type(shim[name]) == 'function', 'tdomfork.so missing function: ' .. name)
+  end
 end
 assert(shim.getpid() > 0)
 assert(shim.flush(), 'tdomfork.so flush failed')
