@@ -145,7 +145,10 @@ test('a key in a paragraph is shown from the page where its replay met the displ
   await settled(chain);
   assert.match(await pageText(chain.publishedPdf, wave.metAt), /Paragraph75Startzz/);
 
-  // one file per unit of the source, whatever the number of keys
+  // a session leaves the directories of the runs it still stands on, not
+  // one per key, and one file per unit of the source
+  const names = readdirSync(chain.workDir);
+  assert.ok(names.filter((name) => name.startsWith('ship-g')).length <= 6, names.join(' '));
   assert.equal(readdirSync(path.join(chain.workDir, 'feed')).length, chain.lines.length);
 });
 

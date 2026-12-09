@@ -313,7 +313,6 @@ export class ShippingChain {
     this.lateGen = -1;
     this.plant = null; // a replay leaving a process before the reader's page
     this.plantSeq = PLANT_GEN_BASE;
-    this.plantGens = new Set();
     this.publishedPdf = null; // complete wave-end PDF backing the visible generation
     // What the viewer is shown, page by page: each page's boundary, the
     // state its run stood in there and what the page shows (shipd.lua:
@@ -331,6 +330,10 @@ export class ShippingChain {
     this.wavePass = 0;
     this.onSettled = null; // callback({gen, elapsedMs, repainted}) — the replay behind a joined wave reached the end
     this.rejoin = process.env.TDOM_SHIP_REJOIN !== '0';
+    this.sweepTimer = null;
+    // Replays a waiting process was told to start and that have not said
+    // hello yet: that process is still filling their directories.
+    this.starting = new Set();
     this.pdfJsPromise = null;
     this.lastRejectReason = null;
     // Experimental hyperref-compatible lineage: each pager/checkpoint owns
@@ -486,6 +489,7 @@ export class ShippingChain {
         return;
       }
       if (peer.role === 'root') {
+        this.starting.delete(peer.gen);
         // (a replay for the reader's page: unchanged source, behind everything)
         if (this.plant && peer.gen === this.plant.gen) {
           this.plant.root = peer;
@@ -879,6 +883,7 @@ export class ShippingChain {
       this.prefixLayers = [];
       this.#certifyBoundaries();
       this.#displayComplete();
+      this.#sweepSoon();
       if (met && !overdue.length) {
         this.onSettled?.({ gen: validatingGen, elapsedMs, repainted: false });
         return;
@@ -971,6 +976,34 @@ export class ShippingChain {
       if (page <= layer.upTo) return layer.pdf;
     }
     return this.publishedPdf ?? this.pagePdf.get(page);
+  }
+
+  /** Remove, behind the keystroke path, the run directories nothing stands
+   * in or reads from any more. Every replay makes one of its own, a copy
+   * of the outputs so far included; nothing removed them before the chain
+   * was opened anew. */
+  #sweepSoon() {
+    if (this.sweepTimer || this.disposed) return;
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null;
+      if (this.disposed) return;
+      const keep = new Set([path.basename(this.rootOutputDir)]);
+      const hold = (file) => { if (file) keep.add(path.basename(path.dirname(file))); };
+      hold(this.publishedPdf);
+      for (const layer of this.prefixLayers) hold(layer.pdf);
+      for (const peer of this.checkpoints.values()) {
+        if (peer.alive && peer.outputDir) keep.add(path.basename(peer.outputDir));
+      }
+      const running = new Set([this.gen, this.lateGen, this.plant?.gen, ...this.starting]);
+      let names = [];
+      try { names = readdirSync(this.workDir); } catch { /* being removed */ }
+      for (const name of names) {
+        const run = /^ship-g(\d+)-/.exec(name);
+        if (!run || keep.has(name) || running.has(Number(run[1]))) continue;
+        try { rmSync(path.join(this.workDir, name), { recursive: true, force: true }); } catch { /* still held: next time */ }
+      }
+    }, 0);
+    this.sweepTimer.unref?.();
   }
 
   /** \par-complete feed units: segmenter blocks, then \end{document}. */
@@ -1228,6 +1261,7 @@ export class ShippingChain {
     this.prefixLayers = [];
     this.joiner = null;
     this.joined = null;
+    this.starting.clear();
     this.lastRejectReason = null;
     // The daemon's path and the work directory go to Lua in a file beside the
     // driver, read by its bare name (TeX starts in the work directory): a
@@ -1481,6 +1515,7 @@ export class ShippingChain {
     }
     this.displayedChangedLast = Math.max(this.displayedChangedLast, lastChanged);
     this.gen++;
+    this.#sweepSoon();
     this.frontier = frontierPage ? { page: frontierPage, gen: this.gen, state: 'pending' } : null;
     this.ships = this.ships.filter((s) => s.page <= best.page);
     for (const [page] of [...this.pagePdf]) {
@@ -1511,6 +1546,7 @@ export class ShippingChain {
         }
       }
     }
+    this.starting.add(this.gen);
     peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}\n`);
     const cutoffMs = this.waveCutoffMs();
     const deadlineGen = this.gen;
@@ -1704,11 +1740,11 @@ export class ShippingChain {
       if (at > base) base = at;
     }
     if (base < 0) return false;
-    this.#sweepPlantDirs();
+    this.#sweepSoon();
     const gen = ++this.plantSeq;
     this.plant = { gen, page, root: null };
-    this.plantGens.add(gen);
     this.frontier = { page, gen, state: 'pending' };
+    this.starting.add(gen);
     this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page}\n`);
     return true;
   }
@@ -1723,18 +1759,6 @@ export class ShippingChain {
     root.send('DIE\n');
     if (root.pid) {
       try { process.kill(root.pid, 'SIGKILL'); } catch { /* gone */ }
-    }
-  }
-
-  /** The directories of replays whose process is gone. */
-  #sweepPlantDirs() {
-    const held = new Set([...this.checkpoints.values()].filter((peer) => peer.alive).map((peer) => peer.plantGen));
-    for (const gen of [...this.plantGens]) {
-      if (held.has(gen) || this.plant?.gen === gen) continue;
-      this.plantGens.delete(gen);
-      for (const name of readdirSync(this.workDir)) {
-        if (name.startsWith(`ship-g${gen}-`)) rmSync(path.join(this.workDir, name), { recursive: true, force: true });
-      }
     }
   }
 
@@ -1901,6 +1925,8 @@ export class ShippingChain {
     this.disposed = true;
     clearTimeout(this.waveDeadlineTimer);
     this.waveDeadlineTimer = null;
+    clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
     for (const peer of this.peers) {
       peer.send('DIE\n');
       if (peer.pid) {
