@@ -411,6 +411,35 @@ export function shippingBootDelay(engine) {
   return 800;
 }
 
+const READER_QUIET_MS = 600;
+
+/**
+ * Where the next key is expected is known between keystrokes: the caret
+ * the editor reported (warmEditOffset), or else the page in sight
+ * (warmPage). Once nothing has been typed for a moment and no compile of
+ * the document is under way, the chain leaves a process just before that
+ * place (ShippingChain plantBeforeOffset / plantBefore), so the first key
+ * typed there replays from that page.
+ */
+export function plantForReader(engine) {
+  clearTimeout(engine.shipPlantTimer);
+  engine.shipPlantTimer = null;
+  const chain = engine.shipping;
+  if (!chain?.plantBefore || engine.closed || !(engine.shipCaret || Number.isInteger(engine.viewPage))) return;
+  engine.shipPlantTimer = setTimeout(() => {
+    engine.shipPlantTimer = null;
+    if (engine.closed || engine.shipping !== chain || engine.updating || engine.shipStale || engine.shipDeferred) return;
+    if (engine.canonical?.running || engine.canonical?.pendingJob) return;
+    const caret = engine.shipCaret;
+    if (caret && caret.srcRev === engine.srcRev && chain.source === engine.getSource()) {
+      chain.plantBeforeOffset(caret.offset);
+    } else {
+      chain.plantBefore(engine.viewPage);
+    }
+  }, READER_QUIET_MS);
+  engine.shipPlantTimer.unref?.();
+}
+
 export function makeShippingChain(engine, queueShipBoot) {
   const chain = new ShippingChain({
     workDir: path.join(engine.workDir, 'ship'),
@@ -427,6 +456,7 @@ export function makeShippingChain(engine, queueShipBoot) {
     waveCutoffMs: () => usefulShippingCutoffMs(engine.canonical?.typesetEstimateMs?.() ?? engine.canonical?.info?.().ms),
     pageGeometry: () => !uniformCanonicalGeometry(engine.canonical?.info?.()),
   });
+  chain.onCertified = () => plantForReader(engine);
   chain.onWave = (wave) => {
     if (engine.shipStale || chain !== engine.shipping ||
         engine.shipGenSnapshot.get(wave.gen) !== wave.snapshotId ||

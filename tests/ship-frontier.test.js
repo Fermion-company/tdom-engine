@@ -182,3 +182,62 @@ test('the run that certifies a document leaves a resume point in its later half'
   assert.ok(coarsest > (pages - 2) / 2);
   assert.deepEqual(chain.info().checkpointPages, [0, coarsest, pages - 1]);
 });
+
+// Where the first key lands is not known when the document is certified,
+// but between keystrokes the caret is (warmEditOffset), or at least the page
+// in sight (warmPage). A replay of the unchanged source leaves a process
+// just before that place; the first key typed there replays from it, not
+// from the root. (52 pages, production server and Live iframe: 1404 ms to
+// the exact page for the first key in the middle of the document before
+// this.)
+test('a process is left before the reader\'s page, and the first key there replays from it', opts, async () => {
+  const chain = await boot('reader', sectioned, { checkpointBudget: () => 3 });
+  const pages = chain.baselinePages;
+  const waves = [];
+  chain.onWave = (wave) => waves.push(wave);
+  const reader = 6;
+  const generation = chain.info().gen;
+  assert.ok(!chain.info().checkpointPages.some((page) => page >= reader - 3 && page < reader), 'nothing stands near the page yet');
+  assert.equal(chain.plantBefore(reader), true);
+  await until(() => chain.plant === null, 'the replay for the reader\'s page');
+  const info = chain.info();
+  assert.deepEqual(info.frontier, { page: reader - 2, state: 'ready' });
+  assert.ok(info.checkpointPages.includes(reader - 2));
+  // nothing of it is shown, and the certified run is as it was
+  assert.deepEqual([info.gen, info.pages, info.rejectReason, waves.length], [generation, pages, null, 0]);
+  assert.equal(chain.plantBefore(reader), false, 'one stands there already');
+
+  process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+  try {
+    // ten sections to a page: section 55 stands on page 6
+    const typed = typeAt(sectioned, 55);
+    const first = chain.resume(typed);
+    assert.deepEqual([first.mode, first.fromPage], ['resumed', reader - 1]);
+    await settled(chain);
+    assert.equal(chain.info().rejectReason, null);
+    assert.equal(waves.length, 1);
+    // the caret the editor reports says more than a page does: the process
+    // stands at the boundary a key there would be told to leave
+    assert.equal(chain.plantBeforeOffset(typed.indexOf('Paragraph105Start')), true);
+    await until(() => chain.plant === null, 'the replay for the caret');
+    const caret = chain.info().frontier;
+    assert.equal(caret.state, 'ready');
+    // the page in sight alone asks for nothing more: one stands just above it
+    assert.equal(chain.plantBefore(caret.page + 1), false);
+    const again = typeAt(typed, 105);
+    const second = chain.resume(again);
+    assert.deepEqual([second.mode, second.fromPage], ['resumed', caret.page + 1]);
+    await settled(chain);
+    assert.deepEqual([chain.info().rejectReason, waves.length], [null, 2]);
+    // a key preempts a replay for another place like any replay
+    assert.equal(chain.plantBeforeOffset(again.indexOf('Paragraph75Start')), true);
+    const third = chain.resume(typeAt(again, 140));
+    assert.equal(third.mode, 'resumed');
+    assert.equal(chain.plant, null);
+    await settled(chain);
+    assert.deepEqual([chain.info().rejectReason, waves.length], [null, 3]);
+  } finally {
+    if (previousCutoff === undefined) delete process.env.TDOM_SHIP_WAVE_CUTOFF;
+    else process.env.TDOM_SHIP_WAVE_CUTOFF = previousCutoff;
+  }
+});

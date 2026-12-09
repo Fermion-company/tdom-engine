@@ -143,6 +143,7 @@ import {
   shippingPageCountChanged,
   requestCanonicalBaseline,
   shipUpdate as shipUpdateHelper,
+  plantForReader,
 } from './shipping-manager.js';
 import { opaqueUpdate as opaqueUpdateHelper } from './opaque-mode.js';
 import {
@@ -454,6 +455,8 @@ export class CheckpointEngine {
     // canonical-arrival.js bandsWanted; not a page warmed again behind it)
     if (!again) {
       this.viewPage = Number(pageNumber);
+      // (and a process of the shipping chain left just before it)
+      plantForReader(this);
       // (the reader's page: its drawn head and foot, rendered if they show no band)
       this.#queueFurnitureRender();
     }
@@ -504,6 +507,11 @@ export class CheckpointEngine {
     });
     if (target < 0) return { status: 'rejected', reason: 'outside-body' };
     if (caret) this.caretWarm = { target, sourceRev };
+    if (caret) {
+      // (and a process of the shipping chain left just before the caret)
+      this.shipCaret = sourceFile === rootFile ? { offset: numericOffset, srcRev: sourceRev } : null;
+      plantForReader(this);
+    }
     // The caret's own boundaries outlive a later warm for a page the viewer
     // shows. That warm pins the page's first block and its unrendered ones;
     // the caret's pins came after them and fell off the end of the list, the
@@ -3012,6 +3020,8 @@ export class CheckpointEngine {
 
   /** Hot-path hook: cheap (a unit diff + one socket line). */
   #shipUpdate(text, projectInputChanges = null) {
+    clearTimeout(this.shipPlantTimer); // a key: the replay for the reader's page waits for quiet again
+    this.shipPlantTimer = null;
     shipUpdateHelper(this, text, projectInputChanges, () => this.#queueShipBoot());
   }
 

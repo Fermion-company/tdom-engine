@@ -40,6 +40,9 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 // canonical; without it the baseline would end short of the index.
 const SHIP_SEED_EXTENSIONS = ['aux', 'toc', 'lof', 'lot', 'out', 'ind'];
 const SHIP_BOOT_FILE = 'tdom-ship-boot.lua';
+// Replays that only leave a process for the reader's page are numbered apart
+// from the generations of the source.
+const PLANT_GEN_BASE = 1_000_000;
 const PLAIN_EDIT_UNSAFE = /[\\{}$%&#^_\r\n]/;
 const DOCUMENT_EFFECT_UNSAFE = /\\(?:catcode|every(?:par|job|cr|math|display)|output|directlua|latelua|newwrite|openout|write|immediate|special|pdfextension|shipout)\b/;
 const INPUT_IDENTITY_UNSAFE = /\\(?:jobname|inputlineno|everyeof|endinput|CurrentFile|currfilename)\b/;
@@ -308,6 +311,9 @@ export class ShippingChain {
     // end of the document: the lineage is then the current source's again.
     this.lateRoot = null;
     this.lateGen = -1;
+    this.plant = null; // a replay leaving a process before the reader's page
+    this.plantSeq = PLANT_GEN_BASE;
+    this.plantGens = new Set();
     this.publishedPdf = null; // complete wave-end PDF backing the visible generation
     this.pdfJsPromise = null;
     this.lastRejectReason = null;
@@ -390,6 +396,7 @@ export class ShippingChain {
           this.#maybeWaveReady();
         }
       }
+      if (peer === this.plant?.root) this.#stopPlant();
       if (peer === this.lateRoot) {
         this.lateRoot = null;
         if (peer.gen === this.gen) {
@@ -442,6 +449,14 @@ export class ShippingChain {
       peer.pid = Number(parts[3]);
       peer.gen = parts[4] !== undefined ? Number(parts[4]) : this.gen;
       if (peer.role === 'root') {
+        // (a replay for the reader's page: unchanged source, behind everything)
+        if (this.plant && peer.gen === this.plant.gen) {
+          this.plant.root = peer;
+          if (Number.isInteger(peer.pid) && peer.pid > 0) {
+            try { os.setPriority(peer.pid, 10); } catch { /* exited meanwhile */ }
+          }
+          return;
+        }
         // An immutable checkpoint may have cloned generation R1 immediately
         // before R2 superseded it. Never let that late HELLO steal the live
         // feeder slot or ask for R2's source units with R1's TeX state.
@@ -476,9 +491,11 @@ export class ShippingChain {
           (ship) => ship.page === peer.idx && ship.gen === peer.gen
         );
         // A checkpoint from a superseded continuation can announce after a
-        // newer keystroke. Only the current generation or an explicitly
-        // retained prefix frontier may enter the reusable checkpoint map.
-        if (peer.gen !== this.gen && !retained) {
+        // newer keystroke. Only the current generation, an explicitly
+        // retained prefix frontier or the process a replay for the reader's
+        // page was asked to leave may enter the reusable checkpoint map.
+        const planted = !!this.plant && peer.gen === this.plant.gen && peer.idx === this.plant.page;
+        if (peer.gen !== this.gen && !retained && !planted) {
           peer.send('DIE\n');
           if (peer.pid) {
             try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
@@ -507,7 +524,7 @@ export class ShippingChain {
       return;
     }
     if (kind === 'SNEED') {
-      if (peer.role !== 'ckpt' && peer.gen !== this.gen) {
+      if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root) {
         peer.send('DIE\n');
         return;
       }
@@ -528,6 +545,19 @@ export class ShippingChain {
       const page = Number(parts[1]);
       const nline = Number(parts[2]);
       const gen = Number(parts[3] ?? this.gen);
+      if (this.plant && gen === this.plant.gen) {
+        // the source is the certified one: every boundary up to the page
+        // asked for falls where that run put it, or nothing is kept
+        const planted = this.frontier;
+        if (planted?.gen === gen && planted.state === 'pending' && page <= planted.page) {
+          if (this.certifiedBoundaries.get(page) !== nline) this.#stopPlant();
+          else if (page === planted.page) {
+            planted.state = 'shipped';
+            this.#settleFrontier();
+          }
+        }
+        return;
+      }
       if (gen !== this.gen) return; // a superseded lineage's late report
       this.ships.push({ page, nline, gen });
       const frontier = this.frontier;
@@ -1024,6 +1054,7 @@ export class ShippingChain {
     this.certifiedBefore = Infinity;
     this.frontier = null;
     this.#stopLateRoot();
+    this.#stopPlant();
     this.lateGen = -1;
     this.baselineManifest = null;
     this.rootOutputDir = this.workDir;
@@ -1234,6 +1265,7 @@ export class ShippingChain {
     const old = this.rootPeer;
     this.rootPeer = null; // a superseded feeder's close is not completion
     this.#stopLateRoot();
+    this.#stopPlant();
     if (old?.alive) {
       old.send('DIE\n');
       // a feeder deep inside typesetting reads the socket only at its next
@@ -1390,6 +1422,7 @@ export class ShippingChain {
   #certifyBoundaries() {
     this.certifiedBoundaries = new Map(this.ships.map((ship) => [ship.page, ship.nline]));
     this.certifiedBefore = Infinity;
+    this.onCertified?.();
   }
 
   #isFrontier(page, gen) {
@@ -1403,7 +1436,105 @@ export class ShippingChain {
     const frontier = this.frontier;
     if (frontier?.state !== 'shipped') return;
     const peer = this.checkpoints.get(frontier.page);
-    if (peer?.alive && peer.gen === frontier.gen) frontier.state = 'ready';
+    if (!(peer?.alive && peer.gen === frontier.gen)) return;
+    frontier.state = 'ready';
+    if (this.plant?.gen !== frontier.gen) return;
+    // The process stands at a certified boundary of the current source: from
+    // here on it is one of that run's, and its replay has nothing left to do.
+    const lineage = this.ships.find((ship) => ship.page === frontier.page)?.gen ?? this.gen;
+    peer.plantGen = frontier.gen;
+    peer.gen = lineage;
+    frontier.gen = lineage;
+    this.#stopPlant();
+  }
+
+  /**
+   * Leave a process just before where the next key is expected, while no
+   * key is being typed. The run that certified the document kept two
+   * boundaries besides the root, chosen before anyone looked at a page; the
+   * first key typed elsewhere replayed from the nearer of them, often from
+   * the start. The replay here feeds the unchanged source from the nearest
+   * process up to the boundary a key at that place would be told to leave
+   * (resume: the last certified boundary before its unit), and stops there.
+   * Nothing it ships is shown.
+   */
+  plantBeforeOffset(offset) {
+    if (!this.#plantable()) return false;
+    let at = Number(offset) - documentBounds(this.source).body.start;
+    if (!(at >= 0)) return false;
+    let unit = 0;
+    while (unit < this.lines.length - 1 && at >= this.lines[unit].length) at -= this.lines[unit++].length;
+    return this.#plantBeforeUnit(unit + 1);
+  }
+
+  /** The same for a page in sight when no caret is known: every unit that
+   * can stand on that page comes after the boundary two pages above it
+   * (TeX has read past a page's last line when it ships the page). A
+   * process at the boundary just above the page serves all of it but its
+   * first paragraph, and is left as it is. */
+  plantBefore(readerPage) {
+    if (!this.#plantable()) return false;
+    const above = this.certifiedBoundaries.get(Number(readerPage) - 2);
+    return above === undefined ? false : this.#plantBeforeUnit(above + 1, Number(readerPage) - 1);
+  }
+
+  #plantable() {
+    return !(this.disposed || this.err || !this.done || this.lateRoot ||
+      this.waveDeadlineTimer || this.baselinePages === null || this.certifiedBefore !== Infinity ||
+      this.ships.length !== this.baselinePages);
+  }
+
+  #plantBeforeUnit(firstUnit, servedUpTo = 0) {
+    let page = 0;
+    for (const [at, nline] of this.certifiedBoundaries) {
+      if (nline < firstUnit && at > page) page = at;
+    }
+    if (page < 1) return false;
+    if (this.plant) {
+      // (the caret moved on before the last one stood: only the newest place counts)
+      if (this.plant.page === page) return false;
+      this.#stopPlant();
+    }
+    let base = -1;
+    for (const [at, peer] of this.checkpoints) {
+      if (!peer.alive || at > Math.max(page, servedUpTo)) continue;
+      // (a process already stands there, or one page short of it)
+      if (at >= page - 1) return false;
+      if (at > base) base = at;
+    }
+    if (base < 0) return false;
+    this.#sweepPlantDirs();
+    const gen = ++this.plantSeq;
+    this.plant = { gen, page, root: null };
+    this.plantGens.add(gen);
+    this.frontier = { page, gen, state: 'pending' };
+    this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page}\n`);
+    return true;
+  }
+
+  #stopPlant() {
+    const plant = this.plant;
+    if (!plant) return;
+    this.plant = null;
+    if (this.frontier?.gen === plant.gen && this.frontier.state !== 'ready') this.frontier = null;
+    const root = plant.root;
+    if (!root?.alive) return;
+    root.send('DIE\n');
+    if (root.pid) {
+      try { process.kill(root.pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }
+
+  /** The directories of replays whose process is gone. */
+  #sweepPlantDirs() {
+    const held = new Set([...this.checkpoints.values()].filter((peer) => peer.alive).map((peer) => peer.plantGen));
+    for (const gen of [...this.plantGens]) {
+      if (held.has(gen) || this.plant?.gen === gen) continue;
+      this.plantGens.delete(gen);
+      for (const name of readdirSync(this.workDir)) {
+        if (name.startsWith(`ship-g${gen}-`)) rmSync(path.join(this.workDir, name), { recursive: true, force: true });
+      }
+    }
   }
 
   #adoptLateRoot(peer) {
