@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { classifyDocument } from '../engine/checkpoint/safety.js';
@@ -553,6 +555,43 @@ test('the same lines with the scanner switched off are code: the pages from ther
   assert.deepEqual([engine.mode, engine.modeReasons ?? []], ['structured', []]);
   const at = pageOf(engine, 'demo');
   assert.ok(at > 3, `the call stands on page ${at}`);
+  waitsFrom(engine, at);
+  await settled(engine);
+  assert.deepEqual(engine.canonical.last.shipPaint, { pages: [at] });
+  assert.equal(engine.shipPaintStray, false);
+});
+
+// The package itself (CTAN KKluaverb, in TeX Live from 2026): the same two
+// readings with the real scanner and its own switch.
+const kkluaverb = texReady && await promisify(execFile)('kpsewhich', ['KKluaverb.sty'])
+  .then((found) => !!found.stdout.trim(), () => false);
+const withoutKKluaverb = !texReady ? 'lualatex not installed' : !kkluaverb && 'KKluaverb not installed';
+
+test('KKluaverb: a definition and a call between \\KKcodeS and \\KKcodeE mark no page', { skip: withoutKKluaverb }, async (t) => {
+  const preamble = T`\usepackage{KKluaverb}
+`;
+  const gate = classifyDocument(PRE + preamble, body(LITERAL));
+  assert.deepEqual([gate.safe, gate.reasons], [true, []]);
+  const engine = await opened(t, doc(preamble, LITERAL), { canonical: true });
+  assert.deepEqual([engine.mode, engine.modeReasons ?? []], ['structured', []]);
+  const shown = engine.blocks.find((b) => b.text.includes('KKcodeS'));
+  assert.ok(shown.text.includes('KKcodeE'), 'the literal is one block');
+  assert.equal(shown.galley.tdomReadAs.quiet, true);
+  assert.deepEqual(waiting(engine), []);
+  await type(engine, engine.getSource().indexOf('demo box') + 4, 'z');
+  assert.deepEqual(waiting(engine), []);
+  await settled(engine);
+  assert.deepEqual(engine.canonical.last.shipPaint, { pages: [] });
+  assert.equal(engine.shipPaintStray, false);
+});
+
+test('KKluaverb: after \\KKvScanOff the same lines are code and the pages from there on wait', { skip: withoutKKluaverb }, async (t) => {
+  const preamble = T`\usepackage{KKluaverb}
+\KKvScanOff
+`;
+  const engine = await opened(t, doc(preamble, LITERAL), { canonical: true });
+  assert.deepEqual([engine.mode, engine.modeReasons ?? []], ['structured', []]);
+  const at = pageOf(engine, 'demo');
   waitsFrom(engine, at);
   await settled(engine);
   assert.deepEqual(engine.canonical.last.shipPaint, { pages: [at] });
