@@ -479,6 +479,15 @@ export function makeShippingChain(engine, queueShipBoot) {
     // time, making the UI wait for the seven-second canonical audit.
     engine.onShipWave?.({ ...wave, srcRev: engine.shipGenRev.get(wave.gen) ?? 0 });
   };
+  // A replay a newer key overtook shows the paper of the text it read: of
+  // the revision it was started for, which the viewer may have passed
+  // (web/app.js `ship-wave` decides what an older paper may still replace).
+  chain.onOvertakenWave = (wave) => {
+    const rev = engine.shipGenRev.get(wave.gen);
+    if (engine.shipStale || chain !== engine.shipping || rev === undefined || rev > engine.srcRev ||
+        engine.shipGenSnapshot.get(wave.gen) !== wave.snapshotId) return;
+    engine.onShipWave?.({ ...wave, srcRev: rev, overtaken: true });
+  };
   chain.onLabel = ({ key, val }) => {
     const written = engine.shipAuxLabelValues?.get(key);
     if (written?.length > 1) {

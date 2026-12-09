@@ -328,6 +328,17 @@ export class ShippingChain {
     this.prefixLayers = [];
     this.joiner = null; // the process ending the current replay early
     this.joined = null; // { gen, page, settled } once such a wave was shown
+    // A replay a newer key overtook before it had shown anything reads on
+    // to where it meets the displayed run, beside the replay of that key
+    // (#overtake). What it shows then is the paper of a text typed on
+    // since: without it, keys that come faster than a replay takes showed
+    // nothing until typing paused (30 keys 80 ms apart on a beamer slide,
+    // or in a cell of a three-page table: none of 29 shown while typing).
+    this.overtaken = null;
+    this.overtakenShown = null; // { gen, pdf, from, upTo }: the pages the last such replay showed
+    this.onOvertakenWave = null; // callback({pages, gen, fromPage, metAt, elapsedMs})
+    this.displayEpoch = 0; // counts the changes of what `displayed` describes
+    this.meetsGiven = 0; // boundaries the current replay was told it may meet the displayed run at
     this.wavePass = 0;
     this.onSettled = null; // callback({gen, elapsedMs, repainted}) — the replay behind a joined wave reached the end
     this.rejoin = process.env.TDOM_SHIP_REJOIN !== '0';
@@ -438,6 +449,14 @@ export class ShippingChain {
         // (not shown: the replay completes the wave the ordinary way, now)
         if (!this.#settleJoiner(peer)) this.#readOn(peer.gen);
       }
+      if (peer === this.overtaken?.joiner) {
+        this.overtaken.joiner = null;
+        this.#settleOvertaken(peer);
+      } else if (peer === this.overtaken?.root) {
+        // (gone without meeting the displayed run)
+        this.overtaken.root = null;
+        if (!this.overtaken.joiner && !this.overtaken.settling) this.#dropOvertaken();
+      }
       if (peer === this.plant?.root) this.#stopPlant();
       if (peer === this.lateRoot) {
         this.lateRoot = null;
@@ -491,6 +510,10 @@ export class ShippingChain {
       peer.pid = Number(parts[3]);
       peer.gen = parts[4] !== undefined ? Number(parts[4]) : this.gen;
       if (peer.role === 'joiner') {
+        if (this.overtaken && peer.gen === this.overtaken.gen && !this.overtaken.joiner) {
+          this.overtaken.joiner = peer;
+          return;
+        }
         // the replay met the displayed run and this child is ending the
         // job there; the replay itself reads on behind everything else
         if (peer.gen !== this.gen || this.wavePublishedGen === this.gen || this.joiner) {
@@ -509,6 +532,10 @@ export class ShippingChain {
       }
       if (peer.role === 'root') {
         this.starting.delete(peer.gen);
+        if (this.overtaken && peer.gen === this.overtaken.gen && !this.overtaken.root) {
+          this.overtaken.root = peer;
+          return;
+        }
         // (a replay for the reader's page: unchanged source, behind everything)
         if (this.plant && peer.gen === this.plant.gen) {
           this.plant.root = peer;
@@ -593,17 +620,20 @@ export class ShippingChain {
       return;
     }
     if (kind === 'SNEED') {
-      if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root) {
+      // (an overtaken replay reads the text it was started for)
+      const overtaken = peer === this.overtaken?.root ? this.overtaken : null;
+      if (peer.role !== 'ckpt' && peer.gen !== this.gen && peer !== this.plant?.root && !overtaken) {
         peer.send('DIE\n');
         return;
       }
+      const lines = overtaken ? overtaken.lines : this.lines;
       const n = Number(parts[1]); // 1-based line wanted
-      if (n <= this.lines.length) {
-        const body = Buffer.from(this.lines[n - 1] ?? '', 'utf8');
+      if (n <= lines.length) {
+        const body = Buffer.from(lines[n - 1] ?? '', 'utf8');
         // The final unit is our fixed \end{document}. A normal source run
         // exits while processing it and therefore never asks for SEOF.
-        if (n === this.lines.length) peer.sentEnd = true;
-        peer.send(`SLINE ${body.length} ${n === this.lines.length ? 'END' : '-'}\n`);
+        if (n === lines.length) peer.sentEnd = true;
+        peer.send(`SLINE ${body.length} ${n === lines.length ? 'END' : '-'}\n`);
         peer.socket.write(body);
       } else {
         peer.send('SEOF\n');
@@ -625,6 +655,12 @@ export class ShippingChain {
             this.#settleFrontier();
           }
         }
+        return;
+      }
+      if (this.overtaken?.gen === gen) {
+        this.overtaken.ships.push({
+          page, nline, gen, state: parts[4] ?? null, content: parts[5] ?? null, held: parts[6] ?? null,
+        });
         return;
       }
       if (gen !== this.gen) return; // a superseded lineage's late report
@@ -674,7 +710,7 @@ export class ShippingChain {
     }
   }
 
-  async #validateCompletePdf(pdf, expectedPages) {
+  async #validateCompletePdf(pdf, expectedPages, papers = true) {
     if (!existsSync(pdf)) return false;
     try {
       if (!this.pdfJsPromise) {
@@ -706,8 +742,10 @@ export class ShippingChain {
       });
       const document = await task.promise;
       const valid = document.numPages === expectedPages;
-      this.wavePapers = valid && this.pageGeometry?.() ? await pdfPapers(document) : null;
-      this.wavePapersPdf = pdf;
+      if (papers) {
+        this.wavePapers = valid && this.pageGeometry?.() ? await pdfPapers(document) : null;
+        this.wavePapersPdf = pdf;
+      }
       await document.destroy().catch(() => {});
       return valid;
     } catch {
@@ -869,6 +907,7 @@ export class ShippingChain {
       }
       if (validatingGen === 0) {
         this.baselinePages = pageCount;
+        this.#displayChanges();
         this.#certifyBoundaries();
         this.#displayComplete();
         this.baselineManifest = manifest;
@@ -913,6 +952,7 @@ export class ShippingChain {
         ? this.ships.filter((ship) => ship.page > met.page && ship.content !== this.displayed.get(ship.page)?.content)
           .map((ship) => ship.page)
         : null;
+      this.#displayChanges();
       this.publishedPdf = completePdf;
       this.prefixLayers = [];
       this.#certifyBoundaries();
@@ -970,6 +1010,11 @@ export class ShippingChain {
     const snapshotId = this.acceptedSnapshotId;
     const cutoffMs = this.waveCutoffMs();
     void this.#validateCompletePdf(pdf, page).then((valid) => {
+      // (overtaken while its PDF was read: shown as an overtaken replay's)
+      if (!this.disposed && this.overtaken?.gen === gen) {
+        this.#settleOvertaken(peer, valid);
+        return;
+      }
       if (this.disposed || gen !== this.gen || snapshotId !== this.acceptedSnapshotId ||
           this.wavePublishedGen === gen) return;
       const elapsedMs = Date.now() - this.waveStartedAt;
@@ -985,6 +1030,7 @@ export class ShippingChain {
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       this.joined = { gen, page, settled: false };
+      this.#displayChanges();
       this.prefixLayers = [{ pdf, upTo: page }, ...this.prefixLayers.filter((layer) => layer.upTo > page)];
       for (const ship of this.ships) {
         if (ship.page <= page) this.displayed.set(ship.page, ship);
@@ -1008,6 +1054,114 @@ export class ShippingChain {
       this.#readOnWhenQuiet(gen, page);
     });
     return true;
+  }
+
+  /** What `displayed` describes is about to change: an overtaken replay
+   * was to meet the run it described, and the pages one showed are the
+   * newer wave's from here on. */
+  #displayChanges() {
+    this.displayEpoch++;
+    this.#dropOvertaken();
+    this.overtakenShown = null;
+  }
+
+  /** A newer key overtakes the replay running now. That replay is left to
+   * read on to where it meets the displayed run when it has shown nothing
+   * yet, was told where that run stands and no other replay is already
+   * reading on behind a newer one: two replays at the most, the one whose
+   * pages come next and the one of the last key. */
+  #overtake(root, joiner, inputsChanged) {
+    const gen = this.gen;
+    if (this.overtaken || inputsChanged || !this.rejoin || !this.privatePdf || !this.publishedPdf ||
+        this.displayedPapers || !this.meetsGiven || this.wavePublishedGen === gen ||
+        root?.readingOn || !(root?.alive || this.starting.has(gen))) return false;
+    const run = {
+      gen,
+      root: root?.alive ? root : null, // (else on its way here: SHELLO)
+      joiner: joiner?.alive ? joiner : null,
+      lines: this.lines,
+      fromPage: this.waveFromPage,
+      startedAt: this.waveStartedAt,
+      ships: this.ships.filter((ship) => ship.gen === gen),
+      // (the run it was told about: `displayed` as long as the epoch stands)
+      displayed: this.displayed,
+      epoch: this.displayEpoch,
+      changedLast: this.displayedChangedLast,
+      snapshotId: this.acceptedSnapshotId,
+      feed: [], // files of text it may still read, removed when it has gone
+      settling: false,
+      timer: null,
+    };
+    run.timer = setTimeout(() => {
+      if (this.overtaken === run && !run.settling) this.#dropOvertaken();
+    }, Math.max(0, run.startedAt + this.waveCutoffMs() - Date.now()));
+    run.timer.unref?.();
+    this.overtaken = run;
+    return true;
+  }
+
+  /** The process ending an overtaken replay where it met the displayed run
+   * has gone: its PDF holds the pages from the replay's first to that
+   * boundary, as #settleJoiner's does. They are shown beside what is
+   * displayed and change nothing of what the chain takes to be displayed:
+   * the newer replay was told where that run stood, and its wave covers
+   * every page again. */
+  #settleOvertaken(peer, validated = null) {
+    const run = this.overtaken;
+    if (!run || run.settling) return;
+    const page = peer.idx;
+    const here = run.ships.find((ship) => ship.page === page);
+    const there = run.epoch === this.displayEpoch ? run.displayed.get(page) : null;
+    const dir = path.join(this.workDir, `ship-g${run.gen}-join${page}`);
+    const pdf = path.join(dir, 'driver-ship.pdf');
+    if (this.disposed || !here || !there?.state || here.nline !== there.nline || here.state !== there.state ||
+        page >= this.baselinePages || here.nline <= run.changedLast || !this.#outputsStartBaseline(dir)) {
+      this.#dropOvertaken();
+      return;
+    }
+    run.settling = true;
+    const show = (valid) => {
+      if (this.disposed || this.overtaken !== run) return;
+      const elapsedMs = Date.now() - run.startedAt;
+      this.#dropOvertaken();
+      if (!valid || run.epoch !== this.displayEpoch || elapsedMs >= this.waveCutoffMs()) return;
+      this.overtakenShown = { gen: run.gen, pdf, from: run.fromPage, upTo: page };
+      const pages = [];
+      for (let at = run.fromPage; at <= page; at++) pages.push(at);
+      this.onOvertakenWave?.({
+        pages,
+        changedPages: pages,
+        gen: run.gen,
+        snapshotId: run.snapshotId,
+        fromPage: run.fromPage,
+        metAt: page,
+        elapsedMs,
+        acceptedAt: run.startedAt,
+        deadlineAt: run.startedAt + this.visibleCutoffMs(),
+      });
+    };
+    if (validated !== null) show(validated);
+    else void this.#validateCompletePdf(pdf, page, false).then(show);
+  }
+
+  #dropOvertaken() {
+    const run = this.overtaken;
+    if (!run) return;
+    this.overtaken = null;
+    clearTimeout(run.timer);
+    for (const peer of [run.joiner, run.root]) {
+      if (!peer?.alive) continue;
+      peer.send('DIE\n');
+      if (peer.pid) {
+        try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+    }
+    for (const { unit, name } of run.feed) {
+      const now = this.lines[unit - 1];
+      if (now !== undefined && `u${unit}-${createHash('md5').update(now).digest('hex')}.tex` === name) continue;
+      try { rmSync(path.join(this.workDir, 'feed', name), { force: true }); } catch { /* held: stays */ }
+    }
+    this.#sweepSoon();
   }
 
   /** Tell the replay waiting behind a wave to read on to the end. */
@@ -1064,6 +1218,14 @@ export class ShippingChain {
     return this.publishedPdf ?? this.pagePdf.get(page);
   }
 
+  /** The PDF a page of a generation's wave is drawn from: what is displayed
+   * for the current generation, the pages it showed for an overtaken one. */
+  pdfOfWavePage(gen, page) {
+    if (gen === this.gen) return this.pdfOfPage(page);
+    const shown = this.overtakenShown;
+    return shown?.gen === gen && page >= shown.from && page <= shown.upTo ? shown.pdf : null;
+  }
+
   /** Remove, behind the keystroke path, the run directories nothing stands
    * in or reads from any more. Every replay makes one of its own, a copy
    * of the outputs so far included; nothing removed them before the chain
@@ -1076,11 +1238,12 @@ export class ShippingChain {
       const keep = new Set([path.basename(this.rootOutputDir)]);
       const hold = (file) => { if (file) keep.add(path.basename(path.dirname(file))); };
       hold(this.publishedPdf);
+      hold(this.overtakenShown?.pdf);
       for (const layer of this.prefixLayers) hold(layer.pdf);
       for (const peer of this.checkpoints.values()) {
         if (peer.alive && peer.outputDir) keep.add(path.basename(peer.outputDir));
       }
-      const running = new Set([this.gen, this.lateGen, this.plant?.gen, ...this.starting]);
+      const running = new Set([this.gen, this.lateGen, this.plant?.gen, this.overtaken?.gen, ...this.starting]);
       let names = [];
       try { names = readdirSync(this.workDir); } catch { /* being removed */ }
       for (const name of names) {
@@ -1347,6 +1510,7 @@ export class ShippingChain {
     this.prefixLayers = [];
     this.joiner = null;
     this.joined = null;
+    this.#displayChanges();
     this.starting.clear();
     clearTimeout(this.readOnTimer);
     this.readOnTimer = null;
@@ -1569,13 +1733,14 @@ export class ShippingChain {
     this.readOnTimer = null;
     this.keyAt = this.heldKeyAt;
     this.heldKeyAt = 0;
-    if (joiner?.alive) {
+    const readsOn = this.#overtake(old, joiner, dependencyUnit !== null || !!inputStage);
+    if (!readsOn && joiner?.alive) {
       joiner.send('DIE\n');
       if (joiner.pid) {
         try { process.kill(joiner.pid, 'SIGKILL'); } catch { /* gone */ }
       }
     }
-    if (old?.alive) {
+    if (!readsOn && old?.alive) {
       old.send('DIE\n');
       // a feeder deep inside typesetting reads the socket only at its next
       // SNEED — kill it outright so the wave preempts instantly
@@ -1598,7 +1763,9 @@ export class ShippingChain {
         const before = this.lines[unit - 1];
         if (before === undefined || before === newLines[unit - 1]) continue;
         const name = `u${unit}-${createHash('md5').update(before).digest('hex')}.tex`;
-        try { rmSync(path.join(this.workDir, 'feed', name), { force: true }); } catch { /* held: stays */ }
+        // (an overtaken replay may read it yet: removed when that one has gone)
+        if (this.overtaken) this.overtaken.feed.push({ unit, name });
+        else try { rmSync(path.join(this.workDir, 'feed', name), { force: true }); } catch { /* held: stays */ }
       }
     }
     this.lines = newLines;
@@ -1643,6 +1810,7 @@ export class ShippingChain {
         }
       }
     }
+    this.meetsGiven = meets.length;
     this.starting.add(this.gen);
     peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}\n`);
     const cutoffMs = this.waveCutoffMs();
@@ -1685,8 +1853,7 @@ export class ShippingChain {
   }
 
   /** Lazy per-page SVG of a shipped page. */
-  async pageSVG(page) {
-    const pdf = this.pdfOfPage(page);
+  async pageSVG(page, pdf = this.pdfOfPage(page)) {
     if (!pdf || !existsSync(pdf)) return null;
     // (by the PDF it is drawn from: a page a wave left as it stood is not
     // drawn again)
@@ -1996,6 +2163,8 @@ export class ShippingChain {
       waveReady: this.wavePublishedGen === this.gen && !(this.joined?.gen === this.gen && !this.joined.settled),
       waveShown: this.wavePublishedGen === this.gen,
       metAt: this.joined?.gen === this.gen ? this.joined.page : null,
+      overtaken: this.overtaken?.gen ?? null,
+      overtakenShown: this.overtakenShown ? { ...this.overtakenShown } : null,
       baselineReady: this.baselinePages !== null,
       completePdf: this.publishedPdf,
       rejectReason: this.lastRejectReason,

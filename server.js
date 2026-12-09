@@ -4272,9 +4272,10 @@ const server = http.createServer(async (req, res) => {
       const chain = engine.shipping;
       const gen = Number(url.searchParams.get('g')), rev = Number(url.searchParams.get('r'));
       const page = Number(url.searchParams.get('page'));
-      if (!chain || chain.gen !== gen || engine.shipGenRev.get(gen) !== rev || !Number.isInteger(page) || page < 1)
+      if (!chain || engine.shipGenRev.get(gen) !== rev || !Number.isInteger(page) || page < 1)
         return json(res, { glyphs: [] }, 404);
-      const pdf = chain.pdfOfPage(page);
+      // (the current generation's page, or one an overtaken replay showed)
+      const pdf = chain.pdfOfWavePage(gen, page);
       if (!pdf || !existsSync(pdf)) return json(res, { glyphs: [] }, 404);
       chain.editGlyphCache ??= new Map();
       const key = `${pdf}\n${page}`;
@@ -4283,7 +4284,7 @@ const server = http.createServer(async (req, res) => {
         while (chain.editGlyphCache.size > 16) chain.editGlyphCache.delete(chain.editGlyphCache.keys().next().value);
       }
       const glyphs = await chain.editGlyphCache.get(key);
-      if (engine.shipping !== chain || chain.gen !== gen || engine.shipGenRev.get(gen) !== rev || !glyphs) return json(res, { glyphs: [] }, 404);
+      if (engine.shipping !== chain || chain.pdfOfWavePage(gen, page) !== pdf || engine.shipGenRev.get(gen) !== rev || !glyphs) return json(res, { glyphs: [] }, 404);
       return json(res, { glyphs });
     }
     if (req.method === 'GET' && url.pathname.startsWith('/ship/')) {
@@ -4294,9 +4295,14 @@ const server = http.createServer(async (req, res) => {
       const currentRev = Number(engine.shipGenRev?.get?.(currentGen));
       const generationMatches = Number.isFinite(requestedGen) && requestedGen === currentGen &&
         Number.isFinite(requestedRev) && requestedRev === currentRev;
+      // (pages an overtaken replay showed: of its own generation and revision)
+      const overtakenPdf = !generationMatches && Number.isFinite(requestedGen) && Number.isFinite(requestedRev) &&
+        engine.shipGenRev?.get?.(requestedGen) === requestedRev
+        ? engine.shipping?.pdfOfWavePage(requestedGen, n) ?? null
+        : null;
       const svg = engine.shipping && generationMatches
         ? await engine.shipping.pageSVG(n).catch(() => null)
-        : null;
+        : overtakenPdf ? await engine.shipping.pageSVG(n, overtakenPdf).catch(() => null) : null;
       if (!svg) {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         return res.end('no shipped page');

@@ -7,7 +7,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -286,4 +286,82 @@ test('a held key waits as long as its replay is expected to take', async () => {
   assert.equal(shipHoldMs(engine(120)), 120);
   assert.equal(shipHoldMs(engine(60_000)), shipCatchupMs());
   assert.equal(shipHoldMs({}), shipCatchupMs());
+});
+
+test('a replay the next key overtakes still shows its pages, beside the replay of that key', opts, async () => {
+  const chain = await boot('overtaken', sectioned);
+  const pages = chain.baselinePages;
+  const order = [];
+  chain.onWave = (wave) => { chain.waves.push(wave); order.push(wave.gen); };
+  chain.onOvertakenWave = (wave) => {
+    order.push(wave.gen);
+    // (its PDF is the chain's for as long as its pages are the ones shown: read from a copy)
+    const pdf = chain.pdfOfWavePage(wave.gen, wave.metAt);
+    const copy = path.join(WORK, `overtaken-g${wave.gen}.pdf`);
+    copyFileSync(pdf, copy);
+    chain.overtakenWaves.push({ ...wave, pdf, copy, beyond: chain.pdfOfWavePage(wave.gen, wave.metAt + 1) });
+  };
+  chain.overtakenWaves = [];
+  // (a key first: the ones that follow start from the process it leaves before the paragraph)
+  const first = typeAt(sectioned, 75);
+  chain.resume(first);
+  await settled(chain);
+  const displayedPdf = chain.publishedPdf;
+
+  // the next key comes while the replay of this one has shipped a page and shown nothing
+  const second = typeAt(first, 75, 'q');
+  const third = typeAt(second, 75, 'w');
+  let overtakenGen = null;
+  chain.onShip = ({ gen }) => {
+    if (overtakenGen !== null || gen !== chain.gen) return;
+    overtakenGen = gen;
+    assert.equal(chain.resume(third).mode, 'resumed');
+  };
+  assert.equal(chain.resume(second).mode, 'resumed');
+  await until(() => chain.err || overtakenGen !== null, 'the first page of the replay');
+  assert.equal(chain.info().overtaken, overtakenGen);
+  assert.equal(chain.gen, overtakenGen + 1);
+  await until(() => chain.err || (chain.overtakenWaves.length === 1 && chain.waves.length === 2), 'both waves');
+  assert.deepEqual(order.slice(-2), [overtakenGen, overtakenGen + 1], 'the overtaken replay shows first');
+
+  // its pages are the ones from its first to where it met the displayed
+  // run, of the text it read; nothing of what the chain displays moved
+  const behind = chain.overtakenWaves[0];
+  assert.equal(behind.gen, overtakenGen);
+  assert.ok(behind.metAt < pages);
+  assert.deepEqual(behind.pages, Array.from({ length: behind.metAt - behind.fromPage + 1 }, (_, i) => behind.fromPage + i));
+  assert.notEqual(behind.pdf, displayedPdf);
+  assert.match(await pageText(behind.copy, behind.metAt), /Paragraph75Startqz/);
+  assert.equal(behind.beyond, null, 'only the pages it showed');
+
+  // the replay of the last key shows every page, the overtaken one's included
+  const wave = chain.waves[1];
+  assert.equal(wave.gen, overtakenGen + 1);
+  assert.deepEqual(wave.pages, Array.from({ length: pages }, (_, index) => index + 1));
+  assert.match(await pageText(chain.pdfOfPage(wave.metAt), wave.metAt), /Paragraph75Startwqz/);
+  assert.equal(chain.info().overtaken, null);
+  assert.equal(chain.info().overtakenShown, null);
+  assert.equal(chain.pdfOfWavePage(overtakenGen, behind.metAt), null);
+  await settled(chain);
+  assert.equal(chain.waves.length, 2);
+  assert.deepEqual([...chain.peers].filter((peer) => peer.alive && peer.gen === overtakenGen && peer.role !== 'ckpt'), [],
+    'no process of the overtaken replay is left');
+
+  // keys faster than that: one replay reads on, the one of the last key is
+  // shown, and the ones between are given up as before
+  chain.onShip = null;
+  const texts = ['a', 'b', 'c'].reduce((all, letter) => [...all, typeAt(all.at(-1), 75, letter)], [third]).slice(1);
+  const base = chain.gen;
+  for (const text of texts) assert.equal(chain.resume(text).mode, 'resumed');
+  assert.equal(chain.info().overtaken, base + 1);
+  await until(() => chain.err || chain.waves.length === 3, 'the wave of the last key');
+  assert.equal(chain.waves[2].gen, base + 3);
+  await settled(chain);
+  assert.match(await pageText(chain.publishedPdf, chain.waves[2].metAt), /Paragraph75Startcbawqz/);
+  assert.ok(chain.overtakenWaves.every((shown) => shown.gen !== base + 2), 'the replay between them showed nothing');
+  // (shown when it met the displayed run before the last key's replay did)
+  for (const shown of chain.overtakenWaves.slice(1)) {
+    assert.equal(shown.gen, base + 1);
+    assert.match(await pageText(shown.copy, shown.metAt), /Paragraph75Startawqz/);
+  }
 });
