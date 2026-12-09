@@ -42,6 +42,11 @@ local REPLAY_CHANGED = 0 -- the last unit whose text is not the displayed run's
 local JOIN_REF = nil -- page -> what the displayed run reported at that boundary
 local JOIN_AT = 0 -- the boundary where this replay stood in that run's state
 local JOIN_SHOWN = false -- a page of this replay differs from the one on display
+local CUT_FROM = 0 -- the first boundary a PDF of the pages so far may be made at (0: none)
+local CUT_BEHIND = 0 -- the first boundary of this replay that the edit lay behind
+local CUT_AT = 0 -- the boundary this replay was not at the displayed run's by
+local CUT_DONE = false
+local TOTAL_READ = false
 
 local function send(s) conn:send(s) end
 
@@ -217,8 +222,8 @@ local function wait_as_checkpoint()
   while true do
     local line = conn:receive('*l')
     if not line then fk._exit(0) end
-    local cmd, a, stride, target, changed, meets, contents_dir, contents_exts =
-      line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
+    local cmd, a, stride, target, changed, meets, cut, contents_dir, contents_exts =
+      line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
     if cmd == 'DIE' then
       fk._exit(0)
     elseif cmd == 'RESUME' then
@@ -241,6 +246,7 @@ local function wait_as_checkpoint()
         REPLAY_TARGET = tonumber(target) or 0
         REPLAY_CHANGED = tonumber(changed) or 0
         JOIN_REF, JOIN_AT, JOIN_SHOWN = nil, 0, false
+        CUT_FROM, CUT_BEHIND, CUT_AT, CUT_DONE = tonumber(cut) or 0, 0, 0, false
         if meets and meets ~= '' and meets ~= '-' then
           JOIN_REF = {}
           for page, units, state, held, content in meets:gmatch('(%d+):(%d+):(%x+):(%w+):(%w+)') do
@@ -284,8 +290,14 @@ end
 
 -- ---------------------------------------------------------------- labels
 
+-- (a process that ends the job where it stands reports nothing of what
+-- \end makes it read or write on the way out)
+local function ending()
+  return ROLE == 'pager' or ROLE == 'joiner' or ROLE == 'cut'
+end
+
 function tdom_ship_label(key, val)
-  if ROLE == 'pager' or ROLE == 'joiner' then return end
+  if ending() then return end
   -- amsmath hands \ltx@label (and so the kernel label hook) the key WITH
   -- its braces ({eq:x}); strip one pair like the resident daemon does
   if key:sub(1, 1) == '{' and key:sub(-1) == '}' then key = key:sub(2, -2) end
@@ -298,7 +310,7 @@ end
 -- depend on it (pgf reads positions only for cross-picture references,
 -- including current page). The orchestrator lets an unread mark drift.
 function tdom_ship_posread(id)
-  if ROLE == 'pager' or ROLE == 'joiner' or not id or id == '' or id:find('%s') then return end
+  if ending() or not id or id == '' or id:find('%s') then return end
   send('SPOS ' .. id .. '\n')
 end
 
@@ -307,7 +319,7 @@ end
 -- in which unit each one is read, and replays from before that unit when
 -- the page numbers have moved (ShippingChain #startContentsPass).
 function tdom_ship_input(name)
-  if ROLE == 'pager' or ROLE == 'joiner' or not name then return end
+  if ending() or not name then return end
   local ext = name:match('^%.?/?driver%-ship%.(%a+)$')
   if ext == 'toc' or ext == 'lof' or ext == 'lot' then
     send('SCONT ' .. ext .. ' ' .. NLINE .. '\n')
@@ -316,6 +328,33 @@ end
 
 function tdom_ship_untracked()
   send('SCONTX\n')
+end
+
+-- The number of pages the run before had was read (\PreviousTotalPages):
+-- a page that prints it is the page of that run only while the number holds.
+function tdom_ship_totalread()
+  if ending() or TOTAL_READ then return end
+  TOTAL_READ = true
+  send('STOT\n')
+end
+
+-- What the labels after this place are numbered from: every LaTeX counter
+-- but the page's, with how it prints and what it resets. Two runs that read
+-- the same text from here on with the same counters give every label after
+-- it the same value, wherever the pages end.
+local function counters_state()
+  local list = token.get_macro('cl@@ckpt')
+  if not list then return '-' end
+  local parts = {}
+  for name in list:gmatch('{([^{}]+)}') do
+    if name ~= 'page' then
+      local ok, value = pcall(tex.getcount, 'c@' .. name)
+      parts[#parts + 1] = name .. '=' .. (ok and value or '?') .. '|' ..
+        (token.get_meaning('the' .. name) or '') .. '|' .. (token.get_meaning('p@' .. name) or '') .. '|' ..
+        (token.get_meaning('cl@' .. name) or '')
+    end
+  end
+  return md5.sumhexa(table.concat(parts, '\n'))
 end
 
 -- The page of a label was read. A label's page moves whenever the text
@@ -327,7 +366,7 @@ end
 -- label nothing has read drift, as it does a TikZ position.
 local PG_SENT = {}
 function tdom_ship_pgread(index)
-  if ROLE == 'pager' or ROLE == 'joiner' or PG_SENT[index] then return end
+  if ending() or PG_SENT[index] then return end
   PG_SENT[index] = true
   send('SPG ' .. index .. '\n')
 end
@@ -336,7 +375,7 @@ end
 -- field is cut apart with delimited macros, which a token in front of it
 -- would break, and cleveref reaches it through one macro (\cpageref@getref).
 function tdom_ship_pgreadname(csname)
-  if ROLE == 'pager' or ROLE == 'joiner' or not csname or PG_SENT[csname] then return end
+  if ending() or not csname or PG_SENT[csname] then return end
   PG_SENT[csname] = true
   send('SPGN ' .. (csname:gsub('.', function(c) return string.format('%02x', c:byte()) end)) .. '\n')
 end
@@ -758,7 +797,7 @@ function tdom_ship_before()
     -- shipout/after alone snapshots the reusable TeX/PDF frontier.
     -- (the process that ends a replay early ships nothing of its own: what
     -- \end flushes on its way out belongs to the pages after the join)
-    tex.setcount('global', 'TDOMdiscard', ROLE == 'joiner' and 1 or 0)
+    tex.setcount('global', 'TDOMdiscard', (ROLE == 'joiner' or ROLE == 'cut') and 1 or 0)
     return
   end
   if ROLE == 'pager' then
@@ -843,6 +882,16 @@ function tdom_ship_after()
     end
     if not same_page then JOIN_SHOWN = true end
   end
+  -- The edit lies behind and this boundary is not the displayed run's: the
+  -- pages have gone their own way, and where they are that run's again, if
+  -- anywhere, is not known. One page after the first such boundary (the
+  -- next page often is that run's again, and the replay ends there), and
+  -- after the page the reader is on, the pages so far are made a PDF of
+  -- their own (tdom_ship_feed: fork_cut) and this process reads on.
+  if CUT_FROM > 0 and not CUT_DONE and CUT_AT == 0 and JOIN_AT == 0 and NLINE > REPLAY_CHANGED then
+    if CUT_BEHIND == 0 then CUT_BEHIND = PAGE end
+    if PAGE > CUT_BEHIND and PAGE >= CUT_FROM then CUT_AT = PAGE end
+  end
   -- Besides the sampled boundaries the orchestrator names one: the last
   -- page that ends before the edit, where the next keystroke there resumes.
   local sampled = REPLAY_STRIDE ~= 0 and (PAGE - REPLAY_FROM) % REPLAY_STRIDE == 0
@@ -876,7 +925,7 @@ end
 -- Protocol: SNEED <fromUnit> → SLINE <len>\n<bytes> | SEOF | DIE
 local function next_unit()
   if EOF then return nil end
-  send('SNEED ' .. (NLINE + 1) .. '\n')
+  send('SNEED ' .. (NLINE + 1) .. ((PRIVATE_PDF and ROLE == 'root') and (' ' .. counters_state()) or '') .. '\n')
   while true do
     local line = conn:receive('*l')
     if not line then fk._exit(0) end
@@ -943,6 +992,29 @@ local function fork_joiner()
   return false
 end
 
+-- The replay has not come to stand where the displayed run stood, and the
+-- pages the reader is on are shipped. A child ends the job here as the one
+-- of a join does, and its PDF holds those pages; this process does not wait
+-- for it. Whether the pages may be shown is the orchestrator's to say
+-- (ShippingChain #settleCut): it is told the unit and the counters here.
+local function fork_cut()
+  local dir = WORKDIR .. '/ship-g' .. GEN .. '-cut' .. PAGE
+  local branch = prepare_branch(dir)
+  local prepared_input = prepare_private_input()
+  send('SCUT ' .. PAGE .. ' ' .. NLINE .. ' ' .. counters_state() .. '\n')
+  local pid = fk.fork()
+  if pid == 0 then
+    adopt_private_input(prepared_input)
+    adopt_branch(dir, branch)
+    ROLE = 'cut'
+    pcall(function() conn:close() end)
+    connect('cut', PAGE)
+    return true
+  end
+  release_private_input(prepared_input)
+  return false
+end
+
 -- One step of the feeder. Called from the TeX-side tail loop
 -- (\TDOMshiploop) so each printed unit is a single input level that opens
 -- and CLOSES before the next step — a Lua-side recursion would stack input
@@ -967,7 +1039,7 @@ function tdom_ship_feed()
     tex.print('\\csname @@end\\endcsname')
     return
   end
-  if ROLE == 'joiner' then
+  if ROLE == 'joiner' or ROLE == 'cut' then
     tex.print('\\csname @@end\\endcsname')
     return
   end
@@ -975,6 +1047,14 @@ function tdom_ship_feed()
   if JOIN_REF and JOIN_AT > 0 then
     JOIN_REF = nil
     if not EOF and fork_joiner() then
+      tex.setcount('global', 'TDOMdiscard', 1)
+      tex.print('\\csname @@end\\endcsname')
+      return
+    end
+  end
+  if CUT_AT > 0 and not CUT_DONE then
+    CUT_DONE = true
+    if not EOF and JOIN_AT == 0 and fork_cut() then
       tex.setcount('global', 'TDOMdiscard', 1)
       tex.print('\\csname @@end\\endcsname')
       return

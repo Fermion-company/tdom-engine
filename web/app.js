@@ -4604,7 +4604,7 @@ function stageShipViewAnchor(batch) {
   // of the same words there was taken for it, and the paper jumped a page)
   if (!batch.allPages?.has(anchor.page)) return;
   const pages = [anchor.page, anchor.page + 1, anchor.page - 1].filter((n) => batch.allPages?.has(n))
-    .map((n) => ({ page: n, glyphs: () => displayedShipGlyphs(n, `/ship/${n}.svg?g=${batch.gen}&r=${batch.srcRev}${batch.pass ? `&p=${batch.pass}` : ''}`) }));
+    .map((n) => ({ page: n, glyphs: () => displayedShipGlyphs(n, shipPageSrc(n, batch)) }));
   void exactLinePlace(anchor, pages).catch(() => null).then((stage) => {
     if (shipWaveBatch === batch) batch.viewStage = stage;
   });
@@ -4720,6 +4720,13 @@ function failShipWavePage(registration) {
   if (registration?.batch) cancelShipWaveBatch(registration.batch);
 }
 
+/** The picture of page `n` as the wave `ship` shows it (`cut`: the pages
+ * around the reader, shown ahead of the wave of their generation; that
+ * wave draws them again, from the complete PDF). */
+function shipPageSrc(n, ship) {
+  return `/ship/${n}.svg?g=${ship.gen}&r=${ship.srcRev}${ship.pass ? `&p=${ship.pass}` : ''}${ship.cut ? `&k=${ship.cut}` : ''}`;
+}
+
 function tryCommitShipWaveBatch(batch) {
   if (shippingPresentationBlocked()) {
     cancelShipWaveBatch(batch);
@@ -4760,8 +4767,10 @@ function tryCommitShipWaveBatch(batch) {
   for (const [page] of committed) updateCanonState(page);
   restoreCanonicalViewAnchor(viewAnchor, batch.viewStage ?? null);
   directEditClickEpoch++;
-  // (a passed wave is not the paper of the applied text: what was asked for is still owed)
-  if (!passed) fulfillCanonicalDisplay();
+  // (a passed wave is not the paper of the applied text: what was asked for
+  // is still owed, as it is by a wave of some pages only while a page in
+  // sight is not one of them)
+  if (!passed && (!batch.cut || [...pagesInSight()].every((page) => batch.allPages.has(page)))) fulfillCanonicalDisplay();
   updateBadge();
   if (passed) return;
   // A DOM mutation is not yet a painted frame.  Report the certificate only
@@ -5171,7 +5180,7 @@ function updateCanonState(n) {
   let targetSrc = null;
   if (stageCanonical || useShip) {
     const src = useShip
-      ? `/ship/${n}.svg?g=${ship.gen}&r=${ship.srcRev}${ship.pass ? `&p=${ship.pass}` : ''}`
+      ? shipPageSrc(n, ship)
       : `/canonical/${n}.svg?c=${shownGen.id}`;
     targetSrc = src;
     img = queueCanonicalImageSwap(
@@ -12542,9 +12551,12 @@ function receivePreviewEvent(msg) {
         for (const page of pages) allPages.add(page);
         if (!pages.size) return;
       }
-      const key = `${msg.gen}:${msg.srcRev}:${msg.deadlineAt}`;
+      // (the pages up to `cutAt` alone, ahead of the wave of their generation)
+      const cut = msg.partial ? Number(msg.cutAt) || 0 : 0;
+      const key = `${msg.gen}:${msg.srcRev}:${msg.deadlineAt}${cut ? `:cut${cut}` : ''}`;
       const batch = {
         key,
+        cut,
         documentEpoch: Number(msg.documentEpoch),
         gen: Number(msg.gen),
         srcRev: Number(msg.srcRev),
@@ -12565,6 +12577,7 @@ function receivePreviewEvent(msg) {
           gen: batch.gen,
           srcRev: batch.srcRev,
           pass: batch.pass,
+          cut,
           batchKey: key,
           deadlineAt: batch.deadlineAt,
           // Rotated/resized pages carry their own displayed box (#64).

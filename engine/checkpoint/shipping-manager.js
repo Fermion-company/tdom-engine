@@ -467,6 +467,7 @@ export function makeShippingChain(engine, queueShipBoot) {
     }).shippingLimit,
     waveCutoffMs: () => usefulShippingCutoffMs(engine.canonical?.typesetEstimateMs?.() ?? engine.canonical?.info?.().ms),
     pageGeometry: () => !uniformCanonicalGeometry(engine.canonical?.info?.()),
+    readerPage: () => (Number.isInteger(engine.viewPage) ? engine.viewPage : null),
   });
   chain.onCertified = () => plantForReader(engine);
   // A replay started with its key (shipUpdate, early) may report before the
@@ -491,6 +492,17 @@ export function makeShippingChain(engine, queueShipBoot) {
     // time, making the UI wait for the seven-second canonical audit.
     engine.shipOutputsMoved = false; // (the text is one the chain's outputs stand for again)
     engine.onShipWave?.({ ...wave, srcRev: engine.shipGenRev.get(wave.gen) ?? 0 });
+  };
+  // The pages around the reader, shown ahead of the wave of their
+  // generation (ShippingChain #settleCut): the paper of this text on those
+  // pages alone. The wave, or the compile, brings the others.
+  chain.onCutWave = (wave) => {
+    if (heldForItsRevision(wave.gen, () => chain.onCutWave(wave))) return;
+    if (engine.shipStale || chain !== engine.shipping ||
+        engine.shipGenSnapshot.get(wave.gen) !== wave.snapshotId ||
+        engine.shipDesiredInputSnapshot !== wave.snapshotId ||
+        engine.shipGenRev.get(wave.gen) !== engine.srcRev) return;
+    engine.onShipWave?.({ ...wave, srcRev: engine.srcRev, partial: true });
   };
   // A replay a newer key overtook shows the paper of the text it read: of
   // the revision it was started for, which the viewer may have passed

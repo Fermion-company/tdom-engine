@@ -200,6 +200,10 @@ export function includeDirectories(source) {
 // argument, and must not fold the rest of the body into one unit.
 // (a saved TikZ position, as pgf writes it to the .aux)
 const AUX_MARK = /^\\pgfsyspdfmark \{([^{}\s]+)\}\{-?\d+\}\{-?\d+\}$/;
+const CONTENTS_FILES = new Set(['toc', 'lof', 'lot']);
+// Lines of an .aux that say nothing of where a page ends or what a counter
+// holds: what they define is the same wherever the pages after them end.
+const AUX_INERT = /^(?:|\\relax ?|\\gdef \\@abspage@last\{\d+\}|\\(?:citation|bibstyle|bibdata|bibcite|providecommand|HyPL@Entry|ttl@finishall|babel@aux|select@language)(?![A-Za-z@]).*)\r?$/;
 
 /**
  * The contents file a line of an .aux is an entry for: `toc` for
@@ -262,6 +266,7 @@ function endsInsideBracketArgument(text) {
 export class ShippingChain {
   constructor({
     workDir, docDir, sourceDir = docDir, overlayDir = null, checkpointBudget = null, waveCutoffMs = null, pageGeometry = null,
+    readerPage = null,
   }) {
     this.workDir = path.resolve(workDir);
     this.sourceDir = sourceDir;
@@ -365,6 +370,29 @@ export class ShippingChain {
     // or in a cell of a three-page table: none of 29 shown while typing).
     this.overtaken = null;
     this.overtakenShown = null; // { gen, pdf, from, upTo }: the pages the last such replay showed
+    // A replay whose pages have gone their own way (after its edit they
+    // end where the displayed run's did not) reads on to the end of the
+    // document before its wave can be shown, and on a long document that
+    // is most of what a keystroke waits for (52 pages: the exact picture
+    // 2.0-3.2 s after the last key against 0.65 s for a replay that met;
+    // 130 pages: 5 s, and the compile's 9-13 s where the number of pages
+    // changed). One page after the reader's, a child of it ends the job
+    // (shipd.lua: fork_cut). The pages from the edit to there are shown
+    // from that PDF, beside what is displayed, where nothing they print
+    // can come from the text after them (#settleCut); the replay reads on
+    // and its wave, or the compile's pages, take their place.
+    this.readerPage = readerPage; // () => the page the reader is on, or null
+    this.cut = null; // { gen, page, nline, counters, peer }: the PDF being made
+    this.cutShown = null; // { gen, pdf, from, upTo }: the pages the last one showed
+    this.onCutWave = null; // callback({pages, gen, fromPage, cutAt, elapsedMs})
+    // (unit -> the counters a run stood on after it, shipd.lua
+    // counters_state: of the run `displayed` describes, and of the text
+    // of now as far as a process has read it)
+    this.unitCounters = new Map();
+    this.lineCounters = new Map();
+    this.totalRead = false; // the document prints the number of pages of the run before
+    this.waveFromUnit = 0; // the unit the replay of the generation now was forked in
+    this.cutWaves = { asked: 0, made: 0, shown: 0, shownGen: -1, refused: null };
     this.onOvertakenWave = null; // callback({pages, gen, fromPage, metAt, elapsedMs})
     this.displayEpoch = 0; // counts the changes of what `displayed` describes
     // The run a replay that was not shown as the wave of its generation
@@ -496,6 +524,11 @@ export class ShippingChain {
         // (not shown: the replay completes the wave the ordinary way, now)
         if (!this.#settleJoiner(peer)) this.#readOn(peer.gen);
       }
+      if (peer === this.cut?.peer) {
+        const cut = this.cut;
+        this.cut = null;
+        this.#settleCut(cut);
+      }
       if (peer === this.overtaken?.joiner) {
         this.overtaken.joiner = null;
         this.#settleOvertaken(peer);
@@ -563,6 +596,13 @@ export class ShippingChain {
       peer.idx = Number(parts[2]);
       peer.pid = Number(parts[3]);
       peer.gen = parts[4] !== undefined ? Number(parts[4]) : this.gen;
+      if (peer.role === 'cut') {
+        const cut = this.cut;
+        if (cut && cut.gen === peer.gen && cut.page === peer.idx && !cut.peer && peer.gen === this.gen &&
+            this.wavePublishedGen !== this.gen) cut.peer = peer;
+        else this.#stopPeers([peer]);
+        return;
+      }
       if (peer.role === 'joiner') {
         if (this.overtaken && peer.gen === this.overtaken.gen && !this.overtaken.joiner) {
           this.overtaken.joiner = peer;
@@ -681,6 +721,11 @@ export class ShippingChain {
       }
       const lines = overtaken ? overtaken.lines : this.lines;
       const n = Number(parts[1]); // 1-based line wanted
+      // (the counters it stands on, the units before this one read)
+      if (parts[2] && peer.role === 'root' && peer !== this.pass?.root && peer !== this.plant?.root) {
+        if (overtaken) overtaken.counters.set(n - 1, parts[2]);
+        else if (peer.gen === this.gen) this.lineCounters.set(n - 1, parts[2]);
+      }
       if (peer === this.pass?.root) {
         // (it has come to a unit edited since it started: the run it was
         // to meet is no longer the one on display there; started again later)
@@ -799,6 +844,23 @@ export class ShippingChain {
       if (peer.gen === 0 && peer.role === 'root') this.bootContentsReads.set(ext, (this.bootContentsReads.get(ext) ?? 0) + 1);
       return;
     }
+    if (kind === 'STOT') {
+      this.totalRead = true;
+      return;
+    }
+    if (kind === 'SCUT') {
+      // (the replay of the generation now has a child end the job where it
+      // stands: shipd.lua fork_cut)
+      if (peer.role !== 'root' || peer.gen !== this.gen || this.overtaken?.root === peer ||
+          peer === this.pass?.root || peer === this.plant?.root || this.cut) return;
+      this.cutWaves.made++;
+      const cut = { gen: peer.gen, page: Number(parts[1]), nline: Number(parts[2]), counters: parts[3] ?? null, peer: null };
+      // (what stands against showing them is mostly known already: the
+      // child is told to go when it says hello)
+      this.cutWaves.refused = this.#cutRefusal(cut);
+      if (!this.cutWaves.refused) this.cut = cut;
+      return;
+    }
     if (kind === 'SPDFROOT') {
       this.err = new Error('pdf-opened-at-root (hyperref-class document)');
       this.done = true;
@@ -872,7 +934,7 @@ export class ShippingChain {
   /** Whatever a replay that ended early wrote is the start of what the
    * certified run wrote into the same file (or differs from it in .aux lines
    * nothing reads back: #auxDriftUnread). */
-  #outputsStartBaseline(dir) {
+  #outputsStartBaseline(dir, moving = null) {
     try {
       for (const name of readdirSync(dir)) {
         if (this.#notOutput(name)) continue;
@@ -880,10 +942,12 @@ export class ShippingChain {
         if (!statSync(file).isFile()) continue;
         const part = readFileSync(file);
         if (!part.length) continue;
+        // (a contents file whose readers are none of the pages in question)
+        if (moving?.has(/^driver-ship\.([a-z]+)$/.exec(name)?.[1])) continue;
         const whole = readFileSync(path.join(this.baselineDir, name));
         if (whole.length >= part.length && whole.compare(part, 0, part.length, 0, part.length) === 0) continue;
         if (name !== 'driver-ship.aux' ||
-            !this.#auxDriftUnread(whole.toString('utf8'), part.toString('utf8'), true)) return false;
+            !this.#auxDriftUnread(whole.toString('utf8'), part.toString('utf8'), true, moving)) return false;
       }
       return true;
     } catch {
@@ -1114,6 +1178,7 @@ export class ShippingChain {
         }
         return;
       }
+      this.#countersShown(this.lineCounters, Infinity);
       if (validatingGen === 0) {
         this.baselinePages = pageCount;
         this.#displayChanges();
@@ -1166,7 +1231,9 @@ export class ShippingChain {
         return;
       }
       if (met) this.wavePass++;
-      else this.shownMs = Date.now() - this.nextStartsAt;
+      // (the time a replay takes to show its pages: #settleCut has it
+      // where the pages around the reader came first)
+      else if (this.cutWaves.shownGen !== validatingGen) this.shownMs = Date.now() - this.nextStartsAt;
       this.onWave?.({
         pages: Array.from({ length: pageCount }, (_, index) => index + 1),
         ...(this.wavePapers ? { papers: this.wavePapers } : {}),
@@ -1234,6 +1301,7 @@ export class ShippingChain {
       clearTimeout(this.waveDeadlineTimer);
       this.waveDeadlineTimer = null;
       this.joined = { gen, page, settled: false };
+      this.#countersShown(this.lineCounters, here.nline);
       this.#displayChanges();
       this.prefixLayers = [
         ...this.#contentsOver(),
@@ -1273,15 +1341,189 @@ export class ShippingChain {
     this.displayEpoch++;
     this.#dropOvertaken();
     this.overtakenShown = null;
+    this.cutShown = null;
     this.candidate = null;
+  }
+
+  /** `displayed` describes, up to unit `upTo`, the run that stood on
+   * `counters` from here on. */
+  #countersShown(counters, upTo) {
+    for (const [unit, state] of counters ?? []) {
+      if (unit <= upTo) this.unitCounters.set(unit, state);
+    }
+  }
+
+  /** The first boundary at which a replay forked after page `fromPage`
+   * may have a PDF of its pages so far made (shipd.lua CUT_FROM), or 0 for
+   * none: the one after the page the reader is on, where that page is
+   * known and the replay sets it, else after the first page it sets.
+   * Nothing is asked for where the pages could not be shown anyway
+   * (#settleCut). */
+  #cutFrom(fromPage) {
+    if (process.env.TDOM_SHIP_CUT === '0' || !this.rejoin || !this.privatePdf || this.lineageBroken ||
+        this.displayedPapers || this.pageGeometry?.() || this.totalRead || this.positionReads.size ||
+        this.contentsUntracked.size || !this.unitCounters.size || /^\\@input\{/m.test(this.baselineAux ?? '\\@input{')) return 0;
+    const reader = Number(this.readerPage?.());
+    const first = Math.max(Number.isInteger(reader) ? reader : 0, fromPage) + 1;
+    // (the last page is not shown this way: #settleCut)
+    return first < this.baselinePages ? first : 0;
+  }
+
+  /**
+   * The child that ended a replay's job at the boundary `cut.page` is
+   * gone, so its PDF is complete: the pages the replay has shipped. They
+   * are the pages of this text where nothing on them can come from the
+   * text after them, which this replay has not read:
+   * - whatever else the child wrote is the start of what the certified
+   *   run wrote, as for a replay that met (#outputsStartBaseline);
+   * - the counters at the unit it was cut in are those a run on display
+   *   stood on there, so every label after it keeps its value;
+   * - the page of a label after it may move, and none of those is read
+   *   (#pageDriftUnread); no saved position is read at all, nor the number
+   *   of pages of the run before, and the last page, which the kernel may
+   *   add to, is not among them;
+   * - no unit this replay read reads a contents file, nor is what one
+   *   set still to be put on a page of this replay; the entries it wrote
+   *   for those files may be other ones, as their pages are;
+   * - no line of the .aux after it is of a kind not known to be one of
+   *   these (AUX_INERT).
+   * Nothing of what is displayed changes: the replay reads on, and its
+   * wave, or the compile's pages where that is refused, replaces these.
+   */
+  #settleCut(cut) {
+    const { gen, page } = cut;
+    const refuse = (why) => {
+      this.cutWaves.refused = why;
+      return false;
+    };
+    const why = this.#cutRefusal(cut);
+    if (why) return refuse(why);
+    const dir = path.join(this.workDir, `ship-g${gen}-cut${page}`);
+    const pdf = path.join(dir, 'driver-ship.pdf');
+    if (!this.#outputsStartBaseline(dir, CONTENTS_FILES)) return refuse('outputs');
+    if (!this.#auxAfterInert(dir)) return refuse('aux-after');
+    const snapshotId = this.acceptedSnapshotId;
+    const fromPage = this.waveFromPage;
+    void this.#validateCompletePdf(pdf, page, false).then((valid) => {
+      const later = snapshotId !== this.acceptedSnapshotId ? 'superseded' : this.#cutRefusal(cut) ?? (valid ? null : 'pdf');
+      if (later) {
+        refuse(later);
+        return;
+      }
+      this.cutShown = { gen, pdf, from: fromPage, upTo: page };
+      this.cutWaves.shown++;
+      this.cutWaves.shownGen = gen;
+      this.cutWaves.refused = null;
+      const changedPages = [];
+      for (let at = fromPage; at <= page; at++) changedPages.push(at);
+      // The pages before the replay's first are the ones on display, and
+      // the paper of this text as well, but for those that print a
+      // contents file: its entries may be other ones now, and the wave or
+      // the pass after it sets them again (#rebaseOnMoved).
+      const stale = this.#contentsPages(fromPage - 1);
+      const pages = [];
+      for (let at = stale ? 1 : fromPage; at <= page; at++) {
+        if (!stale?.has(at)) pages.push(at);
+      }
+      this.onCutWave?.({
+        pages,
+        changedPages,
+        gen,
+        snapshotId,
+        fromPage,
+        cutAt: page,
+        elapsedMs: Date.now() - this.waveStartedAt,
+        acceptedAt: this.waveStartedAt,
+        deadlineAt: this.#presentBy(this.waveStartedAt),
+      });
+      this.shownMs = Date.now() - this.nextStartsAt;
+    });
+    return true;
+  }
+
+  /** What stands against showing the pages a replay shipped up to the
+   * boundary `cut` ahead of its wave, as far as that is known without the
+   * PDF of them (#settleCut has the conditions); null for nothing. */
+  #cutRefusal({ gen, page, nline, counters }) {
+    // (a wave that is about to be shown, or one refused for what the
+    // replay wrote, leaves nothing for these pages to say; one refused for
+    // the number of pages alone leaves them as true as they were)
+    if (this.disposed || gen !== this.gen || this.wavePublishedGen === gen || this.baselinePages === null ||
+        this.lineageBroken || (this.lastRejectReason ? this.lastRejectReason !== 'page-count-changed' : this.done)) {
+      return 'superseded';
+    }
+    if (page >= this.baselinePages || page < this.waveFromPage) return 'last-page';
+    if (this.displayedPapers || this.pageGeometry?.()) return 'page-sizes';
+    if (this.totalRead) return 'total-read';
+    if (this.positionReads.size) return 'positions-read';
+    if (!counters || this.unitCounters.get(nline) !== counters) return 'counters';
+    if (this.contentsUntracked.size) return 'contents-untracked';
+    // (what a unit set is on paper by the second page shipped after it:
+    // the page shipped while a later unit was read may leave its last
+    // lines for the next, and no further)
+    const before = this.waveFromPage > 2 ? this.#nlineAt(this.waveFromPage - 2) : 0;
+    for (const reads of this.contentsReads.values()) {
+      if (reads.first <= nline && !(Number.isFinite(before) && reads.last < before)) return 'contents-read';
+    }
+    return null;
+  }
+
+  /** The pages up to `upTo` that may print what a unit reading a contents
+   * file set (null: not known for every page): those shipped while such a
+   * unit was read, and the two after (#settleCut: a unit's last lines). */
+  #contentsPages(upTo) {
+    const pages = new Set();
+    for (const reads of this.contentsReads.values()) {
+      let after = 0;
+      for (let page = 1; page <= upTo && after < 2; page++) {
+        const nline = this.#nlineAt(page);
+        if (!Number.isFinite(nline)) return null;
+        if (nline < reads.first) continue;
+        if (nline > reads.last) after++;
+        pages.add(page);
+      }
+    }
+    return pages;
+  }
+
+  /** Every line the certified run's .aux has after those a replay cut in
+   * `dir` wrote is one whose effect on the pages before it is known: a
+   * label whose page nothing reads, an entry of a contents file (read
+   * through that file), a saved position (none is read: #settleCut), or a
+   * line that says nothing of where a page ends. */
+  #auxAfterInert(dir) {
+    try {
+      // (as #auxDriftUnread reads the two: without the entries of a
+      // contents file the certified run never opened)
+      const opened = this.baselineOpened;
+      const read = (line) => {
+        const ext = contentsEntryFile(line);
+        return ext === null || opened === null || opened.has(`driver-ship.${ext}`);
+      };
+      const whole = (this.baselineAux ?? '').split('\n').filter(read);
+      const part = readFileSync(path.join(dir, 'driver-ship.aux'), 'utf8').split('\n');
+      if (!this.baselineAux || part.pop() !== '') return false;
+      for (let index = part.filter(read).length; index < whole.length; index++) {
+        const line = whole[index];
+        if (AUX_INERT.test(line) || AUX_MARK.test(line) || contentsEntryFile(line) !== null) continue;
+        const label = labelPageParts(line);
+        if (!label || this.pageReads.has(label.name) ||
+            !(label.name.endsWith('@cref') ? this.crefPagesWatched : this.pageWatched.has(label.name))) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** A sound run of a newer text than the one displayed, complete to
    * `displayed`'s last page, is kept for the next replay to meet: the one
    * of the newest text, when two replays left one. */
-  #leaveRun(gen, displayed, publishedPdf, prefixLayers, changedAfter, papers = null) {
+  #leaveRun(gen, displayed, publishedPdf, prefixLayers, changedAfter, counters, countersUpTo) {
     if (this.candidate?.gen > gen) return;
-    this.candidate = { epoch: this.displayEpoch, gen, displayed, publishedPdf, prefixLayers, papers, changedAfter };
+    this.candidate = {
+      epoch: this.displayEpoch, gen, displayed, publishedPdf, prefixLayers, papers: null, changedAfter, counters, countersUpTo,
+    };
   }
 
   /** The replay starting now is told to meet the run an earlier one left,
@@ -1295,6 +1537,7 @@ export class ShippingChain {
     this.prefixLayers = candidate.prefixLayers;
     this.displayedPapers = candidate.papers;
     this.displayedChangedLast = candidate.changedAfter;
+    this.#countersShown(candidate.counters, candidate.countersUpTo);
   }
 
   /** A newer key overtakes the replay running now. That replay is left to
@@ -1330,6 +1573,8 @@ export class ShippingChain {
       changedAfter: changedNow, // last unit edited since its text
       snapshotId: this.acceptedSnapshotId,
       feed: [], // files of text it may still read, removed when it has gone
+      // (the counters its text stands on, unit by unit: #countersShown)
+      counters: new Map(this.lineCounters),
       settling: false,
     };
     this.overtaken = run;
@@ -1368,7 +1613,7 @@ export class ShippingChain {
       }
       this.#leaveRun(run.gen, displayed, run.publishedPdf,
         [...run.contents, { pdf, upTo: page }, ...run.prefixLayers.filter((layer) => layer.upTo > page)],
-        run.changedAfter);
+        run.changedAfter, run.counters, here.nline);
       this.#showOvertaken(run, pdf, page, elapsedMs, page);
     };
     if (validated !== null) show(validated);
@@ -1401,7 +1646,7 @@ export class ShippingChain {
       this.#dropOvertaken();
       if (!valid || run.epoch !== this.displayEpoch) return;
       this.#leaveRun(run.gen, new Map([...run.prefixShips, ...run.ships].map((ship) => [ship.page, ship])),
-        pdf, [...run.contents], run.changedAfter);
+        pdf, [...run.contents], run.changedAfter, run.counters, Infinity);
       this.#showOvertaken(run, pdf, pageCount, elapsedMs);
     });
   }
@@ -1499,6 +1744,9 @@ export class ShippingChain {
   /** The PDF a page of a generation's wave is drawn from: what is displayed
    * for the current generation, the pages it showed for an overtaken one. */
   pdfOfWavePage(gen, page) {
+    // (pages shown ahead of the wave of their generation: #settleCut)
+    const cut = this.cutShown;
+    if (cut?.gen === gen && page >= cut.from && page <= cut.upTo) return cut.pdf;
     if (gen === this.gen) return this.pdfOfPage(page);
     const shown = this.overtakenShown;
     return shown?.gen === gen && page >= shown.from && page <= shown.upTo ? shown.pdf : null;
@@ -1517,6 +1765,7 @@ export class ShippingChain {
       const hold = (file) => { if (file) keep.add(path.basename(path.dirname(file))); };
       hold(this.publishedPdf);
       hold(this.overtakenShown?.pdf);
+      hold(this.cutShown?.pdf);
       hold(this.contentsLayer?.pdf);
       // (the run whose outputs every later one is compared with)
       if (this.baselineDir !== this.workDir) keep.add(path.basename(this.baselineDir));
@@ -1709,6 +1958,9 @@ export class ShippingChain {
       "\\ifdefined\\pgfsys@getposition\\let\\TDOMshipgetpos\\pgfsys@getposition" +
         "\\def\\pgfsys@getposition#1{\\directlua{tdom_ship_posread('\\luaescapestring{#1}')}\\TDOMshipgetpos{#1}}\\fi"
     );
+    // report a read of the number of pages the run before had
+    L.push('\\ifdefined\\PreviousTotalPages\\let\\TDOMshipprevtotal\\PreviousTotalPages' +
+      '\\def\\PreviousTotalPages{\\directlua{tdom_ship_totalread()}\\TDOMshipprevtotal}\\fi');
     // report every page of a label the document reads (shipd.lua:
     // tdom_ship_pgread). \TDOMshippgwrap{n}{name} rebuilds \r@name with
     // \TDOMshippg{n} in front of its page and every other token as it was
@@ -1816,6 +2068,12 @@ export class ShippingChain {
     this.#resetContents();
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
+    this.waveFromUnit = 0;
+    if (this.cut) this.#stopPeers([this.cut.peer]);
+    this.cut = null;
+    this.unitCounters = new Map();
+    this.lineCounters = new Map();
+    this.totalRead = false;
     this.waveStartedAt = Date.now();
     this.wavePublishedGen = -1;
     this.waveValidatingGen = -1;
@@ -2075,6 +2333,10 @@ export class ShippingChain {
     const joiner = this.joiner;
     this.joiner = null;
     this.joined = null;
+    if (this.cut) {
+      this.#stopPeers([this.cut.peer]);
+      this.cut = null;
+    }
     clearTimeout(this.readOnTimer);
     this.readOnTimer = null;
     this.keyAt = this.heldKeyAt;
@@ -2082,6 +2344,10 @@ export class ShippingChain {
     const inputsChanged = dependencyUnit !== null || !!inputStage;
     if (this.overtaken) this.overtaken.changedAfter = Math.max(this.overtaken.changedAfter, lastChanged);
     const readsOn = this.#overtake(old, joiner, inputsChanged, lastChanged);
+    // (no process has read the text of now from its first edited unit on)
+    for (const unit of [...this.lineCounters.keys()]) {
+      if (inputsChanged || unit >= firstChanged) this.lineCounters.delete(unit);
+    }
     if (!readsOn && joiner?.alive) {
       joiner.send('DIE\n');
       if (joiner.pid) {
@@ -2152,6 +2418,7 @@ export class ShippingChain {
     this.rootOutputDir = path.join(this.workDir, `ship-g${this.gen}-root-from-${best.page}`);
     this.waveFromPage = best.page + 1;
     this.wavePrefixPage = best.page;
+    this.waveFromUnit = best.nline ?? 0;
     this.waveStartedAt = Date.now();
     this.lastShipAt = this.waveStartedAt;
     this.nextStartsAt = this.waveStartedAt;
@@ -2172,7 +2439,9 @@ export class ShippingChain {
       }
     }
     this.starting.add(this.gen);
-    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'}` +
+    const cutFrom = meets.length && !inputsChanged ? this.#cutFrom(best.page) : 0;
+    if (cutFrom) this.cutWaves.asked++;
+    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage} ${this.displayedChangedLast} ${meets.join(',') || '-'} ${cutFrom}` +
       `${this.#contentsFor(best.nline ?? 0)}\n`);
     const cutoffMs = this.waveCutoffMs();
     const deadlineGen = this.gen;
@@ -2364,7 +2633,7 @@ export class ShippingChain {
     this.plant = { gen, page, root: null, unit: firstUnit };
     this.frontier = { page, gen, state: 'pending' };
     this.starting.add(gen);
-    this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page} 0 -${this.#contentsFor(this.#nlineAt(base))}\n`);
+    this.checkpoints.get(base).send(`RESUME ${gen} 0 ${page} 0 - 0${this.#contentsFor(this.#nlineAt(base))}\n`);
     return true;
   }
 
@@ -2563,7 +2832,7 @@ export class ShippingChain {
     this.contentsPasses.started++;
     this.starting.add(gen);
     this.checkpoints.get(base).send(
-      `RESUME ${gen} 0 0 ${owed.last} ${meets.join(',') || '-'}${this.#contentsFor(this.#nlineAt(base))}\n`);
+      `RESUME ${gen} 0 0 ${owed.last} ${meets.join(',') || '-'} 0${this.#contentsFor(this.#nlineAt(base))}\n`);
     // The compile of this text is not hurried while these pages are set
     // again (onRebased). Past the time a wave has it is, beside the pass:
     // the contents are shown from whichever is complete first.
@@ -2806,6 +3075,8 @@ export class ShippingChain {
       metAt: this.joined?.gen === this.gen ? this.joined.page : null,
       overtaken: this.overtaken?.gen ?? null,
       overtakenShown: this.overtakenShown ? { ...this.overtakenShown } : null,
+      cutShown: this.cutShown ? { ...this.cutShown } : null,
+      cutWaves: { ...this.cutWaves },
       leftRun: this.candidate?.gen ?? null,
       baselineReady: this.baselinePages !== null,
       completePdf: this.publishedPdf,

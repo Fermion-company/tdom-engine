@@ -4300,8 +4300,10 @@ const server = http.createServer(async (req, res) => {
         engine.shipGenRev?.get?.(requestedGen) === requestedRev
         ? engine.shipping?.pdfOfWavePage(requestedGen, n) ?? null
         : null;
+      // (of the current generation: the pages a replay showed ahead of its
+      // wave come from the PDF they were shown from, #settleCut)
       const svg = engine.shipping && generationMatches
-        ? await engine.shipping.pageSVG(n).catch(() => null)
+        ? await engine.shipping.pageSVG(n, engine.shipping.pdfOfWavePage(requestedGen, n)).catch(() => null)
         : overtakenPdf ? await engine.shipping.pageSVG(n, overtakenPdf).catch(() => null) : null;
       if (!svg) {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
