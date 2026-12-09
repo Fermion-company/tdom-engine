@@ -70,7 +70,10 @@ shipping chain は page PDF と page SVG cache を持つ。
 - page PDF は `ship-g<gen>-p<page>/driver-ship.pdf` に置かれる。
 - `pageSVG(page)` は `pdftocairo -svg` で lazy 変換する。
 - SVG cache key は `gen:page` である。
-- checkpoint process は resident と共有する論理上限の中で最大3個を使い、root・直前の certified prefix base・現在の局所 frontier を優先する。余裕がある場合だけ、直近 `TDOM_SHIP_RECENT` page と `TDOM_SHIP_GRID` の倍数 page から疎な coverage を残す。
+- checkpoint process は resident と共有する論理上限の中で最大3個を使い、root・編集直前の局所 frontier・直前の certified prefix base・最後の page を優先する。残りは page 間隔が最も狭いものから手放す（`trimCheckpoints`）。
+- 局所 frontier は、最後に certified された実行の page 境界のうち、それ以降に編集された最初の unit より前で終わる最後の page である（`certifiedBoundaries` / `certifiedBefore`）。`resume()` は `RESUME <gen> <stride> <page>` でその page を replay root に伝え、root は stride の標本とは別にその境界で checkpoint を fork する。replay が報告する `(page, nline)` が certified の値と一致した場合だけ frontier として保持し、同じ場所の次の keystroke はそこから再開する。
+- 締め切りを過ぎた wave は renderer に出さない。その replay root は `lateRoot` として優先度を下げ、文書末尾まで進む。page 数と PDF 以外の出力が baseline と一致すれば、その境界が certified の値になる（`#settleLateWave`）。一致しなければ certified prefix と frontier までを残して捨てる（`#dropLateWave`）。次の keystroke は他の replay と同じく `lateRoot` を止めて再開する。
+- page 境界の fork は、読みかけの通常ファイル（feed unit、`\tableofcontents` が読んでいる `.toc`、`\input` の途中のファイル）ごとに同じ位置の descriptor を fork の前に開き、子がそれを引き継ぐ（`tdomfork.c` の `prepare_read_fds` / `adopt_read_fds` / `close_read_fds`）。Windows は feed unit だけを引き継ぐ。
 - feeder または生成中 continuation のために checkpoint 外の1枠を予約する。同じ peer の複数 boundary は1枠として数え、DIE 後の PID は reap 側で追う。
 - `close()` は一度だけ動く。二度目からの呼び出しは最初の close の完了を待ち、root の process group に二度 signal を送らない。`open()` は `ensureShim()` と server の listen の後で chain が閉じていないかを確かめ、閉じていれば server を閉じ、root を起動せずに抜ける。`#bootShipping()` は古い chain の `close()` を待った後に engine が閉じていれば、新しい chain を開かない。再起動の途中で `engine.close()` が来ても、server と `ship-g<gen>-ck<idx>` の `lualatex` は残らない。
 

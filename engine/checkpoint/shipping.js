@@ -13,6 +13,7 @@
 // to the cold CanonicalRenderer (backward effects: a changed label value
 // consumed by EARLIER pages).
 
+import os from 'node:os';
 import net from 'node:net';
 import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcesses } from '../proc.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -294,6 +295,19 @@ export class ShippingChain {
     this.waveValidatingGen = -1;
     this.waveDeadlineTimer = null;
     this.wavePrefixPage = 0;
+    // Page boundaries of the last certified run, by page, and the first
+    // unit edited since: boundaries before it still hold for the source now.
+    this.certifiedBoundaries = new Map();
+    this.certifiedBefore = Infinity;
+    // The last such boundary before the edit being replayed — where the
+    // next keystroke at that place resumes ({ page, gen, state }: pending
+    // until the replay ships that page where the certified run did, shipped
+    // until its process waits, then ready; void when the replay disagreed).
+    this.frontier = null;
+    // A wave past its deadline is not shown, but its replay goes on to the
+    // end of the document: the lineage is then the current source's again.
+    this.lateRoot = null;
+    this.lateGen = -1;
     this.publishedPdf = null; // complete wave-end PDF backing the visible generation
     this.pdfJsPromise = null;
     this.lastRejectReason = null;
@@ -376,6 +390,13 @@ export class ShippingChain {
           this.#maybeWaveReady();
         }
       }
+      if (peer === this.lateRoot) {
+        this.lateRoot = null;
+        if (peer.gen === this.gen) {
+          if (peer.sentEnd) this.#settleLateWave();
+          else this.#dropLateWave();
+        }
+      }
       if (peer === this.rootPeer && !this.done) {
         if (!peer.sentEnd) {
           this.err = new Error('shipping root exited before document end');
@@ -424,22 +445,26 @@ export class ShippingChain {
         // An immutable checkpoint may have cloned generation R1 immediately
         // before R2 superseded it. Never let that late HELLO steal the live
         // feeder slot or ask for R2's source units with R1's TeX state.
-        if (
-          peer.gen !== this.gen ||
-          (this.wavePublishedGen === peer.gen && this.lastRejectReason === 'deadline-exceeded')
-        ) {
+        if (peer.gen !== this.gen) {
           peer.send('DIE\n');
           if (peer.pid) {
             try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
           }
           return;
         }
-        this.rootPeer = peer;
+        // a root whose wave ran out of time before it said hello replays
+        // behind the keystroke path like one the deadline found running
+        if (this.wavePublishedGen === peer.gen && this.lastRejectReason === 'deadline-exceeded') {
+          this.#adoptLateRoot(peer);
+        } else {
+          this.rootPeer = peer;
+        }
       }
       if (peer.role === 'ckpt') {
         if (
           this.wavePublishedGen === peer.gen &&
-          this.lastRejectReason === 'deadline-exceeded'
+          this.lastRejectReason === 'deadline-exceeded' &&
+          this.lateGen !== peer.gen
         ) {
           peer.send('DIE\n');
           if (peer.pid) {
@@ -454,16 +479,6 @@ export class ShippingChain {
         // newer keystroke. Only the current generation or an explicitly
         // retained prefix frontier may enter the reusable checkpoint map.
         if (peer.gen !== this.gen && !retained) {
-          peer.send('DIE\n');
-          if (peer.pid) {
-            try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
-          }
-          return;
-        }
-        const currentPage = this.ships.at(-1)?.page ?? 0;
-        const recent = Number(process.env.TDOM_SHIP_RECENT ?? 16);
-        const grid = Number(process.env.TDOM_SHIP_GRID ?? 8);
-        if (peer.idx <= currentPage - recent && peer.idx % grid !== 0) {
           peer.send('DIE\n');
           if (peer.pid) {
             try { process.kill(peer.pid, 'SIGKILL'); } catch { /* gone */ }
@@ -486,6 +501,7 @@ export class ShippingChain {
           }
         }
         this.checkpoints.set(peer.idx, peer);
+        this.#settleFrontier();
         this.trimCheckpoints();
       }
       return;
@@ -514,20 +530,18 @@ export class ShippingChain {
       const gen = Number(parts[3] ?? this.gen);
       if (gen !== this.gen) return; // a superseded lineage's late report
       this.ships.push({ page, nline, gen });
-      // resource cap: resume checkpoints are resident processes. Keep the
-      // RECENT pages densely (typing locality: a wave restarts at the
-      // edited page) and every GRIDth boundary sparsely — a cold jump
-      // replays at most GRID-1 extra pages, tens of ms each.
-      const recent = Number(process.env.TDOM_SHIP_RECENT ?? 16);
-      const grid = Number(process.env.TDOM_SHIP_GRID ?? 8);
-      for (const [pg, ck] of [...this.checkpoints]) {
-        if (pg > page - recent || pg % grid === 0) continue;
-        ck.send('DIE\n');
-        if (Number.isInteger(ck.pid) && ck.pid > 0) {
-          try { process.kill(ck.pid, 'SIGKILL'); } catch { /* retired child already exited */ }
+      const frontier = this.frontier;
+      if (frontier?.gen === gen && frontier.state === 'pending' && page <= frontier.page) {
+        // still on the unchanged prefix: every boundary must fall where the
+        // certified run put it
+        if (this.certifiedBoundaries.get(page) !== nline) frontier.state = 'void';
+        else if (page === frontier.page) {
+          frontier.state = 'shipped';
+          this.#settleFrontier();
         }
-        this.checkpoints.delete(pg);
       }
+      // resume checkpoints are resident processes: trimCheckpoints holds
+      // them to the shared budget, spread over the document
       this.trimCheckpoints();
       this.onShip?.({ page, nline, gen });
       return;
@@ -542,7 +556,7 @@ export class ShippingChain {
       return;
     }
     if (kind === 'SRESUMED') {
-      if (peer.gen === this.gen) this.rootPeer = peer;
+      if (peer.gen === this.gen && peer !== this.lateRoot) this.rootPeer = peer;
       return;
     }
     if (kind === 'SEND') {
@@ -718,6 +732,7 @@ export class ShippingChain {
       }
       if (validatingGen === 0) {
         this.baselinePages = pageCount;
+        this.#certifyBoundaries();
         this.baselineManifest = manifest;
         try {
           this.baselineAux = readFileSync(path.join(this.rootOutputDir, 'driver-ship.aux'), 'utf8');
@@ -742,6 +757,7 @@ export class ShippingChain {
       if (elapsedMs >= cutoffMs) {
         this.lastRejectReason = 'deadline-exceeded';
         this.#reportWaveOutcome('rejected', this.lastRejectReason);
+        this.#certifyBoundaries(); // complete and sound: the lineage is current
         return; // never land a late "fast" result
       }
       // Native replay and browser presentation have separate budgets. The
@@ -752,6 +768,7 @@ export class ShippingChain {
       // never a tail-page pager artifact. Prefix pages may reference objects
       // finalized after the checkpoint (fonts, links, destinations).
       this.publishedPdf = completePdf;
+      this.#certifyBoundaries();
       this.svgCache.clear();
       this.onWave?.({
         pages: Array.from({ length: pageCount }, (_, index) => index + 1),
@@ -1003,6 +1020,11 @@ export class ShippingChain {
     this.baselineIdentity = baselineIdentity ? Object.freeze({ ...baselineIdentity }) : null;
     this.baselineOutcomeEmitted = false;
     this.baselinePages = null;
+    this.certifiedBoundaries = new Map();
+    this.certifiedBefore = Infinity;
+    this.frontier = null;
+    this.#stopLateRoot();
+    this.lateGen = -1;
     this.baselineManifest = null;
     this.rootOutputDir = this.workDir;
     this.waveFromPage = 1;
@@ -1184,6 +1206,13 @@ export class ShippingChain {
       }
     }
     if (!best) return { mode: 'reboot-needed', firstChanged };
+    // The last certified boundary before every edit since that run: this
+    // replay passes it again, and leaves a process waiting there.
+    this.certifiedBefore = Math.min(this.certifiedBefore, firstChanged);
+    let frontierPage = 0;
+    for (const [page, nline] of this.certifiedBoundaries) {
+      if (nline < this.certifiedBefore && page > best.page && page > frontierPage) frontierPage = page;
+    }
     let inputStage = null;
     if (dependencyUnit !== null) {
       try {
@@ -1204,6 +1233,7 @@ export class ShippingChain {
     }
     const old = this.rootPeer;
     this.rootPeer = null; // a superseded feeder's close is not completion
+    this.#stopLateRoot();
     if (old?.alive) {
       old.send('DIE\n');
       // a feeder deep inside typesetting reads the socket only at its next
@@ -1227,6 +1257,7 @@ export class ShippingChain {
       this.acceptedSnapshotId = nextInputState.identity.snapshotId;
     }
     this.gen++;
+    this.frontier = frontierPage ? { page: frontierPage, gen: this.gen, state: 'pending' } : null;
     this.ships = this.ships.filter((s) => s.page <= best.page);
     for (const [page] of [...this.pagePdf]) {
       if (page > best.page) {
@@ -1244,9 +1275,9 @@ export class ShippingChain {
     // Sample the known tail within its available budget before forking.
     // Creating and then immediately retiring every page checkpoint forces
     // the replay root to copy the same font heap over and over.
-    const slots = Math.max(0, this.checkpointLimit() - distinctCheckpointPeerCount(this.checkpoints));
+    const slots = Math.max(0, this.checkpointLimit() - distinctCheckpointPeerCount(this.checkpoints) - (frontierPage ? 1 : 0));
     const stride = slots > 0 ? Math.max(1, Math.ceil((this.baselinePages - best.page) / slots)) : 0;
-    peer.send(`RESUME ${this.gen} ${stride}\n`);
+    peer.send(`RESUME ${this.gen} ${stride} ${frontierPage}\n`);
     const cutoffMs = this.waveCutoffMs();
     const deadlineGen = this.gen;
     this.waveDeadlineTimer = setTimeout(() => {
@@ -1263,27 +1294,17 @@ export class ShippingChain {
       this.wavePublishedGen = deadlineGen;
       this.done = true;
       this.#reportWaveOutcome('rejected', this.lastRejectReason);
+      // The wave lost its right to be shown, not its use. Its replay goes
+      // on to the end of the document behind the keystroke path, so that the
+      // lineage (page boundaries, resume processes, the one left before the
+      // edit) is the current source's when the next keystroke comes; that
+      // keystroke preempts it like any replay. Its page artifacts stay
+      // unpublished.
       const root = this.rootPeer;
       this.rootPeer = null;
-      if (root?.alive) {
-        root.send('DIE\n');
-        if (root.pid) {
-          try { process.kill(root.pid, 'SIGKILL'); } catch { /* gone */ }
-        }
-      }
-      for (const [page, checkpoint] of [...this.checkpoints]) {
-        if (page <= this.wavePrefixPage || checkpoint.gen !== deadlineGen) continue;
-        checkpoint.send('DIE\n');
-        if (checkpoint.pid) {
-          try { process.kill(checkpoint.pid, 'SIGKILL'); } catch { /* gone */ }
-        }
-        this.checkpoints.delete(page);
-      }
-      // Pager sockets can have closed before the deadline and installed
-      // page paths from this incomplete generation. They are not a
-      // "certified prefix": only the prefix that existed before resume is
-      // reusable. Remove every current-generation artifact, and make the
-      // socket-close handler above drain-only for any pager that exits late.
+      if (root?.alive) this.#adoptLateRoot(root);
+      else if (root) this.#dropLateWave();
+      else this.lateGen = deadlineGen; // still on its way here: adopted when it says hello
       for (const [page, pageGen] of [...this.pageGen]) {
         if (pageGen !== deadlineGen) continue;
         this.pageGen.delete(page);
@@ -1292,7 +1313,6 @@ export class ShippingChain {
       for (const key of [...this.svgCache.keys()]) {
         if (key.startsWith(`${deadlineGen}:`)) this.svgCache.delete(key);
       }
-      this.ships = this.ships.filter((ship) => ship.page <= this.wavePrefixPage);
     }, cutoffMs);
     this.waveDeadlineTimer.unref?.();
     return { mode: 'resumed', fromPage: best.page + 1, firstChanged };
@@ -1367,6 +1387,73 @@ export class ShippingChain {
     return sourceBoxesOnPage(sheet, { sourceInputs, page, startLine: 1, endLine: Infinity });
   }
 
+  #certifyBoundaries() {
+    this.certifiedBoundaries = new Map(this.ships.map((ship) => [ship.page, ship.nline]));
+    this.certifiedBefore = Infinity;
+  }
+
+  #isFrontier(page, gen) {
+    const frontier = this.frontier;
+    return !!frontier && frontier.state !== 'void' && frontier.page === page && frontier.gen === gen;
+  }
+
+  /** The frontier is usable once the replay shipped its page where the
+   * certified run did and its process waits there. */
+  #settleFrontier() {
+    const frontier = this.frontier;
+    if (frontier?.state !== 'shipped') return;
+    const peer = this.checkpoints.get(frontier.page);
+    if (peer?.alive && peer.gen === frontier.gen) frontier.state = 'ready';
+  }
+
+  #adoptLateRoot(peer) {
+    this.lateRoot = peer;
+    this.lateGen = peer.gen;
+    if (Number.isInteger(peer.pid) && peer.pid > 0) {
+      try { os.setPriority(peer.pid, 10); } catch { /* exited meanwhile */ }
+    }
+  }
+
+  #stopLateRoot() {
+    const late = this.lateRoot;
+    this.lateRoot = null;
+    if (!late?.alive) return;
+    late.send('DIE\n');
+    if (late.pid) {
+      try { process.kill(late.pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }
+
+  /** A late replay reached the end of the document. With the page sequence
+   * and every non-PDF output of the certified run reproduced, its
+   * boundaries are the certified ones of the source now. */
+  #settleLateWave() {
+    const manifest = this.#outputManifest(this.rootOutputDir);
+    const sound = this.ships.length === this.baselinePages && (
+      JSON.stringify(manifest) === JSON.stringify(this.baselineManifest) ||
+      this.#onlyUnreadPositionDrift(manifest));
+    if (sound) this.#certifyBoundaries();
+    else this.#dropLateWave();
+  }
+
+  /** Nothing of a late replay that ended early or unsound outlives it,
+   * beyond the certified prefix it replayed again up to the frontier. */
+  #dropLateWave() {
+    const gen = this.gen;
+    this.lateGen = -1;
+    const keepThrough = this.#isFrontier(this.frontier?.page, gen) && this.frontier.state === 'ready'
+      ? this.frontier.page : this.wavePrefixPage;
+    for (const [page, checkpoint] of [...this.checkpoints]) {
+      if (page <= keepThrough || checkpoint.gen !== gen) continue;
+      checkpoint.send('DIE\n');
+      if (Number.isInteger(checkpoint.pid) && checkpoint.pid > 0) {
+        try { process.kill(checkpoint.pid, 'SIGKILL'); } catch { /* retired child already exited */ }
+      }
+      this.checkpoints.delete(page);
+    }
+    this.ships = this.ships.filter((ship) => ship.page <= keepThrough);
+  }
+
   checkpointLimit() {
     const budget = Number(this.checkpointBudget?.() ?? this.maxCheckpoints);
     const configured = Math.max(
@@ -1392,7 +1479,8 @@ export class ShippingChain {
       // Root and the last certified prefix base survive until a newer replay
       // has an actual local frontier.  This prevents a keystroke during that
       // handover from falling all the way back to page zero.
-      const priority = [...new Set([0, this.wavePrefixPage, pages.at(-1)])]
+      const frontierPage = this.frontier && this.frontier.state !== 'void' ? this.frontier.page : 0;
+      const priority = [...new Set([0, frontierPage, this.wavePrefixPage, pages.at(-1)])]
         .filter(page => this.checkpoints.has(page));
       const protectedPeers = new Set();
       for (const page of priority) {
@@ -1435,6 +1523,8 @@ export class ShippingChain {
       baselineReady: this.baselinePages !== null,
       completePdf: this.publishedPdf,
       rejectReason: this.lastRejectReason,
+      frontier: this.frontier ? { page: this.frontier.page, state: this.frontier.state } : null,
+      checkpointPages: [...this.checkpoints.keys()].sort((a, b) => a - b),
       waveCutoffMs: this.waveCutoffMs(),
       visibleCutoffMs: this.visibleCutoffMs(),
       retry: retry ? {

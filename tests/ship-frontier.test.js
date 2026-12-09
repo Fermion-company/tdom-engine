@@ -1,6 +1,7 @@
 // ShippingChain — where a replay starts.
 // A page-boundary checkpoint must own its place in every file TeX is
-// reading when the page ships.
+// reading when the page ships, and the boundary just before an edit must be
+// there for the next keystroke, whether or not this one's wave was shown.
 // These fork real lualatex processes; skipped without a TeX installation.
 
 import { test, before, after } from 'node:test';
@@ -35,6 +36,14 @@ const contentsHeavy = [
     `\\addcontentsline{toc}{section}{Topic ${i + 1} on the measurement of long documents}%`).join('\n'),
   `Closing paragraph. ${FILL}`,
   '',
+  '\\end{document}',
+  '',
+].join('\n');
+// A short paragraph per section: page boundaries all along the body.
+const sectioned = [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  ...Array.from({ length: ENTRIES }, (_, i) => `\\section{Topic ${i + 1}}\n\nParagraph${i + 1}Start ${FILL}\n`),
   '\\end{document}',
   '',
 ].join('\n');
@@ -117,4 +126,42 @@ test('a checkpoint taken inside \\tableofcontents resumes with the rest of the c
   assert.equal(chain.info().rejectReason, null, 'the replay reproduced the page sequence and every aux output');
   assert.equal(waves.length, 1);
   assert.equal(waves[0].fromPage, 3);
+});
+
+test('a wave past its deadline leaves the boundary before the edit for the next keystroke', opts, async () => {
+  // root and one more process: nothing near the edit survives the boot
+  const chain = await boot('late', sectioned, { checkpointBudget: () => 2 });
+  const waves = [];
+  chain.onWave = (wave) => waves.push(wave);
+  const middle = Math.floor(ENTRIES / 2);
+  const typed = typeAt(sectioned, middle);
+
+  process.env.TDOM_SHIP_WAVE_CUTOFF = '1';
+  const first = chain.resume(typed);
+  assert.equal(first.mode, 'resumed');
+  const frontier = chain.info().frontier;
+  assert.ok(frontier && frontier.page >= first.fromPage, 'the replay is told the last boundary before the edit');
+  await settled(chain);
+  assert.equal(chain.info().rejectReason, 'deadline-exceeded');
+  assert.equal(waves.length, 0, 'a late wave is not shown');
+  // its replay goes on to the end of the document behind the keystroke path
+  await until(() => chain.lateRoot === null && chain.info().pages === chain.baselinePages, 'late replay');
+  assert.equal(chain.info().frontier.state, 'ready');
+  assert.ok(chain.info().checkpointPages.includes(frontier.page));
+
+  process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
+  const second = chain.resume(typeAt(typed, middle));
+  assert.equal(second.mode, 'resumed');
+  assert.equal(second.fromPage, frontier.page + 1, 'the next keystroke there resumes one page before the edit');
+  await settled(chain);
+  assert.equal(chain.info().rejectReason, null);
+  assert.equal(waves.length, 1);
+  assert.equal(waves[0].fromPage, frontier.page + 1);
+
+  // a keystroke further down plants its own, past this one
+  const further = chain.resume(typeAt(typeAt(typed, middle), ENTRIES - 2));
+  assert.equal(further.mode, 'resumed');
+  assert.ok(chain.info().frontier.page > frontier.page);
+  await settled(chain);
+  assert.equal(chain.info().rejectReason, null);
 });

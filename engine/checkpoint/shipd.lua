@@ -37,6 +37,7 @@ local BRANCHDIR = ''
 local ROOT_CHECKPOINTED = false
 local REPLAY_FROM = 0
 local REPLAY_STRIDE = 1
+local REPLAY_TARGET = 0 -- the page boundary just before the edit being replayed
 
 local function send(s) conn:send(s) end
 
@@ -193,7 +194,7 @@ local function wait_as_checkpoint()
   while true do
     local line = conn:receive('*l')
     if not line then fk._exit(0) end
-    local cmd, a, stride = line:match('^(%S+)%s*(%S*)%s*(%S*)')
+    local cmd, a, stride, target = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)')
     if cmd == 'DIE' then
       fk._exit(0)
     elseif cmd == 'RESUME' then
@@ -212,6 +213,7 @@ local function wait_as_checkpoint()
         GEN = resume_gen
         REPLAY_FROM = PAGE
         REPLAY_STRIDE = math.max(0, tonumber(stride) or 1)
+        REPLAY_TARGET = tonumber(target) or 0
         ROLE = 'root'
         EOF = false
         pcall(function() conn:close() end)
@@ -346,7 +348,11 @@ function tdom_ship_after()
   if not PRIVATE_PDF or ROLE ~= 'root' then return end
   PAGE = PAGE + 1
   send('SSHIP ' .. PAGE .. ' ' .. NLINE .. ' ' .. GEN .. '\n')
-  if EOF or REPLAY_STRIDE == 0 or (PAGE - REPLAY_FROM) % REPLAY_STRIDE ~= 0 then return end
+  if EOF then return end
+  -- Besides the sampled boundaries the orchestrator names one: the last
+  -- page that ends before the edit, where the next keystroke there resumes.
+  local sampled = REPLAY_STRIDE ~= 0 and (PAGE - REPLAY_FROM) % REPLAY_STRIDE == 0
+  if not sampled and PAGE ~= REPLAY_TARGET then return end
   local checkpoint_page = PAGE
   local checkpoint_gen = GEN
   local checkpoint_dir = WORKDIR .. '/ship-g' .. checkpoint_gen .. '-ck' .. checkpoint_page
