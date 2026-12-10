@@ -2695,6 +2695,14 @@ export class ShippingChain {
     return this.#plantBeforeUnit(unit + 1);
   }
 
+  /** The same for a caret in a file the root reads in its unit `unit`
+   * (1-based): a key anywhere in that file is replayed from the boundary
+   * before the unit (#dependencyReplayUnit). */
+  plantBeforeRootUnit(unit) {
+    if (!this.#plantable() || !Number.isInteger(unit) || unit < 1 || unit >= this.lines.length) return false;
+    return this.#plantBeforeUnit(unit);
+  }
+
   /** The same for a page in sight when no caret is known: every unit that
    * can stand on that page comes after the boundary two pages above it
    * (TeX has read past a page's last line when it ships the page). A
@@ -2703,7 +2711,13 @@ export class ShippingChain {
   plantBefore(readerPage) {
     if (!this.#plantable()) return false;
     const above = this.certifiedBoundaries.get(Number(readerPage) - 2);
-    return above === undefined ? false : this.#plantBeforeUnit(above + 1, Number(readerPage) - 1);
+    if (above === undefined) return false;
+    // A unit TeX was still reading a whole page later (a chapter read with
+    // \include or \input, a long table) stands on this page as well: a key
+    // in it is replayed from before that unit, and no process within it
+    // serves the page.
+    if (this.certifiedBoundaries.get(Number(readerPage) - 1) === above) return this.#plantBeforeUnit(above);
+    return this.#plantBeforeUnit(above + 1, Number(readerPage) - 1);
   }
 
   #plantable() {

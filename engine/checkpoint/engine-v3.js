@@ -513,7 +513,13 @@ export class CheckpointEngine {
     if (caret) this.caretWarm = { target, sourceRev };
     if (caret) {
       // (and a process of the shipping chain left just before the caret)
-      this.shipCaret = sourceFile === rootFile ? { offset: numericOffset, srcRev: sourceRev } : null;
+      // (in a file the root reads once, the unit of that read: a key there
+      // is replayed from the boundary before it, wherever in the file it is)
+      const reads = sourceFile === rootFile ? [] : (this.shippingIncludeTrace ?? [])
+        .filter((read) => typeof read?.actualPath === 'string' && path.resolve(read.actualPath) === sourceFile);
+      this.shipCaret = sourceFile === rootFile
+        ? { offset: numericOffset, srcRev: sourceRev }
+        : reads.length === 1 && Number.isInteger(reads[0].rootUnit) ? { unit: reads[0].rootUnit, srcRev: sourceRev } : null;
       plantForReader(this);
     }
     // The caret's own boundaries outlive a later warm for a page the viewer

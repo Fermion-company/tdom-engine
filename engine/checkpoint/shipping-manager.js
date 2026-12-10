@@ -430,8 +430,8 @@ const READER_QUIET_MS = 600;
  * the editor reported (warmEditOffset), or else the page in sight
  * (warmPage). Once nothing has been typed for a moment and no compile of
  * the document is under way, the chain leaves a process just before that
- * place (ShippingChain plantBeforeOffset / plantBefore), so the first key
- * typed there replays from that page.
+ * place (ShippingChain plantBeforeOffset / plantBeforeRootUnit /
+ * plantBefore), so the first key typed there replays from that page.
  */
 export function plantForReader(engine) {
   clearTimeout(engine.shipPlantTimer);
@@ -444,7 +444,8 @@ export function plantForReader(engine) {
     if (engine.canonical?.running || engine.canonical?.pendingJob) return;
     const caret = engine.shipCaret;
     if (caret && caret.srcRev === engine.srcRev && chain.source === engine.getSource()) {
-      chain.plantBeforeOffset(caret.offset);
+      if (caret.unit) chain.plantBeforeRootUnit(caret.unit);
+      else chain.plantBeforeOffset(caret.offset);
     } else {
       chain.plantBefore(engine.viewPage);
     }
