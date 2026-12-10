@@ -59,6 +59,41 @@ test('standalone include inherits nested image fidelity and watches both files',
   }
 });
 
+test('a file read by a chapter is traced under the chapter: one level down, in the chapter\'s unit of the root', () => {
+  const docDir = mkdtempSync(path.join(tmpdir(), 'tdom-nested-trace-'));
+  mkdirSync(path.join(docDir, 'chapters'));
+  const file = (name) => path.join(docDir, 'chapters', `${name}.tex`);
+  writeFileSync(file('one'), 'One.\n');
+  writeFileSync(file('two'), '\\chapter{Two}\n\nText.\n\n\\input{chapters/two-a}\n\nMore.\n\n\\input{chapters/two-b}\n');
+  writeFileSync(file('two-a'), 'Section A.\n\n\\input{chapters/two-a-i}\n');
+  writeFileSync(file('two-a-i'), 'Deeper.\n');
+  writeFileSync(file('two-b'), 'Section B.\n');
+  writeFileSync(file('three'), 'Three.\n\n\\input{chapters/three-a}\n');
+  writeFileSync(file('three-a'), 'Section of three.\n');
+  try {
+    for (const command of ['include', 'input']) {
+      const includeTrace = [];
+      expandIncludes(segmentBody(`Before.\n\n\\${command}{chapters/one}\n\n\\${command}{chapters/two}\n\n\\${command}{chapters/three}\n`, 0), 0, {
+        docDir, workDir: docDir, file: 'main.tex', includes: new Map(), diagnostics: [], watchInclude: () => {}, includeTrace,
+        source: `Before.\n\n\\${command}{chapters/one}\n\n\\${command}{chapters/two}\n\n\\${command}{chapters/three}\n`,
+      });
+      const read = (name) => {
+        const reads = includeTrace.filter((entry) => entry.actualPath === file(name));
+        assert.equal(reads.length, 1, `${name} is read once (${command})`);
+        return [reads[0].command, reads[0].depth, reads[0].rootUnit, reads[0].parentFile];
+      };
+      const main = path.join(docDir, 'main.tex');
+      assert.deepEqual(read('two'), [command, 0, 3, main]);
+      assert.deepEqual(read('two-a'), ['input', 1, 3, file('two')], `a section of the chapter (${command})`);
+      assert.deepEqual(read('two-a-i'), ['input', 2, 3, file('two-a')], `and a file that section reads (${command})`);
+      assert.deepEqual(read('two-b'), ['input', 1, 3, file('two')]);
+      assert.deepEqual(read('three-a'), ['input', 1, 4, file('three')]);
+    }
+  } finally {
+    rmSync(docDir, { recursive: true, force: true });
+  }
+});
+
 test('a cached chapter follows a replaced image on the root graphics search path', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'tdom-chapter-graphic-'));
   const child = path.join(dir, 'one.tex'), figures = path.join(dir, 'figures'), image = path.join(figures, 'plot.png');

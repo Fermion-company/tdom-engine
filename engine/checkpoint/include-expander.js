@@ -154,6 +154,7 @@ function expandTextFile(full, depth, context, readPath = full, overlay = false, 
       source: text,
       file: full,
       rootUnit,
+      readDepth: depth + 1,
       structuralEvents: [],
     }).map(seg => ({ ...seg, resourceBaseDir: seg.resourceBaseDir ?? path.dirname(full) }));
     const subs = expandIncludes(local, depth + 1, { ...context, file: full, rootUnit });

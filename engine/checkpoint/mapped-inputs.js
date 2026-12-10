@@ -23,6 +23,10 @@ const bounded = (memo, limit) => { if (memo.size > limit) memo.clear(); return m
 export function expandInputParagraphs(segs, context) {
   if (!segs.length || typeof context.source !== 'string') return segs;
   const root = path.resolve(context.docDir ?? context.workDir, context.file);
+  // How deep the reads of this file's own text are, for the trace: 0 for the
+  // document's root, 1 for a chapter the root reads (its unit of the root
+  // is context.rootUnit), and so on.
+  const outerDepth = Number.isInteger(context.readDepth) ? context.readDepth : 0;
   const pieces = [];
   const events = [];
   let length = 0;
@@ -85,13 +89,13 @@ export function expandInputParagraphs(segs, context) {
           { mtime: stat.mtimeMs, size: stat.size, readPath: resolved.readPath, text });
         context.watchInclude(resolved.readPath);
       } catch { continue; }
-      const rootUnit = depth === 0 ? segmentIndex + 1 : inheritedRootUnit;
+      const rootUnit = depth === 0 && outerDepth === 0 ? segmentIndex + 1 : inheritedRootUnit;
       context.includeTrace?.push({
         actualPath: resolved.actualPath,
         readPath: resolved.readPath,
         command: match[1],
         raw: match[2],
-        depth,
+        depth: outerDepth + depth,
         parentFile: file,
         rootUnit,
       });
@@ -120,7 +124,8 @@ export function expandInputParagraphs(segs, context) {
     }
     literal(end);
   };
-  expand(context.source, root, segs[0].start, segs.at(-1).end, 0, context.structuralEvents ?? []);
+  expand(context.source, root, segs[0].start, segs.at(-1).end, 0, context.structuralEvents ?? [],
+    outerDepth === 0 ? null : context.rootUnit ?? null);
   if (!expanded) return segs;
   const text = pieces.map(piece => piece.text).join('');
   const lineIndexes = new Map();
