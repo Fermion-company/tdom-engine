@@ -457,6 +457,58 @@ test('the same words on another page are not the reader\'s row while the reader\
   assert.ok([1, 3].includes(Anchor.locateAnchor(anchor, moved)?.page));
 });
 
+test('a row under exact pixels that its page\'s new list draws as a picture does not hold the page back (#148)', () => {
+  const picture = { op: 'chunk', src: 'p2@p1', chunk: 'p2@p1', x: 72, y: 80, w: 450, h: 520, sy: 0, cv: 1 };
+  const head = { op: 'chunk', src: '_hf', chunk: '__hf-2-h', x: 0, y: 0, w: 612, h: 60, sy: 0, cv: 1 };
+  assert.equal(Anchor.pictureAt({ commands: [head, picture] }, 100, 300)?.src, 'p2@p1');
+  assert.equal(Anchor.pictureAt({ commands: [head, picture] }, 100, 30), null, 'the running head is not a picture of the body');
+  assert.equal(Anchor.pictureAt({ commands: [head, picture] }, 560, 300), null, 'beside the picture');
+  assert.equal(Anchor.pictureAt({ commands: [head, picture] }, 100, 640), null, 'below it');
+  // rows long enough to be known by their words, as a table's are
+  const table = (src) => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) =>
+    ({ op: 'glyphs', src, line, x: 72, y: 100 + line * 40, size: 10, gh: 7, gd: 2, text: `Scenario ${line} of the matrix ${src}` }));
+  // the reader on page 2, shown from exact pixels of the list it has
+  const reading = () => {
+    const viewer = anchoredViewer([pageList(1), pageList(2), pageList(3)]);
+    viewer.send({ kind: 'patches', rev: 3, patches: [2, 3].map((n) => ({ type: 'replace-page', displayList: { page: n, commands: table(`p${n}`) } })) });
+    const final = new Map([[2, true], [3, true]]);
+    for (const n of [2, 3]) {
+      const div = viewer.pageDivs.get(n);
+      div.dataset.canonPresentedRev = String(Number(div.dataset.provRev) + 3);
+      div.exactListDl = div.provisionalDl;
+      div.classList = { contains: (name) => name === 'is-final' && final.get(n) === true, remove() {} };
+    }
+    viewer.updateCanonState = (n) => final.set(n, false);
+    viewer.pagesEl.scrollTop = 820;
+    const anchor = vm.runInContext('captureViewAnchor()', viewer);
+    assert.equal(anchor.kind, 'reading');
+    assert.ok(anchor.content?.text, 'a row known by its words');
+    viewer.demands.length = 0;
+    return viewer;
+  };
+  // The table is typed into and set apart: the page's next list draws it as
+  // one picture. The row's words are in that picture; no list will have them.
+  const typed = reading();
+  typed.send({ kind: 'patches', rev: 4, patches: [{ type: 'replace-page', displayList: { page: 2, commands: [head, picture] } }] });
+  assert.equal(typed.provisionalStages.has(2), false, 'the picture is on the paper at once');
+  assert.equal(typed.pageDivs.get(2).provisionalDl.commands.at(-1).src, 'p2@p1');
+  assert.equal(typed.pagesEl.scrollTop, 820, 'and the paper where it was');
+  assert.equal(typed.demands.some((demand) => demand?.residentImpossible), false, 'no exact page is asked for in its stead');
+  // Words gone from every list with no picture where the row stood: the
+  // reader's page still waits for the page they went to, as before.
+  const gone = reading();
+  gone.send({ kind: 'patches', rev: 4, patches: [{ type: 'replace-page', displayList: { page: 2, commands: [head, ...table('q2').map((cmd) => ({ ...cmd, text: `Another line ${cmd.line} altogether` }))] } }] });
+  assert.equal(gone.provisionalStages.has(2), true, 'held for the row\'s new page');
+  assert.equal(gone.pageDivs.get(2).provisionalDl.commands[0].src, 'p2', 'the reader\'s row still on the paper');
+  vm.runInContext('clearViewAnchorWait()', gone);
+  // A picture elsewhere on the page than the row is no reason not to wait.
+  const beside = reading();
+  beside.send({ kind: 'patches', rev: 4, patches: [{ type: 'replace-page', displayList: { page: 2, commands: [
+    { ...picture, x: 300, w: 222 }, ...table('q2').map((cmd) => ({ ...cmd, text: `Another line ${cmd.line} altogether` }))] } }] });
+  assert.equal(beside.provisionalStages.has(2), true);
+  vm.runInContext('clearViewAnchorWait()', beside);
+});
+
 test('a live anchor is absent while the reader is on Build paper on either side of a chapter', () => {
   const viewer = anchoredViewer([pageList(1), pageList(2)]);
   viewer.send({ kind: 'patches', rev: 3, patches: [1, 2].map(page => ({

@@ -1580,6 +1580,17 @@ function keepViewAnchorLine(anchor, committing, ready) {
   const stage = destination === undefined ? null : provisionalStages.get(destination);
   if (!stage || taking.has(destination)) {
     if (anchor.kind !== 'reading' || !anchor.content) return committing;
+    // The row stands where the list its page takes draws a picture (a table
+    // or a box set as one image, typed into under the reader's eye): its
+    // words are in that picture and in no list, so no page still to come
+    // has them. Waited for, the first letters typed into a cell of a long
+    // table were off the paper for the whole of VIEW_ANCHOR_WAIT_MS, each
+    // picture of the table ready meanwhile and put up on the pages either
+    // side of the reader's (tex64-internal #148).
+    const own = taking.get(anchor.page);
+    const taken = anchor.boxes?.find(box => box.page === anchor.page);
+    const unit = own.paperHeight > 0 && taken?.paperHeight > 0 ? own.paperHeight / taken.paperHeight : 1;
+    if (Anchor.pictureAt(own.dl, anchor.content.x * unit, anchor.content.y * unit)) return committing;
   } else if (ready(stage)) {
     return [...committing, stage].sort((a, b) => a.dl.page - b.dl.page);
   }

@@ -100,7 +100,7 @@
     const rows = [...groups.values()].map(commands => {
       commands.sort((a, b) => a.x - b.x);
       const first = commands[0];
-      return { src: String(first.src), line: first.line, y: first.y,
+      return { src: String(first.src), line: first.line, x: first.x, y: first.y,
         text: normalize(commands.map(cmd => cmd.text).join('')) };
     }).sort((a, b) => a.y - b.y);
     contentCache.set(dl, { commands: dl.commands, rows });
@@ -139,6 +139,18 @@
       }
     }
     return best;
+  }
+
+  // The picture `dl` draws over a point of its page (paper units): a block
+  // set as one image, whose rows no list spells out. The running head and
+  // foot (`_…`) are not the body's.
+  function pictureAt(dl, x, y) {
+    if (!dl || !Array.isArray(dl.commands) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    for (const cmd of dl.commands) {
+      if (cmd.op !== 'chunk' || cmd.src == null || String(cmd.src).startsWith('_')) continue;
+      if (x >= cmd.x && x <= cmd.x + cmd.w && y >= cmd.y && y <= cmd.y + cmd.h) return cmd;
+    }
+    return null;
   }
 
   function exactDisplayList(src, glyphs) {
@@ -291,5 +303,5 @@
     return (at >= 0 ? list.slice(at + 1, at + 1 + count) : []).map(({ src, line }) => ({ src, line }));
   }
 
-  root.TdomViewAnchor = Object.freeze({ lineExtents, lineExtent, captureAnchor, locateAnchor, restoreDelta, followingLines, contentOf, contentPlace, exactDisplayList });
+  root.TdomViewAnchor = Object.freeze({ lineExtents, lineExtent, captureAnchor, locateAnchor, restoreDelta, followingLines, contentOf, contentPlace, pictureAt, exactDisplayList });
 })(typeof window === 'undefined' ? globalThis : window);

@@ -434,6 +434,14 @@ server の JavaScript は 1 本の thread で動く。打鍵の `/edit` もそ�
 
 残っているのは、1 回 100 ms 前後の GC と、`/dom` の応答を作る 20〜40 ms である。
 
+## 10.4t 読者の行が絵の中にあるページの差し替え
+
+viewer はページを差し替える前に読者の位置（viewport の中央の行）を取り、差し替えた後のリストにその行が無いときは、行の移った先のページが揃うまで、読者のページの差し替えを最大 1,000 ms 待つ（`web/app.js` の `keepViewAnchorLine`、`VIEW_ANCHOR_WAIT_MS`）。正確な画像の上で取った行は語（glyph の並び）で探す。
+
+表や枠を 1 枚の絵（`chunk`）で描く block に打っているとき、そのページの新しいリストは行のあった場所を絵で描く。行の語は絵の中にあってどのリストにも出てこないので、待っても移った先は見つからない。行の場所（最初の glyph の左端と baseline）を、そのページが受け取るリストの絵が覆っているときは、待たずに差し替える（`web/view-anchor.js` の `pictureAt`。柱の絵 `_…` は数えない）。紙面は動かさない（行が見つからないときの page anchor のまま）。語がどのリストにも無く、その場所に絵も無いときの待ちは変えていない。
+
+測定（製品と同じ設定の server と Live の iframe、LuaLaTeX で 19 ページの装飾文書、脚注の後にある 60 行の `longtblr` のセルに 150 ms 間隔で 24 打鍵、`TDOM_MAX_CHECKPOINTS=8`、1 分 load 2.8〜4.1）: 読者のページの画素を約 55 ms ごとに取ると、打った字を含む表の絵が最初に出るのは打ち始めから 1,548〜1,585 ms（4 回）だったのが 408〜441 ms（2 回）になった。待っていた間も表の絵は 390〜460 ms ごとに届いていて（表 1 つを単独で組む時間）、読者のページの両隣のページには出ていた。その後の絵の間隔は変わらない。回帰テストは `tests/view-anchor.test.js`。
+
 ## 10.5 definition edit
 
 body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironment`、`\newcounter`、`\setlength`、`\catcode`、`\pagestyle` などは、下流 block の意味を state vector だけでは追えない可能性がある。
