@@ -1949,23 +1949,48 @@ export class ShippingChain {
     const reads = after.reads ?? [];
     const oldReads = before.reads ?? [];
     if (reads.length !== 1 || oldReads.length !== 1) return null;
-    const read = reads[0], oldRead = oldReads[0];
-    if (read.command !== 'input' || read.depth !== 0 || oldRead.command !== 'input' || oldRead.depth !== 0 ||
-        path.resolve(read.parentFile) !== nextState.sourceFile ||
-        path.resolve(oldRead.parentFile) !== previous.sourceFile ||
-        read.rootUnit !== oldRead.rootUnit || !Number.isInteger(read.rootUnit)) return null;
+    const direct = (command) => command === 'input' || command === 'include';
+    // The read in the root's own text that leads to the changed file: the
+    // file's own when the root reads it, the chapter's when the file is one
+    // the chapter reads (a section file, at any depth). Every file on the
+    // way is read once, by a literal \input or \include, inside that one
+    // unit of the root: the unit is replayed whole, with all it reads.
+    const fromRoot = (state, entry) => {
+      const byActual = new Map(state.dependencies.map((dependency) => [dependency.actualPath, dependency]));
+      const unit = entry.reads[0].rootUnit;
+      if (!Number.isInteger(unit)) return null;
+      let at = entry;
+      for (let depth = entry.reads[0].depth; Number.isInteger(depth) && depth >= 0; depth--) {
+        if (at?.reads?.length !== 1) return null;
+        const read = at.reads[0];
+        if (!direct(read.command) || read.depth !== depth || read.rootUnit !== unit) return null;
+        if (depth === 0) return path.resolve(read.parentFile) === state.sourceFile ? { read, entry: at } : null;
+        at = byActual.get(path.resolve(read.parentFile));
+      }
+      return null;
+    };
+    const top = fromRoot(nextState, after);
+    const oldTop = fromRoot(previous, before);
+    if (!top || !oldTop || !top.entry.projectPath || top.entry.projectPath !== oldTop.entry.projectPath ||
+        top.read.command !== oldTop.read.command || top.read.rootUnit !== oldTop.read.rootUnit ||
+        reads[0].depth !== oldReads[0].depth || reads[0].command !== oldReads[0].command) return null;
+    const read = top.read;
     const unit = this.#unitsOf(newSource)[read.rootUnit - 1] ?? '';
-    const literal = unit.match(/^\s*\\input\s*\{([^}]+)\}\s*$/);
-    if (!literal || path.isAbsolute(literal[1]) || /[\\#{}]/.test(literal[1])) return null;
+    const literal = unit.match(/^\s*\\(input|include)\s*\{([^}]+)\}\s*$/);
+    if (!literal || literal[1] !== read.command) return null;
+    literal.splice(1, 1);
+    if (path.isAbsolute(literal[1]) || /[\\#{}]/.test(literal[1])) return null;
     const raw = literal[1].replace(/^\.\//, '').split(path.sep).join('/');
     const candidates = path.extname(raw) ? [raw] : [raw, `${raw}.tex`];
-    if (!candidates.includes(changedPath)) return null;
-    const alias = changedPath.replace(/\.tex$/i, '');
+    if (!candidates.includes(top.entry.projectPath)) return null;
     const preamble = newSource.slice(0, documentBounds(newSource).preamble.end);
     const earlierUnits = this.#unitsOf(newSource).slice(0, read.rootUnit - 1);
     const earlier = earlierUnits.join('');
-    if (preamble.includes(changedPath) || preamble.includes(alias) ||
-        earlier.includes(changedPath) || earlier.includes(alias)) return null;
+    for (const name of new Set([changedPath, top.entry.projectPath])) {
+      const alias = name.replace(/\.tex$/i, '');
+      if (preamble.includes(name) || preamble.includes(alias) ||
+          earlier.includes(name) || earlier.includes(alias)) return null;
+    }
     // Every earlier project reader must be statically attributable. A macro
     // path (\input{\p...}), embedded input, \openin or csname-built input
     // could have consumed this child before the apparent direct unit and
@@ -1973,14 +1998,14 @@ export class ShippingChain {
     const unresolvedReader = /\\(?:openin|read|InputIfFileExists|IfFileExists)\b|\\csname\s*(?:input|include)\b/;
     if (unresolvedReader.test(preamble) || /\\(?:input|include)\b/.test(preamble)) return null;
     const tracedRootUnits = new Set((nextState.dependencies ?? []).flatMap((entry) => entry.reads ?? [])
-      .filter((candidate) => candidate.depth === 0 && candidate.command === 'input')
+      .filter((candidate) => candidate.depth === 0 && direct(candidate.command))
       .map((candidate) => candidate.rootUnit));
     for (let index = 0; index < earlierUnits.length; index++) {
       const earlierUnit = earlierUnits[index];
       if (unresolvedReader.test(earlierUnit)) return null;
       if (/\\(?:input|include)\b/.test(earlierUnit)) {
-        const direct = earlierUnit.match(/^\s*\\input\s*\{([^{}\\#]+)\}\s*$/);
-        if (!direct || !tracedRootUnits.has(index + 1)) return null;
+        const reader = earlierUnit.match(/^\s*\\(?:input|include)\s*\{([^{}\\#]+)\}\s*$/);
+        if (!reader || !tracedRootUnits.has(index + 1)) return null;
       }
     }
     for (const dependency of nextState.dependencies ?? []) {

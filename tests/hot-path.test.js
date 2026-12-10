@@ -777,9 +777,67 @@ prefix\newpage`);
     chain.lines = unitsOf(includeSource);
     chain.inputState = includeOld;
     chain.acceptedSnapshotId = includeOld.identity.snapshotId;
+    chain.ships = [{ page: 4, nline: includeNew.dependencies[0].reads[0].rootUnit - 1, gen: chain.gen }];
+    chain.checkpoints.set(4, peer(4));
     assert.deepEqual(chain.resume(includeSource, includeNew), {
+      mode: 'resumed', fromPage: 5, firstChanged: includeNew.dependencies[0].reads[0].rootUnit,
+    }, 'a chapter read with \\include is replayed from the boundary before it, as one read with \\input is');
+
+    // (the unit must be the \include of that file and nothing else)
+    const sharedSource = includeSource.replace('\\include{content/child.tex}', '\\include{content/child.tex} tail of the unit');
+    const sharedOld = state('観測値はDです。\n', null, { command: 'include', sourceText: sharedSource });
+    const sharedNew = state('観測値はEです。\n', { changed: [child], removed: [] }, {
+      command: 'include', sourceText: sharedSource,
+    });
+    chain.source = sharedSource;
+    chain.lines = unitsOf(sharedSource);
+    chain.inputState = sharedOld;
+    chain.acceptedSnapshotId = sharedOld.identity.snapshotId;
+    assert.deepEqual(chain.resume(sharedSource, sharedNew), {
       mode: 'reboot-needed', reason: 'dependency-reboot-required',
-    }, '\\include keeps its conservative aux/clearpage path');
+    }, 'an \\include that shares its unit with other text is not one replay unit');
+
+    // A file the chapter reads (a section of it): the chapter's unit is the
+    // replay unit, as it is for the chapter's own text.
+    const chapter = path.join(docDir, 'content', 'chapter.tex');
+    const nestedSource = source.replace('\\input{content/child.tex}', '\\include{content/chapter}');
+    const nestedState = (value, changes = null, { command = 'input', twice = false } = {}) => {
+      writeFileSync(overlayChild, value);
+      engine.srcRev = revision++;
+      engine.store = { get: () => nestedSource };
+      const chapterText = `\\chapter{C}\n\n\\${command}{content/child.tex}\n${twice ? `\n\\${command}{content/child.tex}\n` : ''}`;
+      writeFileSync(chapter, chapterText);
+      engine.includes.set(chapter, { mtime: revision, readPath: chapter, text: chapterText });
+      engine.includes.set(child, { mtime: engine.srcRev, readPath: overlayChild, text: value });
+      const rootUnit = unitsOf(nestedSource).findIndex((unit) => unit.includes('\\include{content/chapter}')) + 1;
+      const read = { actualPath: child, readPath: overlayChild, command, raw: 'content/child.tex', depth: 1, parentFile: chapter, rootUnit };
+      engine.shippingIncludeTrace = [
+        { actualPath: chapter, readPath: chapter, command: 'include', raw: 'content/chapter', depth: 0,
+          parentFile: path.join(docDir, 'main.tex'), rootUnit },
+        read, ...(twice ? [read] : []),
+      ];
+      return shippingInputState(engine, changes);
+    };
+    const nested = (options) => {
+      const before = nestedState('観測値はEです。\n', null, options);
+      const after = nestedState('観測値はFです。\n', { changed: [child], removed: [] }, options);
+      const unit = after.dependencies.find((entry) => entry.actualPath === chapter).reads[0].rootUnit;
+      chain.source = nestedSource;
+      chain.lines = unitsOf(nestedSource);
+      chain.inputState = before;
+      chain.acceptedSnapshotId = before.identity.snapshotId;
+      chain.ships = [{ page: 4, nline: unit - 1, gen: chain.gen }];
+      chain.checkpoints.set(4, peer(4));
+      return { answer: chain.resume(nestedSource, after), unit };
+    };
+    const section = nested();
+    assert.deepEqual(section.answer, { mode: 'resumed', fromPage: 5, firstChanged: section.unit },
+      'a file the chapter reads with \\input is replayed from the boundary before the chapter');
+    assert.match(readFileSync(path.join(chain.inputMirrorDir, 'content', 'child.tex'), 'utf8'), /F/);
+    assert.deepEqual(nested({ twice: true }).answer, { mode: 'reboot-needed', reason: 'dependency-reboot-required' },
+      'a file the chapter reads twice has no single place in it');
+    assert.deepEqual(nested({ command: 'subfile' }).answer, { mode: 'reboot-needed', reason: 'dependency-reboot-required' },
+      'a file read with \\subfile is set in a group of its own, with its own input paths');
 
     const delayed = [];
     const guardEngine = {
