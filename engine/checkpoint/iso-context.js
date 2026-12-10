@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { documentBounds } from '../segmenter.js';
 import { buildIsoCompileSource } from './tex-templates.js';
+import { wrapfigStateOfVec } from './wrapfig-state.js';
 import { trailingGlueSpec, compileOffset, compileRooms, compileShort, opensOnFreshPage } from './util/galley.js';
 
 export function prepareIsoCompileJob({
@@ -87,6 +88,7 @@ export function prepareIsoCompileJob({
     entry['tdom@twocolumn'] = prevVec[counters.length];
     entry['tdom@columnwidth'] = prevVec[counters.length + 1];
   }
+  Object.assign(entry, wrapfigStateOfVec(prevVec, counters));
   // vector tail: [...counters, twocolumn, columnwidth, pd, nobreak, lastskip]
   const prevPd = idx > 0 && prevVec.length >= 3 ? prevVec[prevVec.length - 3] : -65536000;
   const prevNobreak = idx > 0 && prevVec.length >= 2 ? prevVec[prevVec.length - 2] === 1 : false;

@@ -1,5 +1,6 @@
 import { luaStr, labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
 import { parseVec } from './util/galley.js';
+import { wrapfigStartTex, wrapfigStateOfVec, wrapfigStateReportTex, wrapfigStateTex } from './wrapfig-state.js';
 
 function appendColumnState(L, state) {
   const twoColumn = Number(state?.['tdom@twocolumn']);
@@ -545,6 +546,7 @@ export function buildStateJobBody({ iso, counters, hyperref }) {
   }
   L.push(iso.state['tdom@nobreak'] === 1 ? '\\global\\@nobreaktrue' : '\\global\\@nobreakfalse');
   appendColumnState(L, iso.state);
+  L.push(wrapfigStateTex(iso.state));
   L.push('\\makeatother');
   L.push(`\\directlua{tex.nest[0].prevdepth=${Math.round(iso.state['tdom@pd'] ?? -65536000)}}`);
   return L.join('\n');
@@ -561,6 +563,7 @@ export function buildVolatilePrelude({ stateVecJson, counters, hyperref }) {
     state['tdom@twocolumn'] = prevVec[counters.length] ?? 0;
     state['tdom@columnwidth'] = prevVec[counters.length + 1] ?? 0;
   }
+  Object.assign(state, wrapfigStateOfVec(prevVec, counters));
   state['tdom@pd'] = prevVec[prevVec.length - 3] ?? -65536000;
   state['tdom@nobreak'] = prevVec[prevVec.length - 2] ?? 0;
   return buildStateJobBody({ iso: { state, labels: [] }, counters, hyperref }) + '\n';
@@ -1038,6 +1041,10 @@ export function buildIsoCompileSource({
   // must NOT be forced into horizontal mode — that suppresses the env's own
   // \vskip before-skip (tcolorbox breakable) and drops leading glue. Carry
   // the real \if@nobreak flag instead so the env clears it exactly as print.
+  // a block typeset on its own beside a figure an earlier block wrapped
+  // (wrapfig-state.js): this run starts with no wrapping in progress
+  const wrapping = wrapfigStartTex(entry);
+  if (wrapping) L.push(`\\makeatletter${wrapping}\\makeatother`);
   if (prevNobreak) L.push(startsVertical(blockText) ? '\\makeatletter\\@nobreaktrue\\makeatother' : '\\noindent');
   L.push(blockText.trimEnd());
   L.push('\\par');
@@ -1057,6 +1064,7 @@ export function buildIsoCompileSource({
       "\\directlua{tdom_iso_counter('tdom@twocolumn',0)}\\fi\\makeatother"
   );
   L.push("\\directlua{tdom_iso_counter('tdom@columnwidth',\\number\\dimexpr\\columnwidth\\relax)}");
+  L.push(wrapfigStateReportTex('tdom_iso_counter'));
   if (realOutput) {
     L.push('\\makeatletter');
     L.push('\\edef\\TDOM@isoft{\\ifcsname ftype@figure\\endcsname\\csname ftype@figure\\endcsname\\else 0\\fi,' +

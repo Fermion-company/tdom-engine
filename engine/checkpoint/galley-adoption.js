@@ -1,4 +1,5 @@
 import { fnv1a } from '../hash.js';
+import { WRAPFIG_STATE } from './wrapfig-state.js';
 import { instrumentEditRegions } from '../edit-regions.js';
 
 // A block's units (units.js: what the page builder lays out, the identity
@@ -39,6 +40,7 @@ export function exitStateVec(galley, counters) {
     ...counters.map((c) => galley.state?.[c] ?? 0),
     galley.state?.['tdom@twocolumn'] ?? 0,
     galley.state?.['tdom@columnwidth'] ?? 0,
+    ...WRAPFIG_STATE.map((name) => galley.state?.[name] ?? 0),
     galley.state?.['tdom@pd'] ?? 0,
     galley.state?.['tdom@nobreak'] ?? 0,
     galley.state?.['tdom@ls'] ?? 0,

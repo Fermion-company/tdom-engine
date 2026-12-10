@@ -9,6 +9,7 @@ import { waitForPdf } from './util/fs.js';
 import { cropRenderTargets } from './render-chunks.js';
 import { buildIsolatedRenderSource } from './isolated-render-source.js';
 import { trailingGlueSpec } from './util/galley.js';
+import { wrapfigStateOfVec } from './wrapfig-state.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
 import { notePageArtLanding } from './page-art.js';
 
@@ -99,6 +100,7 @@ export async function renderIsolatedBlock(engine, { block, idx, chunkTargets, as
         entry['tdom@twocolumn'] = prevVec[engine.counters.length];
         entry['tdom@columnwidth'] = prevVec[engine.counters.length + 1];
       }
+      Object.assign(entry, wrapfigStateOfVec(prevVec, engine.counters));
       // cross-block layout state from the previous block's REAL exit vector:
       // [..counters.., twocolumn, columnwidth, pd, nobreak, lastskip] — prevdepth reproduces
       // the exact leading interline glue, @nobreak the post-heading \everypar

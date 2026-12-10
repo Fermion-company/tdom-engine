@@ -4488,6 +4488,15 @@ function inject_job(body, ship)
       '\\else\\directlua{tdom_counter(\'tdom@twocolumn\',0)}\\fi'
     lines[#lines + 1] =
       '\\directlua{tdom_counter(\'tdom@columnwidth\',\\number\\dimexpr\\columnwidth\\relax)}'
+    -- wrapfig's wrapping, while it lasts (wrapfig-state.js): the lines still
+    -- to narrow and by how much. Part of the exit vector as the column mode
+    -- is; nothing is reported outside a wrapping (the vector reads zeros).
+    lines[#lines + 1] = '\\ifcsname WF@fudgeparshape\\endcsname' ..
+      '\\expandafter\\ifx\\csname WF@fudgeparshape\\endcsname\\parshape' ..
+      '\\directlua{tdom_counter(\'tdom@wflines\',\\number\\csname c@WF@wrappedlines\\endcsname) ' ..
+      'tdom_counter(\'tdom@wfadjlw\',\\number\\dimexpr\\csname WF@adjlw\\endcsname\\relax) ' ..
+      'tdom_counter(\'tdom@wfadjtlm\',\\number\\dimexpr\\csname WF@adjtlm\\endcsname\\relax)}' ..
+      '\\fi\\fi'
     if JOB.furnitureWatch then lines[#lines + 1] = '\\directlua{tdom_furniture_prepare()}' end
     lines[#lines + 1] = '\\directlua{tdom_report()}'
   end

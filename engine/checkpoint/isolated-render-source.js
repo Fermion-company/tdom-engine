@@ -1,4 +1,5 @@
 import { labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
+import { wrapfigStartTex } from './wrapfig-state.js';
 
 export function buildIsolatedRenderSource({
   preamble,
@@ -103,6 +104,9 @@ export function buildIsolatedRenderSource({
   }
   // see #isoCompile: vertical-env blocks keep the @nobreak flag instead
   // of \noindent, so their own before-skip glue survives
+  // (beside a figure an earlier block wrapped: wrapfig-state.js)
+  const wrapping = wrapfigStartTex(entry);
+  if (wrapping) L.push(`\\makeatletter${wrapping}\\makeatother`);
   if (prevNobreak) L.push(startsVertical(blockText) ? '\\makeatletter\\@nobreaktrue\\makeatother' : '\\noindent');
   L.push(blockText.trimEnd());
   L.push('\\par');

@@ -49,7 +49,8 @@ function trailingGlueSpec(galley, widthSp) {
 }
 
 // stateVec layout:
-// [...counters, tdom@twocolumn, tdom@columnwidth, tdom@pd, tdom@nobreak, tdom@ls]
+// [...counters, tdom@twocolumn, tdom@columnwidth, tdom@wflines, tdom@wfadjlw,
+//  tdom@wfadjtlm (wrapfig-state.js), tdom@pd, tdom@nobreak, tdom@ls]
 function vecCountersEqual(aJson, bJson) {
   const a = parseVec(aJson);
   const b = parseVec(bJson);
