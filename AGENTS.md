@@ -35,8 +35,14 @@ this machine to unusability several times.
   commit only when both are green; push and confirm CI (`audit.yml`) stays
   green before the next risky step.
 - `docs/` is an IMPLEMENTATION MAP only — describe what the code does now,
-  never put plans/roadmaps/targets there. Planning lives in the maintainer's
-  notes, not the repo.
+  never put plans/roadmaps/targets there. The plan is `ROADMAP.md` at the
+  repo root (owner, 2026-12-10): the goal, the conditions every change keeps,
+  where the engine stands and the stages to completion. Read it before
+  choosing what to work on, and change it first when the direction changes.
+- Measurements the owner asks for through the product path (`server.js` and
+  the Live iframe) are the one case where a server is started locally: one
+  driver at a time (`tools/live-trace.mjs`, `tools/live-land.mjs`), nothing
+  else booted beside it, `TDOM_MAX_CHECKPOINTS=8`.
 - Match existing comment density and style. Comments state constraints the
   code can't show, not narration.
 
