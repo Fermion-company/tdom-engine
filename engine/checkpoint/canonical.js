@@ -19,7 +19,7 @@
 //   - a failed compile (mid-typing syntax errors) keeps the last good
 //     canonical result on screen and reports the TeX error.
 
-import { pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
+import { includedAuxOf, pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
 import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
@@ -2226,6 +2226,9 @@ export class CanonicalRenderer {
       // full five-field \newlabel records (including destination anchors)
       // cannot be reconstructed from the renderer's scalar label table.
       seedFiles,
+      // The .aux of every \include, which canon.aux only \@input's: a run
+      // seeded with that file reads these with it.
+      includedAux: includedAuxOf(seedFiles.aux, this.workDir),
       furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch) : null,
       shipPaint: shipPaintWatch ? this.#readShipPaint(pageCount) : null,
     };

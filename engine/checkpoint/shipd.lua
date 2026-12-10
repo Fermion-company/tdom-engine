@@ -140,6 +140,16 @@ local function make_include_dirs(base)
   end
 end
 
+-- The .aux each \include writes is a job file as well: the one of a chapter
+-- the branch stands in is open, and a replay forked there would write the
+-- rest of it into its parent's file; those of the chapters before it are
+-- what \enddocument reads back through the job's .aux, and a replay without
+-- them wrote contents files short of every chapter it had not set itself.
+local INCLUDE_AUX = {}
+for name in (os.getenv('TDOM_SHIP_INCLUDE_AUX') or ''):gmatch('[^\n]+') do
+  INCLUDE_AUX[#INCLUDE_AUX + 1] = name
+end
+
 local function prepare_branch(dir)
   lfs.mkdir(dir)
   make_include_dirs(dir)
@@ -154,6 +164,15 @@ local function prepare_branch(dir)
     local cloned = fk.copy_open_fd(source, target)
     if not cloned and lfs.attributes(source) then copy_file(source, target) end
     mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, ext = ext}
+  end
+  for _, name in ipairs(INCLUDE_AUX) do
+    local source = BRANCHDIR .. '/' .. name
+    if lfs.attributes(source) then
+      local target = dir .. '/' .. name
+      local cloned = fk.copy_open_fd(source, target)
+      if not cloned then copy_file(source, target) end
+      mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, ext = name}
+    end
   end
   if not lfs.attributes(dir .. '/driver-ship.aux') then
     local aux = io.open(dir .. '/driver-ship.aux', 'w')

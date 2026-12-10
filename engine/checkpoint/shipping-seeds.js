@@ -1,3 +1,66 @@
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+
+// The .aux every \include writes beside the job's own. They are outputs of
+// the run as the job's files are (shipd.lua gives each branch its own), and
+// what the next run reads back through the job's .aux (auxWithIncluded).
+export function includedAuxFiles(source) {
+  const files = new Set();
+  for (const match of String(source ?? '').matchAll(/\\include\s*\{([^{}]+)\}/g)) {
+    const name = match[1].trim().replace(/\.tex$/i, '');
+    if (!name || !includedAuxName(`${name}.aux`)) continue;
+    files.add(`${name}.aux`);
+  }
+  return [...files];
+}
+
+// (a file of the run's own directory tree, named as \include writes it)
+function includedAuxName(name) {
+  return typeof name === 'string' && /\.aux$/.test(name) && !/[\\#%\s]/.test(name) &&
+    !path.posix.isAbsolute(name) && !name.split('/').includes('..') && name !== 'driver-ship.aux';
+}
+
+const AUX_INPUT = /^\\@input\{([^{}]+)\}\r?$/;
+
+/**
+ * A run's .aux as the next run reads it: every `\@input{child.aux}` line,
+ * which is what \include leaves in the job's own file, stands for the
+ * lines of that child. `read(name)` gives a child's text, or null for one
+ * that is not there (its line stays). `included`, when given, collects the
+ * names read.
+ */
+export function auxWithIncluded(text, read, included = null) {
+  const source = String(text ?? '');
+  if (!source.includes('\\@input{')) return source;
+  return source.split('\n').map((line) => {
+    const name = AUX_INPUT.exec(line)?.[1];
+    if (!name || !includedAuxName(name)) return line;
+    const child = read(name);
+    if (typeof child !== 'string') return line;
+    included?.add(name);
+    return child.replace(/\r?\n$/, '');
+  }).join('\n');
+}
+
+/** The children `\@input` lines of `text` name that are in `dir`, by name. */
+export function includedAuxOf(text, dir, maxBytes = 8 * 1024 * 1024) {
+  const children = {};
+  let bytes = 0;
+  auxWithIncluded(text, (name) => {
+    if (children[name] !== undefined) return children[name];
+    try {
+      const child = readFileSync(path.join(dir, name), 'utf8');
+      bytes += child.length;
+      if (bytes > maxBytes) return null;
+      children[name] = child;
+      return child;
+    } catch {
+      return null;
+    }
+  });
+  return children;
+}
+
 // A completed replay is only a seed for a fresh compile when the aux
 // changed solely in the terminal physical count or the page field of a
 // known label. Do not import TeX commands, link targets or label values.

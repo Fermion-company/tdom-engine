@@ -29,7 +29,9 @@ import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
 import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
-import { labelPageParts, pageNumberOutputsChange, pageWatchCandidates, paginationAuxChange } from './shipping-seeds.js';
+import {
+  auxWithIncluded, includedAuxFiles, labelPageParts, pageNumberOutputsChange, pageWatchCandidates, paginationAuxChange,
+} from './shipping-seeds.js';
 import { ensureShim } from './forkshim.js';
 import { distinctCheckpointPeerCount } from './checkpoint-retirement.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
@@ -310,6 +312,8 @@ export class ShippingChain {
     // baseline aux they are compared against (tex64-internal #64).
     this.positionReads = new Set();
     this.baselineAux = null;
+    // (its .aux reads others through \@input: the files of \include)
+    this.baselineAuxIncluded = true;
     // Labels whose page the boot run watches (by their place in the list it
     // was given), and those whose page something has read (#pageDriftUnread).
     this.pageLabels = [];
@@ -937,20 +941,42 @@ export class ShippingChain {
       /^feed-u\d+\.tex$/.test(name);
   }
 
+  /**
+   * The .aux of the run in `dir` as a run reads it back (auxWithIncluded):
+   * `text`, and the `files` of \include it stands for. Those files are
+   * compared as part of it, wherever a run's outputs are.
+   */
+  #auxOf(dir) {
+    const files = new Set();
+    const text = auxWithIncluded(readFileSync(path.join(dir, 'driver-ship.aux'), 'utf8'), (name) => {
+      try {
+        return readFileSync(path.join(dir, name), 'utf8');
+      } catch {
+        return null;
+      }
+    }, files);
+    return { text, files };
+  }
+
   /** Whatever a replay that ended early wrote is the start of what the
    * certified run wrote into the same file (or differs from it in .aux lines
    * nothing reads back: #auxDriftUnread). */
   #outputsStartBaseline(dir, moving = null) {
     try {
-      for (const name of readdirSync(dir)) {
-        if (this.#notOutput(name)) continue;
+      const names = readdirSync(dir);
+      const aux = names.includes('driver-ship.aux') ? this.#auxOf(dir) : null;
+      for (const name of names) {
+        if (this.#notOutput(name) || aux?.files.has(name)) continue;
         const file = path.join(dir, name);
         if (!statSync(file).isFile()) continue;
-        const part = readFileSync(file);
+        const isAux = name === 'driver-ship.aux';
+        const part = isAux ? Buffer.from(aux.text, 'utf8') : readFileSync(file);
         if (!part.length) continue;
         // (a contents file whose readers are none of the pages in question)
         if (moving?.has(/^driver-ship\.([a-z]+)$/.exec(name)?.[1])) continue;
-        const whole = readFileSync(path.join(this.baselineDir, name));
+        const whole = isAux
+          ? Buffer.from(this.#auxOf(this.baselineDir).text, 'utf8')
+          : readFileSync(path.join(this.baselineDir, name));
         if (whole.length >= part.length && whole.compare(part, 0, part.length, 0, part.length) === 0) continue;
         if (name !== 'driver-ship.aux' ||
             !this.#auxDriftUnread(whole.toString('utf8'), part.toString('utf8'), true, moving)) return false;
@@ -982,13 +1008,19 @@ export class ShippingChain {
   #outputManifest(dir) {
     const out = {};
     if (!dir || !existsSync(dir)) return out;
-    for (const name of readdirSync(dir).sort()) {
-      if (this.#notOutput(name)) continue;
+    const names = readdirSync(dir).sort();
+    let aux = null;
+    try {
+      if (names.includes('driver-ship.aux')) aux = this.#auxOf(dir);
+    } catch { /* hashed as it is below, or missing */ }
+    for (const name of names) {
+      if (this.#notOutput(name) || aux?.files.has(name)) continue;
       const file = path.join(dir, name);
       let stat;
       try { stat = statSync(file); } catch { continue; }
       if (!stat.isFile()) continue;
-      out[name] = createHash('sha256').update(readFileSync(file)).digest('hex');
+      out[name] = createHash('sha256')
+        .update(aux && name === 'driver-ship.aux' ? aux.text : readFileSync(file)).digest('hex');
     }
     return out;
   }
@@ -1012,8 +1044,8 @@ export class ShippingChain {
         const certified = path.join(this.baselineDir, name);
         const written = path.join(dir, name);
         if (statSync(certified).size > 1024 * 1024 || statSync(written).size > 1024 * 1024) return null;
-        before[ext] = readFileSync(certified, 'utf8');
-        after[ext] = readFileSync(written, 'utf8');
+        before[ext] = ext === 'aux' ? this.#auxOf(this.baselineDir).text : readFileSync(certified, 'utf8');
+        after[ext] = ext === 'aux' ? this.#auxOf(dir).text : readFileSync(written, 'utf8');
         if (digest(before[ext]) !== base[name] || digest(after[ext]) !== manifest[name]) return null;
       }
     } catch {
@@ -1034,7 +1066,7 @@ export class ShippingChain {
         !base['driver-ship.aux'] || !manifest['driver-ship.aux'] || typeof this.baselineAux !== 'string') return false;
     let current;
     try {
-      current = readFileSync(path.join(dir, 'driver-ship.aux'), 'utf8');
+      current = this.#auxOf(dir).text;
     } catch {
       return false;
     }
@@ -1133,7 +1165,7 @@ export class ShippingChain {
         try {
           const file = path.join(this.rootOutputDir, aux);
           if (statSync(file).size <= 1024 * 1024) {
-            const next = readFileSync(file, 'utf8');
+            const next = this.#auxOf(this.rootOutputDir).text;
             if (paginationAuxChange(this.baselineAux, next, this.baselinePages, pageCount) &&
                 createHash('sha256').update(next).digest('hex') === manifest[aux]) {
               pagination = { from: this.baselinePages, to: pageCount, before: this.baselineAux, after: next };
@@ -1193,9 +1225,12 @@ export class ShippingChain {
         this.baselineManifest = manifest;
         this.baselineOpened = this.#outputsOpened();
         try {
-          this.baselineAux = readFileSync(path.join(this.rootOutputDir, 'driver-ship.aux'), 'utf8');
+          const aux = this.#auxOf(this.rootOutputDir);
+          this.baselineAux = aux.text;
+          this.baselineAuxIncluded = aux.files.size > 0 || /^\\@input\{/m.test(aux.text);
         } catch {
           this.baselineAux = null;
+          this.baselineAuxIncluded = true;
         }
         this.#checkContentsReads();
         this.publishedPdf = completePdf;
@@ -1368,7 +1403,7 @@ export class ShippingChain {
   #cutFrom(fromPage) {
     if (process.env.TDOM_SHIP_CUT === '0' || !this.rejoin || !this.privatePdf || this.lineageBroken ||
         this.displayedPapers || this.pageGeometry?.() || this.totalRead || this.positionReads.size ||
-        this.contentsUntracked.size || !this.unitCounters.size || /^\\@input\{/m.test(this.baselineAux ?? '\\@input{')) return 0;
+        this.contentsUntracked.size || !this.unitCounters.size || (this.baselineAuxIncluded ?? true)) return 0;
     const reader = Number(this.readerPage?.());
     const first = Math.max(Number.isInteger(reader) ? reader : 0, fromPage) + 1;
     // (the last page is not shown this way: #settleCut)
@@ -1507,7 +1542,7 @@ export class ShippingChain {
         return ext === null || opened === null || opened.has(`driver-ship.${ext}`);
       };
       const whole = (this.baselineAux ?? '').split('\n').filter(read);
-      const part = readFileSync(path.join(dir, 'driver-ship.aux'), 'utf8').split('\n');
+      const part = this.#auxOf(dir).text.split('\n');
       if (!this.baselineAux || part.pop() !== '') return false;
       for (let index = part.filter(read).length; index < whole.length; index++) {
         const line = whole[index];
@@ -2045,7 +2080,7 @@ export class ShippingChain {
   }
 
   /** Boot the chain on a full source. Body must be \par-line addressable. */
-  async open(source, { labelSeed, contents, seedFiles, baselineIdentity = null, inputState = null } = {}) {
+  async open(source, { labelSeed, contents, seedFiles, includedAux, baselineIdentity = null, inputState = null } = {}) {
     // A chain closed before or while it opens starts nothing: close() came
     // first and will not run again, so a server or root started after it
     // would outlive the engine (a reboot's open raced engine.close() and
@@ -2125,7 +2160,8 @@ export class ShippingChain {
     this.lastRejectReason = null;
     // (the labels TeX defines from the seeded .aux; a chain that boots from
     // a label table has no page to compare a replay's against)
-    this.pageLabels = pageWatchCandidates(seedFiles?.aux);
+    this.pageLabels = pageWatchCandidates(
+      auxWithIncluded(seedFiles?.aux, (name) => includedAux?.[name] ?? null));
     this.pageWatched = new Set(this.pageLabels);
     this.pageReads = new Set();
     this.crefPagesWatched = false;
@@ -2177,6 +2213,16 @@ export class ShippingChain {
     // restricted mode, same reason the resident root runs unrestricted
     const includeDirs = includeDirectories(this.source);
     for (const dir of includeDirs) mkdirSync(path.join(this.workDir, dir), { recursive: true });
+    // The files of \include the seeded .aux reads are the ones written with
+    // it. One left here by an earlier run of another text is not among them.
+    const includedFiles = includedAuxFiles(this.source);
+    if (includedAux) {
+      for (const name of includedFiles) {
+        const file = path.join(this.workDir, name);
+        if (typeof includedAux[name] === 'string') writeFileSync(file, includedAux[name]);
+        else rmSync(file, { force: true });
+      }
+    }
     this.root = spawn('lualatex', ['--shell-escape', ...(this.privatePdf ? ['-synctex=1'] : []), '-interaction=nonstopmode', 'driver-ship.tex'], {
       cwd: this.workDir,
       detached: true,
@@ -2188,6 +2234,7 @@ export class ShippingChain {
           overlayDir: inputState ? this.inputMirrorDir : this.overlayDir,
         }),
         TDOM_SHIP_INCLUDE_DIRS: includeDirs.join('\n'),
+        TDOM_SHIP_INCLUDE_AUX: includedFiles.join('\n'),
       },
     });
     let log = '';

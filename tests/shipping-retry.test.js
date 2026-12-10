@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { labelPageParts, pageNumberOutputsChange, pageWatchCandidates, paginationAuxChange } from '../engine/checkpoint/shipping-seeds.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  auxWithIncluded, includedAuxFiles, includedAuxOf, labelPageParts, pageNumberOutputsChange, pageWatchCandidates,
+  paginationAuxChange,
+} from '../engine/checkpoint/shipping-seeds.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -203,6 +206,48 @@ test('the labels a chain watches are those a line of their own defines, without 
   ].join('\n');
   assert.deepEqual(pageWatchCandidates(aux), ['sec:one', 'eq:x']);
   assert.deepEqual(pageWatchCandidates(undefined), []);
+});
+
+test('the .aux a chain reads is the job\'s with the files of \\include in place of their \\@input lines', (t) => {
+  const raw = String.raw;
+  const main = [
+    raw`\relax `,
+    raw`\@input{chapters/one.aux}`,
+    raw`\@input{chapters/two.aux}`,
+    raw`\@input{../outside.aux}`,
+    raw`\@input{/abs/else.aux}`,
+    raw`\gdef \@abspage@last{4}`,
+    '',
+  ].join('\n');
+  const one = [raw`\relax `, raw`\newlabel{sec:one}{{1}{1}{One}{section.1}{}}`, raw`\@setckpt{chapters/one}{`, raw`\setcounter{page}{3}`, '}', ''].join('\n');
+  const children = { 'chapters/one.aux': one };
+  const included = new Set();
+  const text = auxWithIncluded(main, (name) => children[name] ?? null, included);
+  assert.deepEqual(text.split('\n'), [
+    raw`\relax `,
+    ...one.split('\n').slice(0, -1),
+    raw`\@input{chapters/two.aux}`,
+    raw`\@input{../outside.aux}`,
+    raw`\@input{/abs/else.aux}`,
+    raw`\gdef \@abspage@last{4}`,
+    '',
+  ], 'a child that is there stands for its line; one that is not, or lies outside the run\'s directory, keeps it');
+  assert.deepEqual([...included], ['chapters/one.aux']);
+  assert.deepEqual(pageWatchCandidates(text), ['sec:one'], 'the labels of a chapter are watched as the job\'s own are');
+  assert.equal(auxWithIncluded(raw`\relax ` + '\n', () => assert.fail('nothing to read')), raw`\relax ` + '\n');
+
+  assert.deepEqual(includedAuxFiles(raw`\include{chapters/one}
+\include{ two }
+\include{three.tex}
+\include{../up}
+\include{\name}
+\includeonly{chapters/one}`), ['chapters/one.aux', 'two.aux', 'three.aux']);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-included-aux-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'chapters'));
+  writeFileSync(path.join(dir, 'chapters', 'one.aux'), one);
+  assert.deepEqual(includedAuxOf(main, dir), children, 'the children a compile left beside its .aux');
 });
 
 test('a replay may seed the page numbers of labels and contents entries, and nothing else it wrote', () => {

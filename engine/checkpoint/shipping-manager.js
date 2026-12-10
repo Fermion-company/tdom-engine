@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { ShippingChain } from './shipping.js';
-import { auxLabelValues, shippingLabelSeed } from './shipping-seeds.js';
+import { auxLabelValues, auxWithIncluded, shippingLabelSeed } from './shipping-seeds.js';
 import { uniformCanonicalGeometry } from './canonical-arrival.js';
 import { sharedCheckpointBudget } from './checkpoint-retirement.js';
 
@@ -649,7 +649,9 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
     );
     const toc = computeToc(prov);
     const seedFiles = canonicalGeneration.seedFiles;
-    engine.shipAuxLabelValues = auxLabelValues(seedFiles.aux);
+    const includedAux = canonicalGeneration.includedAux;
+    engine.shipAuxLabelValues = auxLabelValues(
+      auxWithIncluded(seedFiles.aux, (name) => includedAux?.[name] ?? null));
     engine.shipDesiredInputSnapshot = snapshot.snapshotId;
     if (engine.shipBootedFor !== null || engine.shipping.rootPeer || engine.shipping.disposed) {
       // a previous run exists: replace the whole instance (its net server
@@ -675,6 +677,7 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
       labelSeed,
       contents: toc.contents,
       seedFiles,
+      includedAux,
       baselineIdentity: attempt,
       inputState,
     });
