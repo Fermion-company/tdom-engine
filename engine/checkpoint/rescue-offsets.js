@@ -36,19 +36,48 @@ const CONTEXT_FLIPS = 3;
  * sets the page counter and puts it back, two `ev` between the mark and the
  * table, and the table of a cell just typed in was never split (816bp in one
  * box on a 550bp page, until the exact paper came).
+ * tabularray leaves that mark only where \pagegoal is \maxdimen. An insert
+ * takes its room off \pagegoal on the dormant page too, so after the first
+ * footnote of a document no long table has the mark: the table of a document
+ * with one footnote before it stayed one box past the foot of its page (a
+ * page more than print, until the exact paper came). Where the marks do not
+ * account for every table, what tabularray sets before each of its long
+ * tables whatever the page is counted as well: the empty line it leaves
+ * vertical mode with, a rule of no height and a \nobreak
+ * (\__tblr_build_long_table:n).
  */
 export function tableBoxes(items, topskip, tables) {
   if (!(topskip > 0) || !(tables > 0)) return null;
+  return tableBoxesBehind(items, tables, (i) => pageTopMark(items, i, topskip)) ??
+    tableBoxesBehind(items, tables, (i) => pageTopMark(items, i, topskip) || longTableOpening(items, i));
+}
+
+const noHeight = (it) => it?.k === 'box' && !it.h && !it.d;
+
+/** How many items tabularray's page-top mark takes at `i` (none: 0). */
+function pageTopMark(items, i, topskip) {
+  const it = items[i];
+  if (!noHeight(it) || it.w || it.runs?.length) return 0;
+  const kern = items[i + 1];
+  return kern?.k === 'kern' && Math.abs((kern.a ?? 0) + topskip) <= 0.01 ? 2 : 0;
+}
+
+/** How many items the lines tabularray sets before a long table take at `i`. */
+function longTableOpening(items, i) {
+  if (!noHeight(items[i]) || items[i].runs?.length) return 0;
+  const rule = items[i + 1];
+  if (!noHeight(rule) || rule.runs?.length !== 1 || !rule.runs[0].rule || rule.runs[0].h || rule.runs[0].rd) return 0;
+  return items[i + 2]?.k === 'pen' && (items[i + 2].v ?? 0) >= 10000 ? 3 : 0;
+}
+
+function tableBoxesBehind(items, tables, opening) {
   const found = [];
   for (let i = 0; i + 1 < items.length; i++) {
-    const it = items[i];
-    if (it.k !== 'box' || it.h || it.d || it.w || it.runs?.length) continue;
-    const kern = items[i + 1];
-    if (kern.k !== 'kern' || Math.abs((kern.a ?? 0) + topskip) > 0.01) continue;
-    let j = i + 2;
+    const taken = opening(i);
+    if (!taken) continue;
+    let j = i + taken;
     while (j < items.length && (items[j].k === 'pen' || items[j].k === 'glue' || items[j].k === 'kern' ||
-      items[j].k === 'ev' || items[j].k === 'tl' ||
-      (items[j].k === 'box' && !items[j].h && !items[j].d))) j++;
+      items[j].k === 'ev' || items[j].k === 'tl' || noHeight(items[j]))) j++;
     if (items[j]?.k !== 'box') return null;
     found.push(j);
     i = j;

@@ -924,6 +924,48 @@ test('a tabularray table is told from the other boxes of its block by tabularray
   assert.deepEqual(blocks[2].contextNative.boxes, [5]);
 });
 
+// tabularray leaves its page-top mark only where \pagegoal is \maxdimen. On
+// the dormant page an insert takes its room off \pagegoal as on any page, so
+// from the first footnote of a document on no long table has the mark: it
+// opens with the space before a table instead, and the table that ran past
+// the foot of its page stayed one box (a page more than print, until the
+// exact paper came: tex64-internal #148, the decorated document's table).
+// What tabularray sets before every long table is still there: the empty
+// line it leaves vertical mode with, a rule of no height and a \nobreak.
+test('a tabularray table set after a footnote is found by the lines tabularray opens it with (#148)', () => {
+  const line = { k: 'box', h: 0, d: 0, w: 343.71, runs: [] };
+  const rule = (h = 0) => ({ k: 'box', h: 0, d: 0, w: 343.71, runs: [{ rule: true, h, rd: 0, w: 343.71 }] });
+  const opening = [{ k: 'glue', a: 17.93 }, { k: 'glue', a: 0 }, { k: 'glue', a: 0 }, line, rule(), { k: 'pen', v: 10000 },
+    { k: 'glue', a: 0 }, { k: 'glue', a: 0 }];
+  const table = { k: 'box', h: 815.93, d: 0, w: 343.71, runs: [{}, {}] };
+  const after = [{ k: 'glue', a: 17.93 }, { k: 'box', h: 7.13, d: 2.05, w: 343.71, runs: [{}] }];
+  const items = [...opening, table, ...after];
+  assert.deepEqual(tableBoxes(items, 10.96, 1), [opening.length]);
+  assert.deepEqual(tableBoxes([...opening, { k: 'ev', n: 0 }, { k: 'ev', n: 1 }, { k: 'tl' }, table, ...after], 10.96, 1),
+    [opening.length + 3], 'behind the marks a \\label leaves, as with the page-top mark');
+  // one table with the mark and one after the footnote that follows it
+  const marked = [...tableMark(10.96), line, rule(), { k: 'pen', v: 10000 }, { k: 'box', h: 120, d: 0, w: 343.71 }];
+  assert.deepEqual(tableBoxes([...marked, { k: 'glue', a: 12 }, ...items], 10.96, 2), [marked.length - 1, marked.length + 1 + opening.length]);
+  // the marks alone decide where they account for every table: the opening lines inside a marked table are not a second one
+  assert.deepEqual(tableBoxes(marked, 10.96, 1), [marked.length - 1]);
+  assert.equal(tableBoxes(marked, 10.96, 2), null);
+  // a line and a rule that are not tabularray's opening are no table
+  assert.equal(tableBoxes([line, rule(0.4), { k: 'pen', v: 10000 }, table], 10.96, 1), null, 'a rule with a height');
+  assert.equal(tableBoxes([line, rule(), { k: 'glue', a: 0 }, table], 10.96, 1), null, 'no \\nobreak after the rule');
+  assert.equal(tableBoxes([{ ...line, runs: [{}] }, rule(), { k: 'pen', v: 10000 }, table], 10.96, 1), null, 'a line with something on it');
+  assert.equal(tableBoxes([...opening, { k: 'ev', n: 0 }], 10.96, 1), null, 'no box behind the opening');
+  // set in the chain, the table that runs past the foot of its page is split in isolation
+  const text = '\\begin{longtblr}[caption={Replay matrix},label={tab:replay}]{colspec={lX[l]r}}a & b & c\\\\\n\\end{longtblr}';
+  const block = { id: 'table', text, galley: { h: itemsHeight(items), d: 0, items } };
+  const engine = { mode: 'structured', blocks: [block], geometry: { textheight: 593.57, topskip: { w: 10.96 } }, rescueQueue: new Map() };
+  queueMovedOffsets(engine, {
+    paginateNow: () => ({ blockEntry: new Map([['table', 175.25]]) }),
+    rescueCacheKey: (b) => `${b.id}@${b.pageOffset}`,
+    pumpRescues: () => {},
+  });
+  assert.deepEqual([...engine.rescueQueue.entries()], [['table', 'table@175.25']]);
+});
+
 // A \label among the table's options sets the page counter and puts it back
 // (cleveref): two page-style marks stand between tabularray's mark and the
 // table's box once the table is set in the chain. They take no room, like

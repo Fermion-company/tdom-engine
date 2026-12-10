@@ -945,6 +945,24 @@ test('a \\label\'led tabularray table grown past the foot of its page is split a
   });
 });
 
+// The same table with a footnote on the page before it. The footnote takes
+// its room off \pagegoal on the dormant page, tabularray no longer opens the
+// table as on an empty page, and the table was not found: one box past the
+// foot of its page and a page more than LuaLaTeX. Its first part is shorter
+// by the footnote's room, as in print.
+const footnotedTable = (n) => labelledTable(n).replace(' AEND', ' AEND\\footnote{A note at the foot of the page.}');
+
+test('a \\label\'led tabularray table after a footnote is split as LuaLaTeX splits it (#148)', { skip: !texReady && 'lualatex not installed' }, async () => {
+  assert.notEqual(footnotedTable(48), labelledTable(48));
+  await registerStages([['open', footnotedTable(48)]], (stage, engine, pages, exact) => {
+    assert.equal(pages.length, exact.length, `${stage}: pages\n${dumpLines(pages)}`);
+    assert.deepEqual(samePages(pages, exact, ['PARA-C', 'ENDMARK']), [], `${stage}\n${dumpLines(pages)}`);
+    const pictures = tablePictures(engine);
+    assert.ok(pictures.length >= 2, `split across the page in isolation (${pictures.join(' ')})`);
+    assert.deepEqual(pictureMisses(engine, exact, Array.from({ length: 48 }, (_, i) => `Scenario${i + 1}X`)), [], pictures.join(' '));
+  });
+});
+
 // tex64-internal #148: the same table, split for its place on the page and
 // typed into. Two things kept the letters off the paper until the exact one
 // came.
