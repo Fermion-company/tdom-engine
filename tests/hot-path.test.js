@@ -839,6 +839,55 @@ prefix\newpage`);
     assert.deepEqual(nested({ command: 'subfile' }).answer, { mode: 'reboot-needed', reason: 'dependency-reboot-required' },
       'a file read with \\subfile is set in a group of its own, with its own input paths');
 
+    // A chapter before the edited one reads a file from inside a line of
+    // other text (the host's chapter window reads the other chapters' labels
+    // so): TeX follows that reader alone, the trace does not hold it.
+    const earlier = path.join(docDir, 'content', 'earlier.tex');
+    const labels = path.join(docDir, '.held', 'labels.tex');
+    mkdirSync(path.dirname(labels), { recursive: true });
+    const embeddedSource = includeSource.replace('\\include{content/child.tex}',
+      '\\include{content/earlier}\n\n\\include{content/child.tex}');
+    const unitOf = (name) => unitsOf(embeddedSource).findIndex((unit) => unit.includes(`\\include{content/${name}}`)) + 1;
+    const embeddedState = (value, changes, earlierText) => {
+      writeFileSync(overlayChild, value);
+      writeFileSync(earlier, earlierText);
+      engine.srcRev = revision++;
+      engine.store = { get: () => embeddedSource };
+      engine.includes.set(earlier, { mtime: 1, readPath: earlier, text: earlierText });
+      engine.includes.set(child, { mtime: engine.srcRev, readPath: overlayChild, text: value });
+      const main = path.join(docDir, 'main.tex');
+      engine.shippingIncludeTrace = [
+        { actualPath: earlier, readPath: earlier, command: 'include', raw: 'content/earlier', depth: 0, parentFile: main, rootUnit: unitOf('earlier') },
+        { actualPath: child, readPath: overlayChild, command: 'include', raw: 'content/child.tex', depth: 0, parentFile: main, rootUnit: unitOf('child.tex') },
+      ];
+      return shippingInputState(engine, changes);
+    };
+    const embedded = ({ name = labels, held = '\\makeatletter\n\\newlabel{a}{{1}{1}}\n', then = held } = {}) => {
+      const earlierText = `\\begingroup\\input{${name}}\\endgroup\\clearpage\\setcounter{page}{5}\n`;
+      writeFileSync(labels, held);
+      const before = embeddedState('観測値はGです。\n', null, earlierText);
+      writeFileSync(labels, then);
+      const after = embeddedState('観測値はHです。\n', { changed: [child], removed: [] }, earlierText);
+      chain.source = embeddedSource;
+      chain.lines = unitsOf(embeddedSource);
+      chain.inputState = before;
+      chain.acceptedSnapshotId = before.identity.snapshotId;
+      chain.ships = [{ page: 4, nline: unitOf('child.tex') - 1, gen: chain.gen }];
+      chain.checkpoints.set(4, peer(4));
+      return chain.resume(embeddedSource, after);
+    };
+    const refused = { mode: 'reboot-needed', reason: 'dependency-reboot-required' };
+    assert.deepEqual(embedded(), { mode: 'resumed', fromPage: 5, firstChanged: unitOf('child.tex') },
+      'a file an earlier chapter reads by absolute path from inside a line, one that reads nothing itself, leaves the chapter its replay');
+    assert.deepEqual(embedded({ then: '\\makeatletter\n\\newlabel{a}{{2}{17}}\n\\newlabel{b}{{3}{21}}\n' }), refused,
+      'the processes before the chapter hold that file as it was: other bytes are a reboot');
+    assert.deepEqual(embedded({ held: '\\input{content/child.tex}\n' }), refused,
+      'a file that reads another may have read the changed one');
+    assert.deepEqual(embedded({ name: '.held/labels.tex' }), refused,
+      'a name TeX looks up is not a file the text names');
+    assert.deepEqual(embedded({ name: child }), refused,
+      'the changed file itself, read where the disk has it');
+
     const delayed = [];
     const guardEngine = {
       ...engine,

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { ShippingChain } from './shipping.js';
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { ShippingChain, readsNoFile } from './shipping.js';
 import { auxLabelValues, auxWithIncluded, shippingLabelSeed } from './shipping-seeds.js';
 import { uniformCanonicalGeometry } from './canonical-arrival.js';
 import { sharedCheckpointBudget } from './checkpoint-retirement.js';
@@ -58,6 +58,48 @@ function includeSnapshot(engine) {
     .sort(([a], [b]) => String(a).localeCompare(String(b)));
 }
 
+// A reader inside a line of other text. The trace holds the readers that are
+// a paragraph of their own (the engine expands those); this one TeX follows
+// alone, and a file it names by absolute path is read where it is, not from
+// the chain's mirror of the project. The file's bytes are this revision's
+// input all the same.
+const embeddedNames = new Map(); // a file of the document -> { text, names }: scanned when its text changes
+const embeddedFiles = new Map(); // a named file -> { mtimeMs, size, entry }
+
+function embeddedFile(file) {
+  try {
+    const stat = statSync(file);
+    const held = embeddedFiles.get(file);
+    if (held && held.mtimeMs === stat.mtimeMs && held.size === stat.size) return held.entry;
+    const bytes = readFileSync(file);
+    const entry = Object.freeze({ hash: digestBytes(bytes), reads: !readsNoFile(bytes.toString('utf8')), real: realpathSync(file) });
+    if (embeddedFiles.size > 256) embeddedFiles.clear();
+    embeddedFiles.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, entry });
+    return entry;
+  } catch {
+    return Object.freeze({ hash: null, reads: true, real: null });
+  }
+}
+
+/** The files `text` (of the document's file `parent`) reads by absolute path from inside a line: [{ parent, file, hash, reads, real }]. */
+function embeddedInputs(parent, text, trace) {
+  let held = embeddedNames.get(parent);
+  if (held?.text !== text) {
+    // LaTeX reads a name ending in .tex as it stands; any other is looked up.
+    const names = text.includes('\\input')
+      ? [...text.matchAll(/\\input\s*\{([^{}\\#%]+)\}/g)].map((match) => match[1].trim())
+        .filter((name) => path.isAbsolute(name) && name.endsWith('.tex'))
+      : [];
+    if (embeddedNames.size > 4096) embeddedNames.clear();
+    embeddedNames.set(parent, held = { text, names });
+  }
+  if (!held.names.length) return [];
+  const traced = new Set(trace.filter((read) => typeof read?.parentFile === 'string' && path.resolve(read.parentFile) === parent)
+    .map((read) => path.resolve(read.actualPath)));
+  return held.names.map((name) => path.resolve(name)).filter((file) => !traced.has(file))
+    .map((file) => Object.freeze({ parent, file, ...embeddedFile(file) }));
+}
+
 /** Immutable identity for the exact input universe available to this engine. */
 export function shippingInputSnapshot(engine, sourceRevision = engine.srcRev) {
   const source = engine.store.get(engine.file);
@@ -94,6 +136,7 @@ export function shippingInputSnapshot(engine, sourceRevision = engine.srcRev) {
 /** Exact bytes and static read evidence used by one shipping revision. */
 export function shippingInputState(engine, projectInputChanges = null, sourceRevision = engine.srcRev) {
   const dependencies = [];
+  const embedded = [];
   const trace = Array.isArray(engine.shippingIncludeTrace) ? engine.shippingIncludeTrace : [];
   const reached = new Set(trace
     .map((read) => typeof read?.actualPath === 'string' ? path.resolve(read.actualPath) : null)
@@ -113,6 +156,7 @@ export function shippingInputState(engine, projectInputChanges = null, sourceRev
         : readPath === actualPath && insideReal(engine.docDir, actualPath)
     );
     const bytes = Buffer.from(String(value?.text ?? ''), 'utf8');
+    embedded.push(...embeddedInputs(actualPath, String(value?.text ?? ''), trace));
     dependencies.push(Object.freeze({
       actualPath,
       projectPath,
@@ -126,6 +170,7 @@ export function shippingInputState(engine, projectInputChanges = null, sourceRev
     }));
   }
   dependencies.sort((a, b) => String(a.projectPath).localeCompare(String(b.projectPath)));
+  embedded.sort((a, b) => `${a.parent}\n${a.file}`.localeCompare(`${b.parent}\n${b.file}`));
 
   const mirror = new Map();
   for (const full of overlayFiles(engine.overlayDir)) {
@@ -153,6 +198,7 @@ export function shippingInputState(engine, projectInputChanges = null, sourceRev
     docDir: path.resolve(engine.docDir),
     identity: shippingInputSnapshot(engine, sourceRevision),
     dependencies: Object.freeze(dependencies),
+    embedded: Object.freeze(embedded),
     mirrorEntries: Object.freeze([...mirror].map(([projectPath, bytes]) =>
       Object.freeze({ projectPath, bytes: Buffer.from(bytes), hash: digestBytes(bytes) }))),
     changes,

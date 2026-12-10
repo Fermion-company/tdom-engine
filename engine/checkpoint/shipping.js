@@ -19,7 +19,7 @@ import { spawn, execFile, daemonListenArgs, daemonEndpointLua, releasedByProcess
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
-  mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync, utimesSync,
+  mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, renameSync, utimesSync, realpathSync,
   promises as fsPromises,
 } from '../fs.js';
 import path from 'node:path';
@@ -274,6 +274,13 @@ function endsInsideBracketArgument(text) {
   }
   return open.length > 0;
 }
+
+// A reader whose file the text does not name: \openin, a test for a file, an
+// \input built with \csname.
+const UNRESOLVED_READER = /\\(?:openin|read|InputIfFileExists|IfFileExists)\b|\\csname\s*(?:input|include)\b/;
+
+/** Whether `text` reads no other file, as far as its own text tells. */
+export const readsNoFile = (text) => !UNRESOLVED_READER.test(text) && !/\\(?:input|include|subfile)\b/.test(text);
 
 export class ShippingChain {
   constructor({
@@ -1995,7 +2002,7 @@ export class ShippingChain {
     // path (\input{\p...}), embedded input, \openin or csname-built input
     // could have consumed this child before the apparent direct unit and
     // would leave an otherwise eligible page checkpoint holding old bytes.
-    const unresolvedReader = /\\(?:openin|read|InputIfFileExists|IfFileExists)\b|\\csname\s*(?:input|include)\b/;
+    const unresolvedReader = UNRESOLVED_READER;
     if (unresolvedReader.test(preamble) || /\\(?:input|include)\b/.test(preamble)) return null;
     const tracedRootUnits = new Set((nextState.dependencies ?? []).flatMap((entry) => entry.reads ?? [])
       .filter((candidate) => candidate.depth === 0 && direct(candidate.command))
@@ -2008,6 +2015,20 @@ export class ShippingChain {
         if (!reader || !tracedRootUnits.has(index + 1)) return null;
       }
     }
+    // The files read from inside a line of other text are as the chain's
+    // processes read them: a checkpoint past such a reader holds its bytes.
+    const embeddedBytes = (state) => JSON.stringify((state.embedded ?? []).map((entry) => [entry.parent, entry.file, entry.hash]));
+    if (embeddedBytes(previous) !== embeddedBytes(nextState)) return null;
+    let files = null;
+    const projectFiles = () => {
+      if (files) return files;
+      files = new Set();
+      for (const file of [nextState.sourceFile, ...nextState.dependencies.map((entry) => entry.actualPath)]) {
+        files.add(file);
+        try { files.add(realpathSync(file)); } catch { /* a file the editor holds and the disk does not */ }
+      }
+      return files;
+    };
     for (const dependency of nextState.dependencies ?? []) {
       const firstRead = Math.min(...(dependency.reads ?? []).map((candidate) => candidate.rootUnit ?? Infinity));
       if (!(firstRead < read.rootUnit)) continue;
@@ -2016,7 +2037,12 @@ export class ShippingChain {
       const readerCount = [...text.matchAll(/\\(?:input|include)\b/g)].length;
       const tracedCount = (nextState.dependencies ?? []).flatMap((entry) => entry.reads ?? [])
         .filter((candidate) => path.resolve(candidate.parentFile) === dependency.actualPath).length;
-      if (readerCount !== tracedCount) return null;
+      // A reader inside a line of other text is not in the trace: TeX follows
+      // it alone. It has not read the changed file when it names, by absolute
+      // path, a file that is none of the document's and reads nothing itself.
+      const embedded = (nextState.embedded ?? []).filter((entry) => entry.parent === dependency.actualPath);
+      if (embedded.some((entry) => !entry.hash || entry.reads || projectFiles().has(entry.file) || projectFiles().has(entry.real))) return null;
+      if (readerCount !== tracedCount + embedded.length) return null;
     }
     if (!plainReplayEdit(before.bytes.toString('utf8'), after.bytes.toString('utf8'))) return null;
     return read.rootUnit;
