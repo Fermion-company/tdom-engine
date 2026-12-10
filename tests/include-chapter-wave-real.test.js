@@ -186,7 +186,7 @@ for (const { where, file, needle, sheet } of places) test(`a burst typed in a ch
   }, `the typed revision's exact image was not shown (${JSON.stringify((await request('/status')).shipping?.rejectReason)})`, 15_000);
   const confirmedMs = Date.now() - lastKeyAt;
   const status = await request('/status');
-  assert.ok(status.canonical?.rev < finalRev, `no canonical compile of the typed revision yet (canonical ${status.canonical?.rev}, source ${finalRev})`);
+  assert.ok(status.canonical?.rev < finalRev, `no canonical compile of the typed revision yet (canonical ${status.canonical?.rev}, source ${finalRev}; the wave: ${JSON.stringify(status.shipping?.rejectReason)}, shown ${shown.src})`);
   const ship = /^\/ship\/(\d+)\.svg\?g=(\d+)&r=(\d+)/.exec(shown.src ?? '');
   assert.ok(ship, `the image is the shipping chain's (${shown.src})`);
   const glyphs = await request(`/ship-glyphs?page=${ship[1]}&g=${ship[2]}&r=${ship[3]}`);

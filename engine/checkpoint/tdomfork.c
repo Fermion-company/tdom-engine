@@ -741,10 +741,13 @@ static int copy_path(const char *source, const char *target) {
   return ok;
 }
 
-static int redirect_fd_to_path(int source_fd, const char *target) {
+/* `offset` is where the writer goes on in the clone; below zero, where the
+ * descriptor stands now (right only while no other process writes through
+ * it: after a fork its position is shared with the parent). */
+static int redirect_fd_to_path(int source_fd, const char *target, off_t offset) {
   int output = open(target, O_WRONLY);
   if (output < 0) return 0;
-  off_t offset = lseek(source_fd, 0, SEEK_CUR);
+  if (offset < 0) offset = lseek(source_fd, 0, SEEK_CUR);
   int ok = offset >= 0 && lseek(output, offset, SEEK_SET) >= 0 && dup2(output, source_fd) >= 0;
   close(output);
   return ok;
@@ -771,25 +774,37 @@ static int l_clone_open_fd(lua_State *L) {
    * fflush can omit objects that the backend already considers emitted;
    * the child would then finalize a structurally valid-looking PDF with
    * missing resources. Empty every inherited FILE buffer before cloning. */
-  int ok = fflush(NULL) == 0 && copy_path(source, target) && redirect_fd_to_path(source_fd, target);
+  int ok = fflush(NULL) == 0 && copy_path(source, target) && redirect_fd_to_path(source_fd, target, -1);
   lua_pushboolean(L, ok);
   return 1;
 }
 
+/* Copy an open output file for a child about to be forked. Returns whether
+ * it did, and where the writer stands in it: the child's descriptor is set
+ * there (l_redirect_open_fd). Read here, BEFORE the fork: afterwards the
+ * descriptor's position is shared with the parent, and a parent that writes
+ * on (a chapter's .aux is closed right after the chapter's last page ships)
+ * moves it past the end of the copy before the child has looked. */
 static int l_copy_open_fd(lua_State *L) {
   const char *source = lua_tolstring(L, 1, NULL);
   const char *target = lua_tolstring(L, 2, NULL);
-  int ok = source && target && find_writable_fd(source) >= 0 &&
-           fflush(NULL) == 0 && copy_path(source, target);
+  int source_fd = source && target ? find_writable_fd(source) : -1;
+  int ok = source_fd >= 0 && fflush(NULL) == 0 && copy_path(source, target);
+  off_t offset = ok ? lseek(source_fd, 0, SEEK_CUR) : -1;
   lua_pushboolean(L, ok);
-  return 1;
+  if (offset >= 0) lua_pushinteger(L, (lua_Integer)offset);
+  else lua_pushnil(L);
+  return 2;
 }
 
 static int l_redirect_open_fd(lua_State *L) {
   const char *source = lua_tolstring(L, 1, NULL);
   const char *target = lua_tolstring(L, 2, NULL);
+  int given = 0;
+  lua_Integer offset = lua_tointegerx(L, 3, &given);
   int source_fd = source ? find_writable_fd(source) : -1;
-  int ok = source_fd >= 0 && target && redirect_fd_to_path(source_fd, target);
+  int ok = source_fd >= 0 && target &&
+           redirect_fd_to_path(source_fd, target, given && offset >= 0 ? (off_t)offset : -1);
   lua_pushboolean(L, ok);
   return 1;
 }

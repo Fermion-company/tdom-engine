@@ -161,17 +161,17 @@ local function prepare_branch(dir)
   for _, ext in ipairs(exts) do
     local source = BRANCHDIR .. '/driver-ship.' .. ext
     local target = dir .. '/driver-ship.' .. ext
-    local cloned = fk.copy_open_fd(source, target)
+    local cloned, at = fk.copy_open_fd(source, target)
     if not cloned and lfs.attributes(source) then copy_file(source, target) end
-    mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, ext = ext}
+    mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, at = at, ext = ext}
   end
   for _, name in ipairs(INCLUDE_AUX) do
     local source = BRANCHDIR .. '/' .. name
     if lfs.attributes(source) then
       local target = dir .. '/' .. name
-      local cloned = fk.copy_open_fd(source, target)
+      local cloned, at = fk.copy_open_fd(source, target)
       if not cloned then copy_file(source, target) end
-      mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, ext = name}
+      mappings[#mappings + 1] = {source = source, target = target, cloned = cloned, at = at, ext = name}
     end
   end
   if not lfs.attributes(dir .. '/driver-ship.aux') then
@@ -184,7 +184,8 @@ end
 local function adopt_branch(dir, mappings)
   for _, mapping in ipairs(mappings) do
     if mapping.cloned then
-      assert(fk.redirect_open_fd(mapping.source, mapping.target),
+      -- (where the writer stood when the copy was made, before the fork)
+      assert(fk.redirect_open_fd(mapping.source, mapping.target, mapping.at),
         'cannot redirect private output ' .. mapping.ext)
     end
   end

@@ -177,6 +177,30 @@ test('prebuilt architecture and deployment target do not depend on the build run
   }
 });
 
+test('a file copied for a fork is written on where the copy ends, wherever the parent has got to since', {
+  skip: process.platform === 'win32' && 'the Windows library clones a process another way',
+}, async t => {
+  const run = promisify(execFile);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tdom-shim-clone-')));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const env = { ...process.env, TDOM_MAX_CHECKPOINTS: '8' };
+  fs.writeFileSync(path.join(dir, 'cc.c'), 'int main(void) { return 0; }\n');
+  try {
+    await run('cc', [path.join(dir, 'cc.c'), '-o', path.join(dir, 'cc')], { env, timeout: 15000 });
+    await run('lualatex', ['--version'], { env, timeout: 5000 });
+  } catch (error) { t.skip(`cc/LuaTeX unavailable: ${error.message}`); return; }
+  fs.copyFileSync(src, path.join(dir, 'tdomfork.c'));
+  fs.copyFileSync(path.join(sourceDir, 'forkshim-probe.lua'), path.join(dir, 'forkshim-probe.lua'));
+  const so = await ensureShim(dir, { sourceDir: dir, env });
+  // the position a fork leaves shared: the copy is made, the parent writes
+  // on, and only then does the child take the copy for its own
+  await run('lualatex', ['--luaonly', path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/forkshim-clone-position.lua'), so, dir],
+    { env, cwd: dir, timeout: 15000 });
+  assert.equal(fs.readFileSync(path.join(dir, 'chapter.aux'), 'utf8'), 'first\nwritten on by the parent\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'clone.aux'), 'utf8'), 'first\nthird\n',
+    'no gap is left in the copy where the parent\'s later bytes would have been');
+});
+
 test('real compile, LuaTeX load, prebuilt install and missing-flush cache repair', async t => {
   const run = promisify(execFile);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdom-shim-smoke-'));
