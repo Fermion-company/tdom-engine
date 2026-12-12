@@ -85,12 +85,16 @@ const settledHeaders = async (engine) => {
   for (let i = 0; i < 400 && engine.hfPending; i++) await sleep(50);
 };
 const runsText = (items) => (items ?? []).flatMap((it) => (it.runs ?? []).map((r) => r.t ?? '')).join('');
-// the band a page draws in a slot, if any (its head's, by default: the chunk id and version), the exact PDF's
-// or the furniture render's (`__hfr-`)
+// the band a page draws in a slot as its own, if any (its head's, by default: the chunk id and version), the
+// exact PDF's or the furniture render's (`__hfr-`): one F4 proves for the source the engine holds. A band a slot
+// that draws keeps without proof until the next exact page (display-list.js furnitureChoice `kept`; the list
+// leaves that slot in `hfUnknown`) is not the page's own: what is kept, and where never, is in
+// tests/furniture-kept.test.js and tests/furniture-kept-real.test.js
 const drawn = (engine, n, which = 'h') => {
-  const c = engine.getDisplayLists()[n - 1]?.commands.find((cmd) => cmd.src === '_hf' && cmd.op === 'chunk' &&
+  const list = engine.getDisplayLists()[n - 1];
+  const c = list?.commands.find((cmd) => cmd.src === '_hf' && cmd.op === 'chunk' &&
     (cmd.chunk === hfBandChunkKey(n, which) || cmd.chunk === hfRenderChunkKey(n, which)));
-  return c ? `${c.chunk}@${c.cv}` : null;
+  return c && !String(list.hfUnknown ?? '').includes(which) ? `${c.chunk}@${c.cv}` : null;
 };
 // once the runs land, a slot whose exact band is withheld may show the current source's render, never the old band
 const fresh = (id) => id === null || id.startsWith('__hfr-');

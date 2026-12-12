@@ -5,6 +5,7 @@ import { glyphRunDrawable, runOutlinePieces } from './fidelity.js';
 import { r2 } from './util/svg.js';
 import { pageArtCommands, PAGE_ART_OFF } from './page-art.js';
 import { extractBraced } from './util/tex.js';
+import { walkItemRuns } from './util/galley.js';
 
 const PAGE_FOLIO = 1;
 const LAST_PAGE = 2;
@@ -798,9 +799,17 @@ export function hfSlotExtent(items, which, geo) {
  * page's style draws one (`hfProvisional`: true, or the folio as TeX numbers
  * the page). engine-v3.js furnitureSig reads
  * the same choice.
+ *
+ * A slot nothing proves and no runs can stand in for keeps the band its
+ * sheet last had from an exact page (`hfBandKept(meta, which)`,
+ * canonical-arrival.js bandKept; `kept` on the slot): a slot that draws (the
+ * entry's `hg`/`fg`: the runs job sets no picture), or one no entry
+ * describes yet. Its neighbour goes with it where that slot prints nothing
+ * of its own: a head picture that paints the folio into the foot band leaves
+ * the foot's entry empty. A slot whose runs are shown keeps its runs.
  */
 export function furnitureChoice(n, geo, { chunks, hf, hfEntryShown = () => true, hfBandShown = () => true,
-  hfBandsApart = () => false, hfProvisional = () => true }) {
+  hfBandsApart = () => false, hfProvisional = () => true, hfBandKept = () => false }) {
   const T = 72 + (geo?.topmargin ?? 0) + (geo?.headheight ?? 0) + (geo?.headsep ?? 0);
   const room = geo ? { h: T > 0, f: geo.paperheight > T + geo.textheight } : { h: true, f: true };
   // (the exact PDF's two bands, then the furniture render's: each pair as one)
@@ -820,9 +829,27 @@ export function furnitureChoice(n, geo, { chunks, hf, hfEntryShown = () => true,
     if (band) return { band };
     return entry && hfEntryShown(which) ? { entry } : null;
   };
-  const h = slot('h');
-  const f = slot('f');
-  return { h, f, folio: !f && hfProvisional() };
+  const chosen = { h: slot('h'), f: slot('f') };
+  // (the furniture render's band is of a later source than the exact band it stood in for)
+  const last = (which) => [hfRenderChunkKey, hfBandChunkKey].map((key) => chunks?.get(key(n, which)))
+    .find((meta) => meta && room[which] && hfBandKept(meta, which)) ?? null;
+  const draws = (which) => !entry || !!entry[`${which}g`];
+  // (what a slot prints of its own: a glyph run, or a rule with an area.
+  // fancyhdr leaves a \footrule of no height in a foot it was given nothing for)
+  const prints = (which) => {
+    let ink = false;
+    walkItemRuns(entry?.[which], (r) => {
+      ink ||= r?.rule ? Number(r.w) > 0 && Number(r.h) > 0 : typeof r?.t === 'string' && r.t.trim() !== '';
+    });
+    return ink;
+  };
+  const kept = {};
+  for (const which of ['h', 'f']) if (!chosen[which]?.band && draws(which)) kept[which] = last(which);
+  for (const [which, other] of [['h', 'f'], ['f', 'h']]) {
+    if (kept[other] && !kept[which] && !chosen[which]?.band && !draws(which) && !prints(which)) kept[which] = last(which);
+  }
+  for (const which of ['h', 'f']) if (kept[which]) chosen[which] = { band: kept[which], kept: true };
+  return { h: chosen.h, f: chosen.f, folio: !chosen.f && hfProvisional() };
 }
 
 function paintHfItems(commands, items, X, anchorY, context) {

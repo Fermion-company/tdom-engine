@@ -1144,6 +1144,35 @@ export function furnitureRenderKey(engine, spec) {
   return JSON.stringify([spec, rootKey(engine), geometryKey(engine.geometry)]);
 }
 
+/**
+ * A band shown without proof (tex64-internal #139): whether `meta`, a band
+ * page `page` was given by an exact page of this document (or by a furniture
+ * render), may stay on it once F4 no longer holds, until the next exact page
+ * of the source replaces it. display-list.js furnitureChoice asks only for a
+ * slot nothing can prove (one that draws, or one no entry describes yet):
+ * such a slot showed nothing from the first keystroke to the next exact PDF,
+ * a minute and more on a booklet whose head is one picture. What it shows
+ * instead is the head and foot of the source that band was cut from, on the
+ * same sheet: an edit that changes them (a retitled head, a chapter that
+ * moved to another sheet) shows the old ones until that PDF lands.
+ *
+ * Never where the band is known not to be the sheet's: another sheet's (a
+ * band does not move between page numbers), a sheet whose style draws
+ * nothing now or that is a float page now, another style or folio than the
+ * sheet had when the band became its, another geometry, another root, or a
+ * paper from before the preamble the document has now (`hfPaperAfter`).
+ */
+export function bandKept(engine, page, meta) {
+  const rec = meta?.rec;
+  if (!rec || !page || rec.n !== page.number) return false;
+  const spec = notedSpec(engine, page);
+  if (!spec || spec.style === 'empty' || spec.fl === 'p') return false;
+  if (rec.geometry !== geometryKey(engine.geometry)) return false;
+  if ((rec.render ? rec.root : rec.gen?.root) !== rootKey(engine)) return false;
+  if (!(rec.gen?.rev > (engine.hfPaperAfter ?? -Infinity))) return false;
+  return !rec.spec || (rec.spec.style === spec.style && folioKey(rec.spec) === folioKey(spec));
+}
+
 /** F4 for a retained entry, slot by slot (`which`; both when none is
  * named): the header map's entry for `page` is drawn while the map is the
  * runs of the current layout, or, those runs pending, the spec the map's job

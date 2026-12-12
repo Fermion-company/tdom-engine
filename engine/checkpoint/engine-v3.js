@@ -110,7 +110,7 @@ import { buildClosureDeferredResponse } from './update-response.js';
 import {
   onCanonicalResult as onCanonicalResultHelper,
   cropCanonicalChunks as cropCanonicalChunksHelper,
-  queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, entryShown, printReading, startProved,
+  queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, bandKept, entryShown, printReading, startProved,
   readEarlierPaper,
   bindSettledFurniture, bindingDue, provisionalFolio, bandsApart, furnitureSourceKey,
   pumpCanonicalFurniture, placementVerified,
@@ -3367,17 +3367,35 @@ export class CheckpointEngine {
     // itself: a sheet whose body placement is unverified (a picture it still
     // owes, a binding that has not checked it) draws no head, foot or folio,
     // whatever the spec it shares with an earlier, verified state (M1).
-    if (!placementVerified(this, page)) return UNPLACED_FURNITURE;
+    if (!placementVerified(this, page)) return this.#unplacedFurniture(n, page);
     const key = spec ?? page;
     if (key && current.pages.has(key)) return current.pages.get(key);
-    const choice = furnitureChoice(n, this.geometry, this.#furnitureView(page));
-    const slot = (which) => {
-      const c = choice[which];
-      return c?.band ? `b${c.band.v}` : c?.entry ? `e${pageHfSig(this.hf, n, which)}` : '-';
-    };
-    const result = { choice, sig: `${slot('h')}|${slot('f')}|${choice.folio ? `#${choice.folio}` : ''}` };
+    const result = this.#furnitureResult(n, furnitureChoice(n, this.geometry, this.#furnitureView(page)));
     if (key) current.pages.set(key, result);
     return result;
+  }
+
+  /** A choice with what its page's list is rebuilt by (furnitureSig): each
+   * slot's band and whether it is a kept one (its slot stays unknown to the
+   * viewer, #displayList), or its entry's signature, and the folio. */
+  #furnitureResult(n, choice) {
+    const slot = (which) => {
+      const c = choice[which];
+      return c?.band ? `b${c.band.v}${c.kept ? 'k' : ''}` : c?.entry ? `e${pageHfSig(this.hf, n, which)}` : '-';
+    };
+    return { choice, sig: `${slot('h')}|${slot('f')}|${choice.folio ? `#${choice.folio}` : ''}` };
+  }
+
+  /** The furniture of a sheet whose placement is not verified: none, but
+   * for the bands nothing can prove that the sheet keeps (canonical-arrival.js
+   * bandKept), while it owes a picture of a source that has been edited: the
+   * sheet being typed on owes one after every keystroke, and its head went
+   * with it. An opening nobody has edited stays under its authority. */
+  #unplacedFurniture(n, page) {
+    if (!page || this.openingAuthority?.rev === this.srcRev) return UNPLACED_FURNITURE;
+    const choice = furnitureChoice(n, this.geometry, { ...this.#furnitureView(page),
+      hfEntryShown: () => false, hfBandShown: () => false, hfProvisional: () => false });
+    return choice.h || choice.f ? this.#furnitureResult(n, choice) : UNPLACED_FURNITURE;
   }
 
   /** The furniture predicates a page's display list is built with
@@ -3389,11 +3407,14 @@ export class CheckpointEngine {
       // (the specs the pages being built were noted with: finalize-update,
       // async-repaginate)
       hfEntryShown: (which) => entryShown(this, page, which),
-      // (only a band the current check proves: canonical-arrival.js
-      // bandShown. A band the sheet had shown was kept after its check
-      // failed while text was typed, and showed a head of the source before
-      // it: Astra audits 1–5, tex64-internal #139)
+      // (a band the current check proves: canonical-arrival.js bandShown. A
+      // band a slot of runs had shown was kept after its check failed while
+      // text was typed, and showed a head of the source before it: Astra
+      // audits 1–5, tex64-internal #139. Such a slot shows its runs)
       hfBandShown: (meta, which) => bandShown(this, page, meta, which),
+      // (a slot nothing can prove keeps the band its sheet last had:
+      // display-list.js furnitureChoice)
+      hfBandKept: (meta) => bandKept(this, page, meta),
       hfBandsApart: (head, foot) => bandsApart(this, head, foot),
       hfProvisional: () => provisionalFolio(this, page),
     };
@@ -4427,7 +4448,7 @@ export class CheckpointEngine {
     const noted = this.currentSpecs;
     const { choice, sig } = this.#validatedFurniture(page.number, page);
     // (the slots this list does not describe: web/app.js furnitureHolds)
-    const unknown = (which) => this.opening || !choice[which] || choice[which].entry?.[`${which}g`] ? which : '';
+    const unknown = (which) => this.opening || !choice[which] || choice[which].kept || choice[which].entry?.[`${which}g`] ? which : '';
     return buildDisplayList(page, {
       geometry: this.geometry,
       chunks: this.chunks,
