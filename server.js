@@ -4565,7 +4565,9 @@ const server = http.createServer(async (req, res) => {
           }
           let openCompleted = false;
           try {
-            lastReport = await engine.open(text, context.file, { canonicalBaseline: !preparedImport, firstPaper: true });
+            lastReport = await engine.open(text, context.file, {
+              canonicalBaseline: !preparedImport, firstPaper: true, buildAux: preparedImport?.seedFiles.aux,
+            });
             openCompleted = true;
             if (preparedImport) {
               if (engine.srcRev !== expectedSrcRev || engine.getSource() !== text ||

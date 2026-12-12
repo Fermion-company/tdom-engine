@@ -243,7 +243,7 @@ export class CheckpointEngine {
       this.hfBindings?.get(this.canonical.last?.id)?.checking || bindingDue(this));
   }
 
-  async open(text, file = 'main.tex', { canonicalBaseline = true, projectSeeds = true, firstPaper = false } = {}) {
+  async open(text, file = 'main.tex', { canonicalBaseline = true, projectSeeds = true, firstPaper = false, buildAux } = {}) {
     resetOpenState(this, text, file);
     // The opening phase belongs to the opened revision (`rev`, reserved
     // below): it ends once that revision's baseline canonical has landed,
@@ -264,9 +264,13 @@ export class CheckpointEngine {
     // from nothing, as before.
     const source = this.store.get(file);
     const reserved = this.srcRev + 1;
+    // The Build has already proved its root and project inputs. Its own
+    // aux is available before the generation is committed after the walk.
+    const useRefs = process.env.TDOM_OPEN_REFS !== '0';
+    if (useRefs && !canonicalBaseline) opening.aux = buildAux;
     this.canonical.restoreProjectSeeds(file, source, {
       place: canonicalBaseline && projectSeeds,
-      onSameInputs: process.env.TDOM_OPEN_REFS !== '0' ? (aux) => { opening.aux = aux; } : null,
+      onSameInputs: useRefs ? (aux) => { opening.aux = aux; } : null,
     });
     // (it starts before the gate has read the source: ship-paint.lua)
     this.canonical.shipPaintWatch = true;

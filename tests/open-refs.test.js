@@ -99,7 +99,7 @@ test('hyperref uses five fields and checks the destination without replaying the
   assert.throws(() => labelTable.finishHints(new Map([['eq:a', 1]]), new Map([['eq:a', 'other']])), /unconfirmed/);
 });
 
-for (const kind of ['input', 'include', 'mismatch']) {
+for (const kind of ['input', 'include', 'mismatch', 'Build']) {
   test(`the opening walk checks a forward reference from ${kind}`, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'tdom-open-split-'));
     const workDir = path.join(dir, 'work');
@@ -137,7 +137,9 @@ Marker see \ref{topic} here.
     });
     const engine = new CheckpointEngine({ docDir: dir, workDir });
     try {
-      await engine.open(source, file);
+      const openOptions = kind === 'Build' ? { canonicalBaseline: false, buildAux: stored.seeds.aux } : {};
+      if (kind === 'Build') rmSync(saved);
+      await engine.open(source, file, openOptions);
       assert.equal(engine.mode, 'structured');
       assert.deepEqual(seen, [kind === 'mismatch' ? '9' : '1']);
       const error = checked.mock.calls[0].error;
