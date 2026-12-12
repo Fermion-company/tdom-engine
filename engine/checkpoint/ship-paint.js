@@ -32,8 +32,9 @@
 
 import { fnv1a } from '../hash.js';
 
-/** A call that adds paint at shipout, written out. */
-export const SHIP_PAINT_CALL_RE = /\\(?:AddToHook|AddToHookNext)\s*\{\s*shipout\/(?:background|foreground)\s*\}/;
+/** A call that adds paint at shipout, written out (the hook's name as
+ * structural-aliases.js reads it: spaces around it and around the slash). */
+export const SHIP_PAINT_CALL_RE = /\\(?:AddToHook|AddToHookNext)\s*\{\s*shipout\s*\/\s*(?:background|foreground)\s*\}/;
 
 const NAME_RES = new WeakMap();
 /** A test for the document's own names that may reach such a call

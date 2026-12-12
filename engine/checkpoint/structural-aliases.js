@@ -85,7 +85,12 @@ const DOCUMENT_GLOBAL_SINKS = new Set([
 // (ship-paint.js). The other shipout hooks may discard or rebuild the page
 // box and stay document-global.
 export const SHIPOUT_PAINT_SINK = 'shipout-paint';
-const SHIPOUT_PAINT_HOOK_RE = /^shipout\/(?:background|foreground)$/;
+// The name may be written with spaces around it and around the slash
+// ("{ shipout / background }"): expl3 code is written that way, and under
+// \ExplSyntaxOn those spaces are no tokens. Outside expl3 such a name is no
+// declared hook and its code never runs, so pages that wait for it lose
+// nothing.
+const SHIPOUT_PAINT_HOOK_RE = /^\s*shipout\s*\/\s*(?:background|foreground)\s*$/;
 
 /** The sink of the structural command `control` names at its place in `source`. */
 function structuralCommandSink(source, control) {
@@ -570,8 +575,8 @@ export function collectDefinitions(source) {
 
 function documentGlobalSinksIn(body) {
   const sinks = new Set();
-  if ([...body.matchAll(/\\(?:AddToHook|AddToHookNext)\s*\{\s*(shipout(?:\/[^}]*)?)\s*\}/g)]
-        .some((hook) => !SHIPOUT_PAINT_HOOK_RE.test(hook[1].trim())) ||
+  if ([...body.matchAll(/\\(?:AddToHook|AddToHookNext)\s*\{\s*(shipout(?:\s*\/[^}]*)?)\s*\}/g)]
+        .some((hook) => !SHIPOUT_PAINT_HOOK_RE.test(hook[1])) ||
       /\\At(?:BeginShipout(?:Next)?|EndShipout|BeginDvi|EndDvi)\b/.test(body)) {
     sinks.add('output-hook-change');
   }
@@ -1029,7 +1034,7 @@ function usedStructuralAliases(bodyInfo, defs) {
     }
   }
   // (and a call that adds paint at shipout, written out, names its hook)
-  if (!reaching && !bodyInfo.masked.includes('shipout/')) return found;
+  if (!reaching && !/shipout\s*\//.test(bodyInfo.masked)) return found;
   const source = maskSpans(bodyInfo.masked, bodyInfo.spans);
   const exactMemo = new Map();
   const unresolvedMemo = new Map();

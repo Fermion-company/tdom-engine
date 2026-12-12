@@ -79,6 +79,40 @@ test('the shipout hooks that can discard or rebuild a page stay document-wide', 
   unsafe(PRE + GLASS + T`\LiquidGlassBox{a}`, 'Text.');
 });
 
+test('a hook name written the expl3 way, with spaces around it and around the slash, is the same hook', () => {
+  // (tex64-internal #150: the book defines its macro under \ExplSyntaxOn,
+  // where "{ shipout / background }" is the name without its spaces)
+  const body = T`Text.
+
+\ExplSyntaxOn
+\cs_new_protected:Npn \__glass_reserve:n #1
+  { \AddToHookNext { shipout / background }
+      { \put (0,0) {#1} } }
+\NewDocumentCommand \SpacedGlassBox { m }
+  { \__glass_reserve:n {#1} \fbox {#1} }
+\ExplSyntaxOff
+
+\SpacedGlassBox{demo}
+
+More.`;
+  const verdict = classifyDocument(PRE, body);
+  assert.deepEqual([verdict.safe, verdict.reasons], [true, []]);
+  assert.ok(classifyStructuralAliases(PRE, body).shipoutPaint.includes('\\SpacedGlassBox'));
+  // written out, on either hook
+  for (const call of [T`\AddToHookNext { shipout / background } {x}`, T`\AddToHook{shipout /foreground}{x}`, T`\AddToHook{ shipout/ background }{x}`]) {
+    assert.equal(classifyDocument(PRE, `Text.\n\n${call}\n\nMore.`).safe, true, call);
+    assert.equal(mayPaintAtShipout(call), true, call);
+  }
+  // the other shipout hooks stay document-wide however they are spaced
+  const unsafe = (preamble, text) => assert.equal(classifyDocument(preamble, text).safe, false, `${preamble}|${text}`);
+  unsafe(PRE, T`\AddToHook { shipout / before } {x}`);
+  unsafe(PRE, T`\AddToHookNext{ shipout / after }{x}`);
+  unsafe(PRE + T`\newcommand{\Bad}{\AddToHook { shipout / before } {x}}`, T`\Bad`);
+  unsafe(PRE + T`\newcommand{\Bad}{\AddToHookNext { shipout / background } {x}\AddToHook { shipout / before } {y}}`, T`\Bad`);
+  // paint the preamble adds stays document-wide too
+  unsafe(PRE + T`\AddToHook { shipout / background } {x}`, 'Text.');
+});
+
 test('the gate says where each block calls for paint: a call, not a definition or a comment', () => {
   const call = T`Before. \LiquidGlassBox{a} after.`;
   const late = T`\AtEndDocument{\LiquidGlassBox{end}}`;

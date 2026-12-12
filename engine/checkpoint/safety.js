@@ -114,7 +114,7 @@ const UNSAFE_BODY = [
   // (not shipout/background and shipout/foreground: they paint a page that
   // is already built, and the pages they paint wait for their exact paper,
   // ship-paint.js)
-  [/\\(?:AddToHook|AddToHookNext)\s*\{\s*shipout(?!\/(?:background|foreground)\s*\})/, 'shipout hook'],
+  [/\\(?:AddToHook|AddToHookNext)\s*\{\s*shipout(?!\s*\/\s*(?:background|foreground)\s*\})/, 'shipout hook'],
   [/\\At(?:BeginShipout(?:Next)?|EndShipout|BeginDvi|EndDvi)\b/, 'shipout hook (compatibility API)'],
   [/\\csname\s*(?:output|shipout|RawShipout)\s*\\endcsname/, 'custom \\output routine'],
   // NOT \includepdf: block-level rescue ships its foreign pages exactly
