@@ -50,6 +50,13 @@ test('duplicate labels, commands and nonnumeric fields are never injected from a
   }
 });
 
+test('an aux label without a literal definition stays with the ordinary walk', () => {
+  const table = new LabelTable();
+  table.beginHints(line, false, [{ text: String.raw`See \ref{eq:a}.\label{other}` }]);
+  assert.equal(job(table).refSnapshot['eq:a'], undefined);
+  table.finishHints(new Map());
+});
+
 test('a page reference cannot use a label number as its page', () => {
   const labelTable = new LabelTable();
   labelTable.beginHints(line);

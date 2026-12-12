@@ -20,7 +20,7 @@ export class LabelTable extends Map {
 
   // Hints are never definitions. Only literal numeric values from plain
   // labels travel from aux to TeX, and a second definition rules one out.
-  beginHints(aux, hyperref = false) {
+  beginHints(aux, hyperref = false, blocks) {
     const hints = new Map();
     for (const line of aux.split('\n')) {
       const key = /^\\newlabel\{([a-zA-Z0-9:._-]+)\}/.exec(line)?.[1];
@@ -30,6 +30,15 @@ export class LabelTable extends Map {
       const fields = /^\\newlabel\{[^{}]+\}\{\{(\d+(?:\.\d+)*)\}\{\d+\}(?:\{.*\}\{([a-zA-Z0-9:._-]*)\}\{\})?\}\r?$/.exec(line);
       const href = hyperref ? fields?.[2] : undefined;
       hints.set(key, !fields || hints.has(key) || (hyperref && !href) ? null : { value: fields[1], href });
+    }
+    // Labels written by packages and external documents need not have
+    // any resident definition. Avoid speculating on them in the first place.
+    if (blocks && hints.size) {
+      const local = new Set();
+      for (const { text } of blocks) {
+        for (const match of text.matchAll(/\\label\s*\{([^{}]+)\}/g)) local.add(match[1]);
+      }
+      for (const key of hints.keys()) if (!local.has(key)) hints.delete(key);
     }
     this.hints = hints;
     this.used = new Map();

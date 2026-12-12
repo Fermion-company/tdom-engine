@@ -50,7 +50,7 @@ export async function runUpdateTypesetPhase(engine, {
   const changedLabels = new Set();
   // Only the first walk of this open, never a retry or an edit.
   if (engine.opening?.aux && !oldBlocks.length) {
-    engine.labelTable.beginHints(engine.opening.aux, engine.geometry?.hyperref === 1);
+    engine.labelTable.beginHints(engine.opening.aux, engine.geometry?.hyperref === 1, engine.blocks);
     engine.opening.aux = null;
   }
   let typesetCount = 0;
