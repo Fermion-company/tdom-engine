@@ -4882,7 +4882,10 @@ function queueCanonicalImageSwap(div, src, paper = null, generation = null) {
     pageRect.top <= rootRect.bottom + rootRect.height * 2;
   const observerReleased = div.dataset.canonStage === src;
   if (observerReleased) delete div.dataset.canonStage;
-  if (!activeShipBatch && !nearViewport && !observerReleased && canonicalStageObserver) {
+  // Only pages in the visible transaction must finish even if the reader
+  // scrolls away. A patch can revisit any page of the same wave while
+  // those images decode.
+  if (!shipRegistration && !nearViewport && !observerReleased && canonicalStageObserver) {
     dropOpaqueCanonicalBatchPage(batchRegistration);
     canonicalStageObserver.observe(div);
     return current;
