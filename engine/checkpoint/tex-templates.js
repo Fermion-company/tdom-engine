@@ -1020,7 +1020,14 @@ export function buildIsoCompileSource({
   // \\clearpage began 35pt low on its first shipped page, and every page the
   // block filled broke that much early (tex64-internal #148).
   if (!pageTop) L.push('\\hbox to0pt{}');
-  if (strut > 0.01) L.push(`\\vskip ${strut.toFixed(4)}bp`);
+  const prime = prevLastskip?.widthSp > 0 && startsAddvspace(blockText);
+  // The entry offset already includes the previous skip. Its marked
+  // replacement below counts towards TeX's page total while a box splits,
+  // even though the harvest discards it (tex64-internal #154).
+  if (strut > 0.01) {
+    const height = strut.toFixed(4) + 'bp';
+    L.push(prime ? `\\vskip\\dimexpr${height}-${prevLastskip.widthSp}sp\\relax` : `\\vskip ${height}`);
+  }
   L.push('\\special{tdom:isostart}\\directlua{tdom_iso.started = true}');
   L.push(`\\directlua{tex.nest[0].prevdepth=${Math.round(prevPd)}}`);
   // \lastskip primer: a rescued block opening an \addvspace-emitting env
@@ -1028,7 +1035,7 @@ export function buildIsoCompileSource({
   // trailing skip, but the isostart whatsit above resets \lastskip to 0.
   // Re-establish it here (after isostart, marked with LASTSKIP_ATTR so the
   // harvest drops the primer — it is already in the previous block's galley).
-  if (prevLastskip?.widthSp > 0 && startsAddvspace(blockText)) {
+  if (prime) {
     L.push(
       `\\directlua{local g=node.new('glue') g.width=${prevLastskip.widthSp} ` +
         `g.stretch=${prevLastskip.stretchSp} g.shrink=${prevLastskip.shrinkSp} ` +

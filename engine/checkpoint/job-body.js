@@ -84,10 +84,6 @@ export function buildJobBlockBody({
     // MAXes against it. Re-establish \lastskip from the previous block's
     // exit tdom@ls (sp) so the merge is exact; the daemon marks the primer
     // and drops it from the harvest (it is already in the previous galley).
-    // Prime ONLY when this block opens with an \addvspace-emitting construct
-    // (sectioning, list/box environment, \vspace…) that MERGES against
-    // \lastskip. A plain paragraph keeps \lastskip untouched and adds its own
-    // material, so a primer there would just sit as extra height.
     const primer = buildLastskipPrimer(override ? { text } : block, idx, blocks);
     const volatilePre = ck.vstale && idx > 0 ? volatilePrelude(idx) : '';
     // changed preamble declarations first: the checkpoint may predate them

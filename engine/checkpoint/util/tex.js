@@ -7,15 +7,11 @@ function startsVertical(text) {
   return /^\s*(\\begin\s*\{|\\(chapter|section|subsection|subsubsection|vspace|vskip|clearpage|newpage|noindent)\b)/.test(text);
 }
 
-/**
- * True when a block opens with a construct that emits leading vertical space
- * via LaTeX's \addvspace (sectioning commands, list/box environments, the
- * \…skip family) — i.e. it MERGES (maxes) against \lastskip rather than
- * summing. Only such blocks want the \lastskip primer; a plain paragraph
- * keeps \lastskip and would just accrue the primer as extra height.
- */
+// A document command can open a list or box whose first \addvspace
+// merges with the preceding skip. TeX decides whether it does. The
+// marked glue is dropped from the harvest even when no merge took place.
 function startsAddvspace(text) {
-  return /^\s*(\\begin\s*\{|\\(chapter|section|subsection|subsubsection|paragraph|subparagraph)\b|\\(addvspace|vspace|smallskip|medskip|bigskip)\b)/.test(text);
+  return /^(?:\s|%[^\n]*\n)*\\[A-Za-z@]/.test(text);
 }
 
 /**
