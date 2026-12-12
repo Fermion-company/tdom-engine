@@ -77,7 +77,8 @@ export function buildJobBlockBody({
       } else if (key.startsWith('cite:')) {
         defs.push(`\\global\\@namedef{${cs}}{${val}}`);
       } else {
-        defs.push(`\\global\\@namedef{${cs}}${labelDefBody(key, val, geometry?.hyperref === 1, hrefTable?.get(key))}`);
+        const href = (hintable && labelTable.used.get(key)?.href) || hrefTable?.get(key);
+        defs.push(`\\global\\@namedef{${cs}}${labelDefBody(key, val, geometry?.hyperref === 1, href)}`);
       }
     }
     // \lastskip primer: this block is typeset on a freshly-seeded page, so

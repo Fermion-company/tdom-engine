@@ -85,3 +85,15 @@ See \ref{topic}.
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('hyperref uses five fields and checks the destination without replaying the title', () => {
+  const labelTable = new LabelTable();
+  labelTable.beginHints(line.replace('{}', '{A \\textbf{title}}'), true);
+  const { body } = buildJobBlockBody({
+    block: { id: 'p', text: String.raw`See \eqref{eq:a}.` }, idx: 0, ck: {}, labelTable, geometry: { hyperref: 1 },
+  });
+  assert.ok(body.toString().includes('{{2.1}{1}{}{equation.2.1}{}}'));
+  assert.doesNotMatch(body.toString(), /title/);
+  labelTable.set('eq:a', '2.1');
+  assert.throws(() => labelTable.finishHints(new Map([['eq:a', 1]]), new Map([['eq:a', 'other']])), /unconfirmed/);
+});

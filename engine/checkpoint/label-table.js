@@ -20,13 +20,16 @@ export class LabelTable extends Map {
 
   // Hints are never definitions. Only literal numeric values from plain
   // labels travel from aux to TeX, and a second definition rules one out.
-  beginHints(aux) {
+  beginHints(aux, hyperref = false) {
     const hints = new Map();
     for (const line of aux.split('\n')) {
       const key = /^\\newlabel\{([a-zA-Z0-9:._-]+)\}/.exec(line)?.[1];
       if (!key || key.startsWith('cite:')) continue;
-      const value = /^\\newlabel\{[^{}]+\}\{\{(\d+(?:\.\d+)*)\}\{\d+\}(?:\{\}\{[a-zA-Z0-9:._-]*\}\{\})?\}\r?$/.exec(line)?.[1];
-      hints.set(key, hints.has(key) ? undefined : value);
+      // Never copy the title (it may itself contain TeX) or page. A
+      // hyperref JOB needs the same destination the live label would give it.
+      const fields = /^\\newlabel\{[^{}]+\}\{\{(\d+(?:\.\d+)*)\}\{\d+\}(?:\{.*\}\{([a-zA-Z0-9:._-]*)\}\{\})?\}\r?$/.exec(line);
+      const href = hyperref ? fields?.[2] : undefined;
+      hints.set(key, !fields || hints.has(key) || (hyperref && !href) ? null : { value: fields[1], href });
     }
     this.hints = hints;
     this.used = new Map();
@@ -36,8 +39,8 @@ export class LabelTable extends Map {
     const value = this.get(key);
     if (value !== undefined || !this.hints) return value;
     const hint = this.hints.get(key);
-    if (hint !== undefined) this.used.set(key, hint);
-    return hint;
+    if (hint) this.used.set(key, hint);
+    return hint?.value;
   }
 
   discardHints() {
@@ -46,11 +49,14 @@ export class LabelTable extends Map {
 
   // Reboot without hints on disagreement. A definition injected by a JOB
   // lives on in its descendants even if its own paragraph is retypeset.
-  finishHints(counts) {
+  finishHints(counts, hrefs) {
     const used = this.used;
     this.discardHints();
-    for (const [key, value] of used) {
-      if (counts.get(key) !== 1 || this.get(key) !== value) throw new Error('unconfirmed opening reference');
+    for (const [key, { value, href }] of used) {
+      if (counts.get(key) !== 1 || this.get(key) !== value ||
+          (href && hrefs?.get(key) !== href)) {
+        throw new Error('unconfirmed opening reference');
+      }
     }
   }
 
