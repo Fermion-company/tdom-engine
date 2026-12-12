@@ -1890,8 +1890,10 @@ test('an \\include project keeps no aux seeds', opts, async () => {
     assert.equal(c.info().error, null);
     assert.ok(gen.passes >= 2);
     const seedDir = path.join(realpathSync(canonDir), 'aux-seeds');
-    assert.deepEqual(existsSync(seedDir) ? readdirSync(seedDir) : [], [],
-      'child aux files are outside the pass loop\'s fixpoint check');
+    for (const name of existsSync(seedDir) ? readdirSync(seedDir) : []) {
+      const stored = JSON.parse(readFileSync(path.join(seedDir, name), 'utf8'));
+      assert.equal(stored.seeds, undefined, 'child aux files are outside the pass loop\'s fixpoint check');
+    }
   } finally {
     c.dispose();
   }

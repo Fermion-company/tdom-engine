@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { CanonicalRenderer } from '../engine/checkpoint/canonical.js';
 import { LabelTable } from '../engine/checkpoint/label-table.js';
 import { buildJobBlockBody } from '../engine/checkpoint/job-body.js';
@@ -77,7 +78,7 @@ See \ref{topic}.
       const next = new CanonicalRenderer(options);
       try {
         let hints = null;
-        const placed = next.restoreProjectSeeds('main.tex', text, { onSameRoot: (aux) => { hints = aux; } });
+        const placed = next.restoreProjectSeeds('main.tex', text, { onSameInputs: (aux) => { hints = aux; } });
         assert.equal(placed, true);
         if (text === source) assert.match(hints, /\\newlabel\{topic\}/);
         else assert.equal(hints, null);
@@ -97,3 +98,59 @@ test('hyperref uses five fields and checks the destination without replaying the
   labelTable.set('eq:a', '2.1');
   assert.throws(() => labelTable.finishHints(new Map([['eq:a', 1]]), new Map([['eq:a', 'other']])), /unconfirmed/);
 });
+
+for (const kind of ['input', 'include', 'mismatch']) {
+  test(`the opening walk checks a forward reference from ${kind}`, async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tdom-open-split-'));
+    const workDir = path.join(dir, 'work');
+    const file = path.join(dir, 'main.tex');
+    const child = path.join(dir, 'part.tex');
+    const source = String.raw`\documentclass{article}
+\usepackage{hyperref}
+\begin{document}
+Marker see \ref{topic} here.
+
+\input{part}
+\end{document}`.replace('\\input', kind === 'include' ? '\\include' : '\\input');
+    writeFileSync(file, source);
+    writeFileSync(child, String.raw`\section{One \textbf{title}}\label{topic}`);
+    const options = { docDir: dir, workDir: path.join(workDir, 'canonical') };
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const first = new CanonicalRenderer(options);
+    try {
+      first.restoreProjectSeeds(file, source);
+      await first.ensure(source, 1);
+    } finally { first.dispose(); }
+    const cache = path.join(options.workDir, 'aux-seeds');
+    const saved = path.join(cache, readdirSync(cache)[0]);
+    const stored = JSON.parse(readFileSync(saved, 'utf8'));
+    assert.ok(stored.refs.inputs.some(([name]) => name.endsWith('part.tex')));
+    if (kind === 'mismatch') {
+      stored.seeds.aux = stored.seeds.aux.replace('topic}{{1}', 'topic}{{9}');
+      writeFileSync(saved, JSON.stringify(stored));
+    }
+    const seen = [];
+    const finish = LabelTable.prototype.finishHints;
+    const checked = t.mock.method(LabelTable.prototype, 'finishHints', function (...args) {
+      seen.push(this.used.get('topic')?.value);
+      return finish.apply(this, args);
+    });
+    const engine = new CheckpointEngine({ docDir: dir, workDir });
+    try {
+      await engine.open(source, file);
+      assert.equal(engine.mode, 'structured');
+      assert.deepEqual(seen, [kind === 'mismatch' ? '9' : '1']);
+      const error = checked.mock.calls[0].error;
+      if (kind === 'mismatch') assert.match(error.message, /unconfirmed opening reference/);
+      else assert.equal(error, undefined);
+      const marker = engine.blocks.find((block) => block.text.includes('Marker'));
+      assert.equal(marker.galley.tdomRefVals.topic, '1');
+      assert.equal(engine.labelTable.hints, null);
+    } finally { await engine.close(); }
+    writeFileSync(child, 'Different.');
+    const next = new CanonicalRenderer(options);
+    try {
+      next.restoreProjectSeeds(file, source, { onSameInputs: () => assert.fail('changed input') });
+    } finally { next.dispose(); }
+  });
+}

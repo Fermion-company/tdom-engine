@@ -266,7 +266,7 @@ export class CheckpointEngine {
     const reserved = this.srcRev + 1;
     this.canonical.restoreProjectSeeds(file, source, {
       place: canonicalBaseline && projectSeeds,
-      onSameRoot: process.env.TDOM_OPEN_REFS !== '0' ? (aux) => { opening.aux = aux; } : null,
+      onSameInputs: process.env.TDOM_OPEN_REFS !== '0' ? (aux) => { opening.aux = aux; } : null,
     });
     // (it starts before the gate has read the source: ship-paint.lua)
     this.canonical.shipPaintWatch = true;

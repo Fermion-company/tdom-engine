@@ -19,7 +19,7 @@
 //   - a failed compile (mid-typing syntax errors) keeps the last good
 //     canonical result on screen and reports the TeX error.
 
-import { includedAuxOf, pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
+import { auxWithIncluded, includedAuxOf, pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
 import { projectIndexCommand } from './index-tool.js';
 import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
@@ -861,7 +861,7 @@ export class CanonicalRenderer {
    * binds the project, for an open that adopts a Build generation and its
    * own seeds or restarts its aux on purpose.
    */
-  restoreProjectSeeds(mainFile, source, { place = true, onSameRoot } = {}) {
+  restoreProjectSeeds(mainFile, source, { place = true, onSameInputs } = {}) {
     this.projectSeedKey = typeof mainFile === 'string' && mainFile
       ? createHash('sha256').update(`${this.docDir}\0${path.resolve(this.docDir, mainFile)}`).digest('hex').slice(0, 32)
       : null;
@@ -876,13 +876,21 @@ export class CanonicalRenderer {
     } catch {
       return false;
     }
-    const seeds = stored?.version === PROJECT_SEED_VERSION && stored.seeds && typeof stored.seeds === 'object'
-      ? stored.seeds : null;
-    if (!seeds || typeof seeds.aux !== 'string') return false;
+    if (stored?.version !== PROJECT_SEED_VERSION) return false;
+    const { seeds, refs } = stored;
     // Package code writes the aux (biblatex's \abx@aux@..., hyperref's
     // five-field \newlabel): an aux from another preamble can stop the run
     // under -halt-on-error. Only the preamble the seeds were made by.
     if (stored.preamble !== preambleHash(source)) return false;
+    // A preamble match is enough for another compile. The resident walk
+    // additionally needs the same root and every recorded project input.
+    const aux = seeds?.aux ?? refs?.labels;
+    if (onSameInputs && typeof aux === 'string' && Buffer.byteLength(aux) <= PROJECT_SEED_MAX_BYTES &&
+        refs?.root === this.#rootDigest(source) && Array.isArray(refs.inputs) && refs.inputs.length <= MAX_FLS_INPUTS &&
+        refs.inputs.every((entry) => Array.isArray(entry) && typeof entry[0] === 'string' &&
+          isPathInside(this.docDir, entry[0]) && typeof entry[1] === 'string' &&
+          this.#effectiveInputHash(entry[0]) === entry[1])) onSameInputs(aux);
+    if (typeof seeds?.aux !== 'string') return false;
     let bytes = 0;
     for (const ext of BUILD_SEED_EXTENSIONS) {
       if (seeds[ext] === undefined) continue;
@@ -892,7 +900,6 @@ export class CanonicalRenderer {
     if (bytes > PROJECT_SEED_MAX_BYTES) return false;
     this.#seedBuildAuxFiles(seeds);
     this.projectSeedsPlaced = true;
-    if (onSameRoot && stored.singleRoot === this.#rootDigest(source)) onSameRoot(seeds.aux);
     return true;
   }
 
@@ -901,19 +908,22 @@ export class CanonicalRenderer {
     try { rmSync(path.join(this.workDir, PROJECT_SEED_DIR, `${this.projectSeedKey}.json`), { force: true }); } catch { /* best effort */ }
   }
 
-  #persistProjectSeeds(seedFiles, source, inputManifest) {
+  #persistProjectSeeds({ seedFiles, inputManifest, rootDigest, includedAux }, source) {
     if (!this.projectSeedKey || process.env.TDOM_CANON_PROJECT_SEEDS === '0') return;
     // \include writes one aux per child, which canon.aux only \@input's and
     // the pass loop's aux-family check does not hash: a restored canon.aux
     // could read stale (or another project's) child aux files and stop after
     // one pass. Such projects keep the fixpoint from nothing.
-    let childAux = true;
+    let outputs;
     try {
       const files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir);
-      childAux = !files || [...files.outputs].some((file) =>
-        file.endsWith('.aux') && path.resolve(file) !== path.join(this.workDir, 'canon.aux'));
+      outputs = files?.outputs;
     } catch { /* no recorder: treat as unknown */ }
-    if (childAux) {
+    const childAux = !outputs || [...outputs].some((file) =>
+      file.endsWith('.aux') && path.resolve(file) !== path.join(this.workDir, 'canon.aux'));
+    const refs = inputManifest && process.env.TDOM_OPEN_REFS !== '0'
+      ? { root: rootDigest, inputs: [...inputManifest] } : undefined;
+    if (childAux && !refs) {
       this.#dropProjectSeeds();
       return;
     }
@@ -930,10 +940,16 @@ export class CanonicalRenderer {
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       mkdirSync(dir, { recursive: true });
-      // A preamble match is enough for a fresh compile. Only an unchanged
-      // root without other recorded project inputs may hint a resident JOB.
-      const singleRoot = inputManifest?.size === 0 ? this.#rootDigest(source) : undefined;
-      writeFileSync(tmp, JSON.stringify({ version: PROJECT_SEED_VERSION, preamble: preambleHash(source), singleRoot, seeds }), 'utf8');
+      // For \include save only label records for the resident, never
+      // anything a later canonical pass could install as canon.aux.
+      if (childAux) {
+        const aux = auxWithIncluded(seeds.aux, (name) =>
+          outputs?.has(path.join(this.workDir, name)) ? includedAux[name] : null);
+        refs.labels = aux.split('\n').filter((line) => line.startsWith('\\newlabel{')).join('\n');
+      }
+      const stored = { version: PROJECT_SEED_VERSION, preamble: preambleHash(source), refs,
+        seeds: childAux ? undefined : seeds };
+      writeFileSync(tmp, JSON.stringify(stored), 'utf8');
       renameSync(tmp, file);
       const names = readdirSync(dir).filter((name) => name.endsWith('.json'));
       if (names.length > PROJECT_SEED_MAX_FILES) {
@@ -2242,7 +2258,7 @@ export class CanonicalRenderer {
     }
     this.#registerGeneration(generation, { promote: !obsolete });
     this.#captureSyncSources(generation, source, compileStartedAt);
-    if (!obsolete) this.#persistProjectSeeds(seedFiles, source, inputManifest);
+    if (!obsolete) this.#persistProjectSeeds(generation, source);
     // Keep PDF import/open off the typing path. This intentionally does not
     // await: canonical pixels are already committed and the index is merely
     // an optional fast-proof accelerator.
