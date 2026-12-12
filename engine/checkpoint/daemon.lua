@@ -1038,6 +1038,35 @@ function tdom_newpage_geometry()
   tdom_num('newpageDepthCorrection', body:find(correction, 1, true) and 1 or 0)
 end
 
+-- Read the active outputbox plug without running the output routine. The
+-- kernel puts a full \vfil at the indicated join; LuaTeX-ja instead moves
+-- \@textbottom to the footnotes, leaving \newpage's own fill in place.
+function tdom_column_geometry(legacy)
+  local name = token.get_macro('l__socket_build/column/outputbox_plug_str')
+  local plug = name and token.get_macro('__socket_build/column/outputbox_plug_' .. name .. ':w')
+  local body = (plug or ''):gsub('%s+', '')
+  local notes = body:find([[\@outputbox@appendfootnotes]], 1, true)
+  local floats = body:find([[\@outputbox@attachfloats]], 1, true)
+  local fil = body:find([[\@outputbox@appendfil]], 1, true)
+  local bottom = body:find([[\@outputbox@append{\@textbottom}\let\@textbottom\relax]], 1, true)
+  local saved = body:find([[\@outputbox@reinsertbskip]], 1, true)
+  local move = notes and bottom and bottom < notes
+  -- Keep the builder's .0001fil for ordinary raggedbottom. Reading it
+  -- back rounded to sp would also move lines on title pages with \vfil.
+  if move and (token.get_macro('@textbottom') or ''):gsub('%s+', '') ~= [[\vskip\z@\@plus.0001fil]] then
+    tex.sprint([[\TDOMmeasurebottom]])
+  end
+  local fixed = move or (notes and fil and fil < notes)
+  tdom_num('fnfixbottom', fixed and 1 or legacy)
+  if not (notes and floats) then return end
+  tdom_num('bottomFloatsFirst', floats < notes and 1 or 0)
+  if fil then
+    tdom_geo_text('columnSpace', fil < math.min(notes, floats) and 'before' or 'between')
+  elseif saved and saved > math.max(notes, floats) then
+    tdom_geo_text('columnSpace', 'after')
+  end
+end
+
 -- full glue parameters: natural, stretch, shrink + orders (driver sends the
 -- components via \gluestretch etc. so nothing is approximated)
 function tdom_glue(name, w, st, sh, sto, sho)

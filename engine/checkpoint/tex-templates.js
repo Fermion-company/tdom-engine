@@ -445,17 +445,16 @@ export function buildDriverSource({
   L.push('\\directlua{tdom_num(\'footinsfactor\',\\number\\count\\footins)}');
   L.push('\\directlua{tdom_dim(\'atmaxdepth\',\\number\\dimexpr\\@maxdepth\\relax)}');
   L.push('\\directlua{tdom_newpage_geometry()}');
-  // \raggedbottom leaves \@textbottom = \vskip\z@\@plus.0001fil; flushbottom
-  // keeps it \relax — the page builder needs to know which world it's in
+  // \raggedbottom uses .0001fil; \flushbottom can leave finite stretch
+  // (ltjsarticle) or no glue at all. Measure the skip the plug moves.
   L.push('\\ifx\\@textbottom\\relax\\directlua{tdom_num(\'raggedbottom\',0)}' +
     '\\else\\directlua{tdom_num(\'raggedbottom\',1)}\\fi');
-  // LuaTeX-ja's \\fnfixbottom (the jsclasses set it): footnotes stand at
-  // the foot of the text area, the raggedbottom fill above them (lltjcore.sty
-  // patches \\@makecol)
-  // (in a group: \\csname leaves an undefined name \\relax, which the
-  // group's end takes back)
-  L.push("\\begingroup\\expandafter\\expandafter\\expandafter\\endgroup\\expandafter\\ifx\\csname iffnfixbottom\\endcsname\\iftrue" +
-    "\\directlua{tdom_num('fnfixbottom',1)}\\else\\directlua{tdom_num('fnfixbottom',0)}\\fi");
+  L.push('\\begingroup\\def\\TDOMmeasurebottom{\\setbox0=\\vbox{\\@textbottom\\relax' +
+    glueParam('textbottom', '\\lastskip') + '}}');
+  // Older LuaTeX-ja patches \@makecol directly. Keep an undefined
+  // \iffnfixbottom local to the probe on classes without the switch.
+  L.push("\\expandafter\\ifx\\csname iffnfixbottom\\endcsname\\iftrue" +
+    "\\directlua{tdom_column_geometry(1)}\\else\\directlua{tdom_column_geometry(0)}\\fi\\endgroup");
   L.push("\\if@twoside\\directlua{tdom_num('twoside',1)}\\else\\directlua{tdom_num('twoside',0)}\\fi");
   L.push("\\if@twocolumn\\directlua{tdom_num('twocolumn',1)}\\else\\directlua{tdom_num('twocolumn',0)}\\fi");
   // hyperref changes the \r@… label format to five groups — the injection

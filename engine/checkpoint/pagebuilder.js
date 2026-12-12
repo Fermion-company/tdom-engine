@@ -30,6 +30,7 @@ const EJECT = -10000;
 const SP_PER_BP = 65781.76;
 const sp = bp => Math.round(bp * SP_PER_BP);
 const FIL = 65536 / SP_PER_BP; // 1fil in bp units (the stream's bp scale)
+const RAGGED_BOTTOM = { w: 0, st: 0.0001 * FIL, sto: 2, sh: 0, sho: 0 };
 const ORDERS = 5; // LuaTeX glue orders: normal, fi, fil, fill, filll
 
 // TeX's badness function (tex.web §108), computed in scaled points.
@@ -1235,31 +1236,49 @@ class PageBuilder {
       }
       // ins entries occupy no space in the text body
     }
+    const space = this.geo.columnSpace;
+    const moveBottom = this.fnfixbottom && !space && feet.length > 0;
+    const textBottom = this.geo.textbottom ?? RAGGED_BOTTOM;
     // -- footnotes (\@makecol): \vskip\skip\footins, \footnoterule, inserts
+    const notes = [];
     if (feet.length) {
-      // (LuaTeX-ja \fnfixbottom: \vskip\z@\@plus.0001fil before \skip\footins,
-      // and no \@textbottom below the footnotes, lltjcore.sty)
-      if (this.fnfixbottom) g.push({ kind: 'glue', spec: { w: 0, st: 0.0001 * FIL, sto: 2, sh: 0, sho: 0 } });
-      g.push({ kind: 'glue', spec: this.footskip });
+      if (moveBottom) notes.push({ kind: 'glue', spec: textBottom });
+      notes.push({ kind: 'glue', spec: this.footskip });
       if (this.footruleUnit) {
         for (const it of this.footruleUnit) {
-          if (it.kind === 'glue') g.push({ kind: 'glue', spec: it.spec });
-          else g.push({ kind: 'unit', u: it.u });
+          if (it.kind === 'glue') notes.push({ kind: 'glue', spec: it.spec });
+          else notes.push({ kind: 'unit', u: it.u });
         }
       }
       for (const fe of feet) {
         // insert contents are spliced verbatim (no interline glue between
         // insertions — footnote struts carry the spacing, like TeX)
-        g.push({ kind: 'mini', units: fe.e.units, height: fe.e.hc, d: fe.e.d ?? 0 });
+        notes.push({ kind: 'mini', units: fe.e.units, height: fe.e.hc, d: fe.e.d ?? 0 });
       }
     }
+    const floats = [];
     // -- bottom floats (\@cflb): textfloatsep + [box + floatsep]… -floatsep
     if (botlist.length) {
-      g.push({ kind: 'glue', spec: this.textfloatsep });
+      floats.push({ kind: 'glue', spec: this.textfloatsep });
       for (let i = 0; i < botlist.length; i++) {
-        g.push({ kind: 'float', f: botlist[i] });
-        if (i < botlist.length - 1) g.push({ kind: 'glue', spec: this.floatsep });
+        floats.push({ kind: 'float', f: botlist[i] });
+        if (i < botlist.length - 1) floats.push({ kind: 'glue', spec: this.floatsep });
       }
+    }
+
+    // \@outputbox@removebskip takes off a final infinite skip (e.g.
+    // \newpage). The kernel plugs replace it with \vfil before the
+    // material they pin, or reinsert it after the unpinned material.
+    if (feet.length || botlist.length) {
+      const first = this.geo.bottomFloatsFirst ? floats : notes;
+      const second = this.geo.bottomFloatsFirst ? notes : floats;
+      const saved = space && g.at(-1)?.spec?.sto > 0 ? g.pop() : null;
+      const between = space === 'between' && second.length > 0;
+      if (space === 'before') g.push({ kind: 'glue', spec: { ...G0, st: FIL, sto: 2 } });
+      g.push(...first);
+      if (between) g.push({ kind: 'glue', spec: { ...G0, st: FIL, sto: 2 } });
+      g.push(...second);
+      if (saved && space !== 'before' && !between) g.push(saved);
     }
     // -- \@makecol's final packaging: \dimen@=\dp\@outputbox …
     //    \vskip-\dimen@ cancels the trailing depth before \@textbottom
@@ -1294,8 +1313,8 @@ class PageBuilder {
     }
     // -- \@textbottom (raggedbottom: \vskip 0pt plus .0001fil — LuaTeX
     //    order 2, sharing an order with any \newpage/\vfil on the page)
-    if (this.raggedbottom && !(this.fnfixbottom && feet.length)) {
-      g.push({ kind: 'glue', spec: { w: 0, st: 0.0001 * FIL, sto: 2, sh: 0, sho: 0 } });
+    if (this.raggedbottom && !moveBottom) {
+      g.push({ kind: 'glue', spec: textBottom });
     }
     this.#layoutAndPush(g, packingHeight);
   }
