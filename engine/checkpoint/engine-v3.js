@@ -111,7 +111,7 @@ import {
   onCanonicalResult as onCanonicalResultHelper,
   cropCanonicalChunks as cropCanonicalChunksHelper,
   queueCanonicalFurniture, furnitureLanded, recutCanonicalFurniture, pruneFurniture, bandShown, bandKept, entryShown, printReading, startProved,
-  readEarlierPaper,
+  readEarlierPaper, keepEarlierPaper,
   bindSettledFurniture, bindingDue, provisionalFolio, bandsApart, furnitureSourceKey,
   pumpCanonicalFurniture, placementVerified,
   verifyAgainstCanonical as verifyAgainstCanonicalHelper,
@@ -3424,6 +3424,8 @@ export class CheckpointEngine {
     return {
       asyncRepaginate: () => this.#asyncRepaginate(),
       waitForIdle: (wanted) => this.#waitForFurnitureIdle(wanted),
+      // (the bands of an earlier paper: canonical-arrival.js keepEarlierPaper)
+      waitBetween: (wanted) => this.#waitForFurnitureIdle(wanted, { between: true }),
     };
   }
 
@@ -4269,6 +4271,7 @@ export class CheckpointEngine {
       this.#asyncRepaginate();
     } };
     readEarlierPaper(this, binding.asyncRepaginate);
+    void keepEarlierPaper(this, binding)?.catch(failed);
     if (!this.updating && !this.#bodyBusy() && !this.canonical.running) {
       const noted = noteSpecs(this.pages);
       pruneFurniture(this);
@@ -4330,6 +4333,7 @@ export class CheckpointEngine {
         furnitureLanded(this, noted, made);
         bindSettledFurniture(this, binding);
         readEarlierPaper(this, binding.asyncRepaginate);
+        void keepEarlierPaper(this, binding)?.catch(failed);
         queueCanonicalFurniture(this, this.canonical.info(), helpers).catch(failed);
         // (a page whose drawn head or foot shows no band: the current
         // source's furniture, rendered: furniture-render.js)

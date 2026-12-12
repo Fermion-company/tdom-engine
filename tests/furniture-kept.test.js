@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { furnitureChoice, hfBandChunkKey, hfRenderChunkKey } from '../engine/checkpoint/display-list.js';
-import { bandKept, bandShown, geometryKey } from '../engine/checkpoint/canonical-arrival.js';
+import { bandKept, bandShown, cutWanted, geometryKey, keepEarlierPaper } from '../engine/checkpoint/canonical-arrival.js';
 import { rootKey } from '../engine/checkpoint/header-scheduler.js';
 
 const geo = { oddsidemargin: 0, topmargin: 0, headheight: 12, headsep: 25, textheight: 600, textwidth: 400, footskip: 30,
@@ -137,4 +137,58 @@ test('a furniture render\'s band stays under the same conditions', () => {
     spec: { page: 2, folio: 2, fmt: 'arabic', style: 'fancy', lmark: 'Old title', rmark: '', fl: '' } };
   assert.equal(bandKept(engine, engine.pages[1], { rec }), true);
   assert.equal(bandKept(engineWith({}, { rootBoots: 2 }), engine.pages[1], { rec }), false);
+});
+
+// keepEarlierPaper: the first exact paper of a document typed in before it landed.
+function typedPast(more = {}, info = {}) {
+  const engine = engineWith({}, more);
+  const pumped = [];
+  engine.canonical = {
+    ...engine.canonical,
+    info: () => ({ id: 3, rev: 2, pageCount: 2, papers: [1, 2, 3].map(() => ({ w: geo.paperwidth, h: geo.paperheight })), ...info }),
+    inputEpoch: 1, generationCertificate: () => ({ inputEpoch: 1 }),
+    buildLease: null, pageSVG: async (n) => { pumped.push(n); return null; },
+  };
+  engine.chunks.furnitureGenerations = new Map();
+  return { engine, pumped };
+}
+const helpers = { asyncRepaginate: () => {}, waitForIdle: async () => true, waitBetween: async () => true };
+
+test('the paper of a revision the typing has passed is taken for the sheets nothing describes, while no generation is bound', async () => {
+  const { engine, pumped } = typedPast();
+  await keepEarlierPaper(engine, helpers);
+  assert.equal(engine.hfCanon?.id, 3);
+  assert.equal(engine.hfCanon.loose, true);
+  assert.deepEqual([...engine.hfCanon.binding.pages.keys()], [1, 2]);
+  assert.deepEqual(pumped.sort(), [1, 2], 'its pages are asked for: no entry describes the sheets yet');
+  const rec = engine.hfCanon.binding.pages.get(2);
+  assert.equal(cutWanted(engine, rec, engine.pages[1]), true);
+  assert.equal(bandShown(engine, engine.pages[1], { rec }, 'h'), false, 'nothing proves it');
+  assert.equal(bandKept(engine, engine.pages[1], { rec }), true);
+  engine.hf = new Map([[2, { h: box('Head'), f: box('2') }]]);
+  assert.equal(cutWanted(engine, rec, engine.pages[1]), false, 'runs describe the sheet: its band is not cut');
+  engine.hf = new Map([[2, { h: [], f: [], hg: 1 }]]);
+  assert.equal(cutWanted(engine, rec, engine.pages[1]), true, 'a head that draws: it is');
+});
+
+test('it is not taken where it is not this document\'s last exact paper', async () => {
+  const taken = async (more, info) => {
+    const { engine } = typedPast(more, info);
+    await keepEarlierPaper(engine, helpers);
+    return !!engine.hfCanon;
+  };
+  assert.equal(await taken(), true);
+  assert.equal(await taken({}, { rev: 9 }), false, 'the source the engine holds: it binds (F3)');
+  assert.equal(await taken({ hfPaperAfter: 2 }), false, 'a paper from before this opening, preamble or root');
+  assert.equal(await taken({}, { pageCount: 3 }), false, 'another page count');
+  assert.equal(await taken({}, { papers: [1, 2].map(() => ({ w: geo.paperwidth, h: 700 })) }), false, 'another paper size');
+  assert.equal(await taken({}, { error: 'failed' }), false);
+  assert.equal(await taken({ hfBindings: new Map([[1, {}]]) }), false, 'a generation is bound: its bands are the last proved ones');
+  assert.equal(await taken({ opening: { rev: 9 } }), false);
+  assert.equal(await taken({ updating: true }), false);
+  assert.equal(await taken({ previewPolicy: 'canonical' }), false);
+  const stale = typedPast();
+  stale.engine.canonical.generationCertificate = () => ({ inputEpoch: 0 });
+  await keepEarlierPaper(stale.engine, helpers);
+  assert.equal(stale.engine.hfCanon ?? null, null, 'a project input changed since it was compiled');
 });

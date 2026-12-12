@@ -678,6 +678,43 @@ export function readEarlierPaper(engine, repaint = () => {}) {
   void startReading(engine, paper, engine.hf, geo).finally(() => { earlier.done = true; });
 }
 
+/**
+ * The paper of an earlier revision, for the slots nothing proves (bandKept).
+ * A document typed in before its first canonical lands gets that generation
+ * for a revision it has passed, and nothing binds to it (F3). Its pages are
+ * still the last exact pages this document has: while no generation is
+ * bound at all, its bands are cut for the sheets whose head or foot no runs
+ * can stand in for, each on its own page number, under the conditions
+ * readEarlierPaper reads it by (this document, preamble and root, the
+ * project inputs as they are, the paper size and page count the layout
+ * has). Each record carries the sheet's spec as the layout has it now: what
+ * the band is compared with afterwards (bandKept). The first generation that
+ * binds takes the queue and replaces them.
+ */
+export function keepEarlierPaper(engine, helpers) {
+  const canonical = engine.canonical;
+  const info = canonical?.info?.();
+  if (!info?.id || info.error || !(info.rev < engine.srcRev) || !(info.rev > (engine.hfPaperAfter ?? Infinity))) return;
+  if (engine.closed || engine.opening || engine.updating || engine.mode !== 'structured' ||
+      engine.previewPolicy !== 'structured' || engine.tateExact) return;
+  if (engine.hfBindings?.size || engine.hfCanon?.id === info.id) return;
+  if (canonical.generationCertificate?.(info.id)?.inputEpoch !== canonical.inputEpoch) return;
+  const geo = engine.geometry;
+  if (!geo || engine.pages.length !== info.pageCount || canonicalGeometryMismatchReasons(geo, info).length) return;
+  const noted = helpers.noteSpecs?.(engine.pages) ?? engine.currentSpecs;
+  if (noted?.pages !== engine.pages) return;
+  const gen = { id: info.id, rev: info.rev, root: rootKey(engine), loose: true, srcLength: -1, srcHash: null, filled: true };
+  const binding = { gen, pages: new Map(), layout: noted.pages, loose: true };
+  const geometry = geometryKey(geo);
+  for (const page of engine.pages) {
+    binding.pages.set(page.number, { gen, n: page.number, geometry, spec: noted.specs[page.number - 1] ?? null, loose: true });
+  }
+  engine.hfCanon = { id: info.id, binding, tries: new Map(), retry: new Set(), loose: true };
+  armRetry(engine, helpers);
+  pruneFurniture(engine);
+  return pumpCanonicalFurniture(engine, helpers);
+}
+
 /** The reading that stands for the root and geometry the engine has now. */
 export function printReading(engine) {
   const print = engine.hfPrint;
@@ -1389,6 +1426,9 @@ function canonicalCurrent(engine, c) {
 export function cutWanted(engine, rec, page) {
   if (!page) return false;
   const entry = engine.hf?.get(rec.n);
+  // (an earlier paper kept for the slots nothing proves, keepEarlierPaper:
+  // a sheet that draws, or one no entry describes yet)
+  if (rec.loose) return (!entry || !!(entry.hg || entry.fg)) && bandKept(engine, page, { rec });
   if (rec.graphic ?? !!(entry?.hg || entry?.fg)) return bandShown(engine, page, { rec }, 'h') || bandShown(engine, page, { rec }, 'f');
   // (a page whose own text the job cannot number shows its source's bands, F7)
   if (rec.n >= folioUnknownFrom(engine) && !emptyEntry(entry)) return sameSource(engine, rec.gen) && bandShown(engine, page, { rec });
@@ -1432,19 +1472,23 @@ export async function pumpCanonicalFurniture(engine, helpers) {
   }
 }
 
-async function cutCanonicalBands(engine, { asyncRepaginate, waitForIdle = async () => true }) {
+async function cutCanonicalBands(engine, { asyncRepaginate, waitForIdle = async () => true, waitBetween = waitForIdle }) {
   for (;;) {
     const c = engine.hfCanon;
     if (!canonicalCurrent(engine, c)) return;
     const slice = bandsWanted(engine, c).slice(0, CANON_BAND_SLICE);
     if (!slice.length) return;
     const staged = new Map();
+    // (an earlier paper's bands are wanted while the typing goes on: its
+    // conversions take the gaps the header job's steps take, and do not wait
+    // for the compile that will replace them)
+    const idle = c.loose ? waitBetween : waitForIdle;
     for (const n of slice) {
       // (Build goes first: the cut waits for its lease at a page boundary
       // and goes on with the same queue; 301 conversions ran under a held
       // lease, audit/scratch r7 queue-lease)
       while (engine.canonical.buildLease && !engine.closed) await engine.canonical.waitForBuildLease();
-      if (!(await waitForIdle(() => canonicalCurrent(engine, c)))) break;
+      if (!(await idle(() => canonicalCurrent(engine, c)))) break;
       const svg = await engine.canonical.pageSVG(n, c.id).catch(() => null);
       if (!canonicalCurrent(engine, c)) break;
       if (!svg) {
