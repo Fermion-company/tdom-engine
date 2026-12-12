@@ -57,6 +57,11 @@ function hasInputChanges(changes) {
   return !!changes && (changes.unknown || changes.changed?.length || changes.removed?.length);
 }
 
+function singleChapterEdit(engine, changes) {
+  return engine.shipping?.rootOnly && changes?.changed?.length === 1 &&
+    !changes.unknown && !changes.removed?.length;
+}
+
 function chainReady(engine) {
   const ship = engine.shipping;
   return !!ship && !engine.shipBooting && engine.shipBootedFor === engine.preHash &&
@@ -82,7 +87,12 @@ export function residentSufficient(engine, pageCount = engine.pages?.length) {
  * the same gate web/app.js applies before it asks for canonical pixels.
  */
 export function residentPaintable(engine, pages, patches, projectInputChanges) {
-  if (!shipCatchupMs() || hasInputChanges(projectInputChanges)) return false;
+  if (!shipCatchupMs()) return false;
+  // From the root every key rereads the whole chapter. Leave the mirror
+  // alone while the resident can show the burst. At flush, resume checks
+  // all dependency hashes against the original snapshot, including any
+  // other file edited since the first key.
+  if (hasInputChanges(projectInputChanges) && !singleChapterEdit(engine, projectInputChanges)) return false;
   if (!chainReady(engine) || !residentSufficient(engine, pages.length)) return false;
   return patches.every((patch) => patch.type !== 'replace-page' || displayListPaintable(patch.displayList));
 }
@@ -115,7 +125,9 @@ export const shipYieldMinMs = () => envMs('TDOM_SHIP_YIELD_MIN_MS', DEFAULT_YIEL
 /** A long canonical compile is running or queued (it covers the newest source). */
 function canonicalBusy(engine) {
   const info = engine.canonical?.info?.();
-  return !!info?.inFlight && Number(info.ms) >= shipYieldMinMs();
+  // The root-only replay is the only work pulling the chapter forward
+  // while the compile is merely queued for the end of the idle period.
+  return !!(engine.shipping?.rootOnly ? info?.compiling : info?.inFlight) && Number(info.ms) >= shipYieldMinMs();
 }
 
 export function flushDeferredShipUpdate(engine, run, { yieldToCanonical = false } = {}) {
@@ -128,6 +140,9 @@ export function flushDeferredShipUpdate(engine, run, { yieldToCanonical = false 
   // still the newest source; immediateShipUpdate supersedes it in the same
   // tick otherwise.
   if (!pending || pending.srcRev !== engine.srcRev) return false;
+  // An update can already be replacing the include cache for the next
+  // revision. Let that update supply its own inputs.
+  if (engine.updating && singleChapterEdit(engine, pending.projectInputChanges)) return false;
   // tex64-internal #92: the catch-up only upgrades pages the viewer already
   // painted, and the canonical compile of the same source will do that too.
   // On a long document, replaying it beside that compile ran two
@@ -159,6 +174,15 @@ export function immediateShipUpdate(engine, text, projectInputChanges, run) {
   // current srcRev it is bound to never reaches the renderer.
   if (pending && !engine.shipping?.replayableFrom?.(text)) {
     run(pending.text, pending.projectInputChanges);
+  }
+  // A blocked patch can be on a different page from the typed line.
+  // Return the resident patches before copying the chapter mirror, even
+  // when the replay needs to start on the very next turn.
+  if (singleChapterEdit(engine, projectInputChanges) && chainReady(engine)) {
+    engine.shipDeferred = { text, projectInputChanges, srcRev: engine.srcRev };
+    engine.shipDeferTimer = setTimeout(() => flushDeferredShipUpdate(engine, run), 0);
+    engine.shipDeferTimer.unref?.();
+    return;
   }
   run(text, projectInputChanges);
 }

@@ -23,6 +23,7 @@ export function sharedCheckpointBudget({
   maxCheckpoints,
   checkpoints,
   shippingEnabled,
+  shippingRootOnly = false,
   currentJob = null,
   activeResidentRenders = new Map(),
 }) {
@@ -33,8 +34,9 @@ export function sharedCheckpointBudget({
   const total = base * 2;
   // The chain stands on three processes of its own whatever the resident
   // layer does: its root, the boundary the running replay started from and
-  // the one left before the edit. The resident layer plans without those.
-  const shippingRoles = shippingEnabled ? Math.min(3, base) : 0;
+  // the one left before the edit. A chain that always starts from the
+  // root has no other boundaries to reserve.
+  const shippingRoles = shippingEnabled ? Math.min(shippingRootOnly ? 1 : 3, base) : 0;
   const shippingFeeder = shippingEnabled ? 1 : 0;
   const materializedJob = currentJob?.pid &&
     [...checkpoints.values()].some(peer => peer.pid === currentJob.pid);
@@ -54,7 +56,7 @@ export function sharedCheckpointBudget({
   // resident layer takes a slot back by filling it: the chain trims to
   // this limit after every resident cap (ShippingChain#trimCheckpoints).
   const shippingLimit = shippingEnabled
-    ? Math.max(1, total - residentLogical - shippingFeeder)
+    ? shippingRootOnly ? 1 : Math.max(1, total - residentLogical - shippingFeeder)
     : 0;
   return { residentLimit, shippingLimit, residentReservations };
 }

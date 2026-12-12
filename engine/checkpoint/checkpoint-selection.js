@@ -49,12 +49,12 @@ function tailCheckpoints(blocks, limit) {
  * live) never reach it. Fewer checkpoints only lengthen the replay towards a
  * caret that moved far away.
  */
-export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), fraction = null } = {}) {
+export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), fraction = null, minimum = 3 } = {}) {
   const live = Number(heapFloorKb) * 1024;
   if (!(live > 0)) return Infinity;
   const share = Number(fraction ?? process.env.TDOM_CHECKPOINT_MEMORY_FRACTION ?? 0.25);
   if (!(share > 0)) return Infinity;
-  return Math.max(3, Math.floor((Number(totalBytes) * share) / live));
+  return Math.max(minimum, Math.floor((Number(totalBytes) * share) / live));
 }
 
 /** The memory one more checkpoint may take from the machine (KB). A fork

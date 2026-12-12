@@ -648,7 +648,7 @@ export function makeShippingChain(engine, queueShipBoot) {
   return chain;
 }
 
-export async function bootShipping(engine, { makeShipping, paginateNow, computeToc, shipUpdate }) {
+export async function bootShipping(engine, { rootOnly = false, makeShipping, paginateNow, computeToc, shipUpdate }) {
   if (!engine.shipping || engine.mode !== 'structured' || engine.shipBooting || engine.closed) return;
   engine.shipBooting = true;
   // shipUpdate only populates this while shipBooting is true. Reset it
@@ -721,6 +721,7 @@ export async function bootShipping(engine, { makeShipping, paginateNow, computeT
     const attempt = beginShippingAttempt(engine, chain, snapshot);
     begun = { chain, attempt };
     await engine.shipping.open(inputState.source, {
+      rootOnly,
       labelSeed,
       contents: toc.contents,
       seedFiles,

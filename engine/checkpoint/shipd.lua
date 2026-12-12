@@ -56,7 +56,8 @@ local function connect(role, idx)
   send('SHELLO ' .. role .. ' ' .. idx .. ' ' .. fk.getpid() .. ' ' .. GEN .. '\n')
 end
 
-function tdom_ship_boot(port, workdir, private_pdf)
+function tdom_ship_boot(port, workdir, private_pdf, stride)
+  REPLAY_STRIDE = stride or 1
   PORT = port
   WORKDIR = workdir
   PRIVATE_PDF = tonumber(private_pdf) == 1

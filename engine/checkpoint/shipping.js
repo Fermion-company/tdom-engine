@@ -27,6 +27,7 @@ import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
+import { documentBodyRange } from './subfile.js';
 import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
 import {
@@ -277,7 +278,8 @@ function endsInsideBracketArgument(text) {
 
 // A reader whose file the text does not name: \openin, a test for a file, an
 // \input built with \csname.
-const UNRESOLVED_READER = /\\(?:openin|read|InputIfFileExists|IfFileExists)\b|\\csname\s*(?:input|include)\b/;
+const IMPORT_READER = /\\(?:subfileinclude|(?:sub)?(?:import|inputfrom|includefrom))\b/;
+const UNRESOLVED_READER = /\\(?:openin|read|InputIfFileExists|IfFileExists)\b|\\csname\s*(?:input|include|subfile)\b/;
 
 /** Whether `text` reads no other file, as far as its own text tells. */
 export const readsNoFile = (text) => !UNRESOLVED_READER.test(text) && !/\\(?:input|include|subfile)\b/.test(text);
@@ -1956,11 +1958,15 @@ export class ShippingChain {
     const reads = after.reads ?? [];
     const oldReads = before.reads ?? [];
     if (reads.length !== 1 || oldReads.length !== 1) return null;
-    const direct = (command) => command === 'input' || command === 'include';
+    // A root \subfile runs the whole group, including its import path,
+    // again. A reader inside that group need not resolve from the root.
+    const subfile = reads[0].command === 'subfile' && reads[0].depth === 0;
+    const direct = (command) => command === 'input' || command === 'include' ||
+      (subfile && command === 'subfile');
     // The read in the root's own text that leads to the changed file: the
     // file's own when the root reads it, the chapter's when the file is one
     // the chapter reads (a section file, at any depth). Every file on the
-    // way is read once, by a literal \input or \include, inside that one
+    // way is read once, by a literal command, inside that one
     // unit of the root: the unit is replayed whole, with all it reads.
     const fromRoot = (state, entry) => {
       const byActual = new Map(state.dependencies.map((dependency) => [dependency.actualPath, dependency]));
@@ -1983,7 +1989,7 @@ export class ShippingChain {
         reads[0].depth !== oldReads[0].depth || reads[0].command !== oldReads[0].command) return null;
     const read = top.read;
     const unit = this.#unitsOf(newSource)[read.rootUnit - 1] ?? '';
-    const literal = unit.match(/^\s*\\(input|include)\s*\{([^}]+)\}\s*$/);
+    const literal = unit.match(/^\s*\\(input|include|subfile)\s*\{([^}]+)\}\s*$/);
     if (!literal || literal[1] !== read.command) return null;
     literal.splice(1, 1);
     if (path.isAbsolute(literal[1]) || /[\\#{}]/.test(literal[1])) return null;
@@ -1991,8 +1997,20 @@ export class ShippingChain {
     const candidates = path.extname(raw) ? [raw] : [raw, `${raw}.tex`];
     if (!candidates.includes(top.entry.projectPath)) return null;
     const preamble = newSource.slice(0, documentBounds(newSource).preamble.end);
+    const oldText = before.bytes.toString('utf8');
+    const newText = after.bytes.toString('utf8');
+    if (subfile) {
+      if (!/^[ \t]*\\usepackage\{subfiles\}/m.test(preamble) ||
+          (path.extname(raw) && path.extname(raw) !== '.tex')) return null;
+      const a = documentBodyRange(oldText);
+      const b = documentBodyRange(newText);
+      if (!a || !b || a.end === oldText.length || b.end === newText.length ||
+          oldText.slice(0, a.start) !== newText.slice(0, b.start) ||
+          oldText.slice(a.end) !== newText.slice(b.end)) return null;
+    }
     const earlierUnits = this.#unitsOf(newSource).slice(0, read.rootUnit - 1);
     const earlier = earlierUnits.join('');
+    if (subfile && (IMPORT_READER.test(preamble) || IMPORT_READER.test(earlier))) return null;
     for (const name of new Set([changedPath, top.entry.projectPath])) {
       const alias = name.replace(/\.tex$/i, '');
       if (preamble.includes(name) || preamble.includes(alias) ||
@@ -2003,15 +2021,16 @@ export class ShippingChain {
     // could have consumed this child before the apparent direct unit and
     // would leave an otherwise eligible page checkpoint holding old bytes.
     const unresolvedReader = UNRESOLVED_READER;
-    if (unresolvedReader.test(preamble) || /\\(?:input|include)\b/.test(preamble)) return null;
+    const readerCommand = subfile ? /\\(?:input|include|subfile)\b/ : /\\(?:input|include)\b/;
+    if (unresolvedReader.test(preamble) || readerCommand.test(preamble)) return null;
     const tracedRootUnits = new Set((nextState.dependencies ?? []).flatMap((entry) => entry.reads ?? [])
       .filter((candidate) => candidate.depth === 0 && direct(candidate.command))
       .map((candidate) => candidate.rootUnit));
     for (let index = 0; index < earlierUnits.length; index++) {
       const earlierUnit = earlierUnits[index];
       if (unresolvedReader.test(earlierUnit)) return null;
-      if (/\\(?:input|include)\b/.test(earlierUnit)) {
-        const reader = earlierUnit.match(/^\s*\\(?:input|include)\s*\{([^{}\\#]+)\}\s*$/);
+      if (readerCommand.test(earlierUnit)) {
+        const reader = earlierUnit.match(/^\s*\\(?:input|include|subfile)\s*\{([^{}\\#]+)\}\s*$/);
         if (!reader || !tracedRootUnits.has(index + 1)) return null;
       }
     }
@@ -2042,9 +2061,11 @@ export class ShippingChain {
       // path, a file that is none of the document's and reads nothing itself.
       const embedded = (nextState.embedded ?? []).filter((entry) => entry.parent === dependency.actualPath);
       if (embedded.some((entry) => !entry.hash || entry.reads || projectFiles().has(entry.file) || projectFiles().has(entry.real))) return null;
+      // An import can reach this chapter by a different relative name.
+      if (subfile && (tracedCount || IMPORT_READER.test(text) || /\\subfile\b/.test(text))) return null;
       if (readerCount !== tracedCount + embedded.length) return null;
     }
-    if (!plainReplayEdit(before.bytes.toString('utf8'), after.bytes.toString('utf8'))) return null;
+    if (!plainReplayEdit(oldText, newText)) return null;
     return read.rootUnit;
   }
 
@@ -2131,12 +2152,14 @@ export class ShippingChain {
   }
 
   /** Boot the chain on a full source. Body must be \par-line addressable. */
-  async open(source, { labelSeed, contents, seedFiles, includedAux, baselineIdentity = null, inputState = null } = {}) {
+  async open(source, { rootOnly = false, labelSeed, contents, seedFiles, includedAux, baselineIdentity = null, inputState = null } = {}) {
     // A chain closed before or while it opens starts nothing: close() came
     // first and will not run again, so a server or root started after it
     // would outlive the engine (a reboot's open raced engine.close() and
     // left a checkpoint lualatex and the server holding the host process).
     this.#refuseIfClosed();
+    this.rootOnly = rootOnly;
+    if (rootOnly) this.rejoin = false; // One complete run, no side passes.
     this.#pdfReader().start();
     // Generation directory names restart at zero with each server process.
     // Remove an older chain's private branches before Lua creates this
@@ -2222,7 +2245,7 @@ export class ShippingChain {
     writeFileSync(path.join(this.workDir, SHIP_BOOT_FILE), [
       '-- Written by the engine next to driver-ship.tex; read once at boot.',
       `dofile(${luaLiteral(path.join(DIR, 'shipd.lua'))})`,
-      `function tdom_ship_boot_here() tdom_ship_boot(${this.port}, ${luaLiteral(this.workDir)}, ${this.privatePdf ? 1 : 0}) end`,
+      `function tdom_ship_boot_here() tdom_ship_boot(${this.port}, ${luaLiteral(this.workDir)}, ${this.privatePdf ? 1 : 0}, ${this.rootOnly ? 0 : 1}) end`,
       `TDOM_SHIP_PAGE_LABELS = {${this.pageLabels.map((name) => luaLiteral(name, { slashes: false })).join(',')}}`,
       '',
     ].join('\n'));
@@ -2430,7 +2453,7 @@ export class ShippingChain {
     // replay passes it again, and leaves a process waiting there.
     this.certifiedBefore = Math.min(this.certifiedBefore, firstChanged);
     let frontierPage = 0;
-    for (const [page, nline] of this.certifiedBoundaries) {
+    if (!this.rootOnly) for (const [page, nline] of this.certifiedBoundaries) {
       if (nline < this.certifiedBefore && page > best.page && page > frontierPage) frontierPage = page;
     }
     let inputStage = null;
@@ -2747,7 +2770,7 @@ export class ShippingChain {
   }
 
   #plantable() {
-    return !(this.disposed || this.err || !this.done || this.lineageBroken ||
+    return !(this.rootOnly || this.disposed || this.err || !this.done || this.lineageBroken ||
       this.waveDeadlineTimer || this.baselinePages === null || this.certifiedBefore !== Infinity ||
       this.ships.length !== this.baselinePages);
   }
@@ -3141,6 +3164,7 @@ export class ShippingChain {
   }
 
   checkpointLimit() {
+    if (this.rootOnly) return 1;
     const budget = Number(this.checkpointBudget?.() ?? this.maxCheckpoints);
     const configured = Math.max(
       1,

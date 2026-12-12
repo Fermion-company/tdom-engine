@@ -2239,7 +2239,8 @@ export class CheckpointEngine {
     const budget = sharedCheckpointBudget({
       maxCheckpoints: this.maxCheckpoints,
       checkpoints: this.checkpoints,
-      shippingEnabled: this.#shippingAffordable(),
+      shippingEnabled: this.#shippingAffordable() || this.shipping?.rootOnly,
+      shippingRootOnly: this.shipping?.rootOnly,
       currentJob: this.currentJob,
       activeResidentRenders: this.activeResidentRenderCheckpoints,
     });
@@ -3001,7 +3002,10 @@ export class CheckpointEngine {
    * source comparison at the end.
    */
   async #bootShipping() {
+    const rootOnly = !this.#shippingAffordable();
+    if (rootOnly && !this.#canShipFromRoot()) return;
     return bootShippingHelper(this, {
+      rootOnly,
       makeShipping: () => this.#makeShipping(),
       paginateNow: () => this.#paginateNow(),
       computeToc: (pages) => this.#computeToc(pages),
@@ -3034,8 +3038,19 @@ export class CheckpointEngine {
     return !!this.shipping && (this.previewPolicy === 'shipping-exact' || !this.#memoryBound());
   }
 
+  // The chapter window reads its subfiles whole. With only the root
+  // waiting, a feeder and that root leave the resident grid intact even
+  // at three checkpoints. Don't spend the resident's minimum as headroom.
+  #canShipFromRoot() {
+    const reads = this.shippingIncludeTrace;
+    return this.shipping?.privatePdf && this.overlayDir &&
+      reads.some(r => r.readPath !== r.actualPath) &&
+      reads.every(r => r.depth === 0 && r.command === 'subfile') &&
+      memoryCheckpointCeiling(this.#memoryFloorKb(), { minimum: 0 }) >= this.maxCheckpoints;
+  }
+
   #queueShipBoot() {
-    if (!this.#shippingAffordable()) return;
+    if (!this.#shippingAffordable() && !this.#canShipFromRoot()) return;
     queueShipBootHelper(this, () => this.#bootShipping());
   }
 
