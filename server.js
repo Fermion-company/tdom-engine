@@ -4483,7 +4483,9 @@ const server = http.createServer(async (req, res) => {
         overlays: new Map(),
         bibliography: null,
       };
+      const compactResponse = body.compactResponse === true;
       const identity = openRequestIdentity({
+        compactResponse,
         text,
         filePath,
         docDir,
@@ -4600,7 +4602,18 @@ const server = http.createServer(async (req, res) => {
           // next queued open can reset it again.
           completeDocumentReset(resetEpoch);
           documentStartSrcRev = engine.srcRev;
-          return JSON.stringify({ ...docPayload(), canonicalBuild: importStatus,
+          // The host needs the stream and adoption result. Its viewer fetches
+          // the lists independently from /doc, so avoid building them here.
+          const response = compactResponse ? {
+            openRequestId,
+            documentEpoch,
+            documentStartSrcRev,
+            boot: BOOT_ID,
+            layoutRev: engine.rev,
+            layoutSrcRev: engine.srcRev,
+            report: { srcRev: lastReport?.srcRev },
+          } : docPayload();
+          return JSON.stringify({ ...response, canonicalBuild: importStatus,
             editStream: openEditStream(text, context.overlays) });
         }));
       } catch (error) {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { isPathInside } from './project-inputs.js';
 
-export function openRequestIdentity({ text, filePath, docDir, overlays, removeOverlays, canonicalBuild = null }) {
+export function openRequestIdentity({ text, filePath, docDir, overlays, removeOverlays, canonicalBuild = null, compactResponse = false }) {
   const hash = createHash('sha256');
   const add = (value) => {
     const bytes = Buffer.from(String(value), 'utf8');
@@ -14,6 +14,7 @@ export function openRequestIdentity({ text, filePath, docDir, overlays, removeOv
   add(filePath);
   add(docDir);
   add(text);
+  add(compactResponse);
   const accepted = new Map();
   let totalBytes = 0;
   for (const item of Array.isArray(overlays) ? overlays : []) {

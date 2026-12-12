@@ -389,3 +389,36 @@ test('a host names an outer paper: its sheets around the chapter are served, the
   assert.equal((await post({ clear: true }))[0], 200);
   assert.equal((await (await fetch(`${base}/status`)).json()).outer, null);
 });
+
+test('a compact open acknowledges the same document the viewer fetches and replays only that shape',
+  { skip: !texReady && 'lualatex not installed' }, async (t) => {
+    const base = await startServer(t);
+    const open = (body) => fetch(base + '/open', { method: 'POST', body: JSON.stringify(body) });
+    const text = String.raw`\documentclass{article}\begin{document}Hello\end{document}`;
+    const request = { text, openRequestId: 'compact', compactResponse: true };
+    const response = await open(request);
+    assert.equal(response.status, 200);
+    const ack = await response.json();
+    const doc = await fetch(base + '/doc').then((res) => res.json());
+    assert.equal(doc.source, text);
+    assert.ok(doc.pages.length);
+    assert.ok(ack.editStream);
+    assert.ok(Number.isInteger(ack.report.srcRev));
+    assert.deepEqual(ack, {
+      openRequestId: request.openRequestId,
+      documentEpoch: doc.documentEpoch,
+      documentStartSrcRev: doc.documentStartSrcRev,
+      boot: doc.boot,
+      layoutRev: doc.layoutRev,
+      layoutSrcRev: doc.layoutSrcRev,
+      report: { srcRev: doc.report.srcRev },
+      canonicalBuild: null,
+      editStream: ack.editStream,
+    });
+    assert.deepEqual(await (await open(request)).json(), ack);
+    assert.equal((await open({ text, openRequestId: request.openRequestId })).status, 409);
+    const full = await (await open({ text })).json();
+    assert.equal(full.source, text);
+    assert.ok(full.pages.length);
+    assert.ok(full.editStream);
+  });

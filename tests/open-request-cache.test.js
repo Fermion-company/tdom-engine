@@ -95,3 +95,9 @@ test('serialized completed responses do not follow later source mutation', async
   assert.equal(await cache.run('request-1', 'document-a', async () => 'wrong'), first);
   assert.deepEqual(JSON.parse(first), { documentEpoch: 7, report: { srcRev: 1 } });
 });
+
+test('the cached open response belongs to one response shape', () => {
+  const request = { filePath: '/main.tex', docDir: '/', text: 'hello' };
+  assert.equal(openRequestIdentity(request), openRequestIdentity({ ...request, compactResponse: false }));
+  assert.notEqual(openRequestIdentity(request), openRequestIdentity({ ...request, compactResponse: true }));
+});
