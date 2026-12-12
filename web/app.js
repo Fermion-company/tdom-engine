@@ -5687,7 +5687,8 @@ pagesEl.addEventListener('click', async (ev) => {
     }
     if (!location && stillCurrent()) {
       location = await currentLocationForPaperClick(delta ? await delta.snapshot : snapshot,
-        paintedList, paintedPoint, stillCurrent, delta ? ev : null);
+        paintedList, paintedPoint, stillCurrent, delta ? ev : null,
+        presented?.id && !delta && !clipped ? { id: presented.id, rev: presented.rev, page: Number(clickedPage.dataset.page) } : null);
     }
     if (!location && stillCurrent()) location = await sourceClickFallback(epoch, boot);
   }
@@ -6851,7 +6852,7 @@ async function translateSnapshotClick(location, snapshot, stillCurrent, block, c
   return { file: location.file, ...mapped };
 }
 
-async function currentLocationForPaperClick(snapshot, dl, point, stillCurrent, event) {
+async function currentLocationForPaperClick(snapshot, dl, point, stillCurrent, event, paper) {
   // An exact picture can have no SyncTeX hit (e.g. drawing nodes). Its body
   // list still gives the nearest printed block and a line within that block.
   let hit = null;
@@ -6865,7 +6866,83 @@ async function currentLocationForPaperClick(snapshot, dl, point, stillCurrent, e
     if (distance < nearest) { hit = cmd; nearest = distance; }
   }
   const block = hit && snapshot?.blocks?.find(({ id }) => id === hit.src);
+  if (block?.source?.file && paper && snapshot.srcRev === paper.rev && paper.rev === appliedSrcRev) {
+    const file = block.source.file;
+    const line = await printedSourceLine(snapshot, file, point, paper);
+    if (line && stillCurrent() && paper.rev === appliedSrcRev) return { file, line, column: 1 };
+  }
   return block ? snapshotLocationForInk(snapshot, block, event, stillCurrent) : null;
+}
+
+// On a canonical sheet without a SyncTeX answer the nearest resident ink
+// can belong to a different paragraph. Look for the actual PDF word in the
+// same source file. Keep punctuation (especially in listings).
+async function printedSourceLine(snapshot, file, point, { id, page }) {
+  const text = clickSourceText(snapshot, file);
+  if (typeof text !== 'string') return null;
+  const boxes = (await canonicalTextBoxes(id, page))[0] ?? [];
+  const hits = boxes.filter(b => b.left <= point.x && point.x <= b.right && b.top <= point.y && point.y <= b.bottom);
+  if (hits.length !== 1) return null;
+  const [hit] = hits;
+  const word = printedKey(hit.text);
+  if (word.length < 4 || !/[\p{L}\p{N}]/u.test(word)) return null;
+
+  const lines = text.split(/\r\n?|\n/);
+  const candidates = [];
+  for (const block of snapshot.blocks) {
+    const onPage = block.pages?.includes(page);
+    for (const range of block.sourceRanges ?? [block.source]) {
+      if (range?.file !== file || !range.start || !range.end) continue;
+      let run = '';
+      const ends = [];
+      for (let n = range.start.line; n <= range.end.line && n <= lines.length; n++) {
+        const line = printedKey(lines[n - 1].replace(/(^|[^\\])%.*/, '$1').replace(/\$/g, ''));
+        run += line || '\0';
+        ends.push(run.length);
+      }
+      for (let at = run.indexOf(word); at >= 0; at = run.indexOf(word, at + 1)) {
+        candidates.push({ run, at, ends, start: range.start.line, onPage });
+      }
+    }
+  }
+  if (!candidates.length) return null;
+  // Identifiers repeat. Only adjacent words on this printed row can
+  // distinguish them, and only if they still occur together in the source.
+  const row = boxes.filter(b => b.top <= point.y && point.y <= b.bottom).sort((a, b) => a.left - b.left);
+  const index = row.indexOf(hit);
+  let best = 0;
+  const matches = [];
+  for (const candidate of candidates) {
+    const { run, at } = candidate;
+    let left = at, right = at + word.length;
+    for (let i = index - 1; i >= 0 && row[i + 1].left - row[i].right <= hit.bottom - hit.top; i--) {
+      const part = printedKey(row[i].text);
+      if (!run.endsWith(part, left)) break;
+      left -= part.length;
+    }
+    for (let i = index + 1; i < row.length && row[i].left - row[i - 1].right <= hit.bottom - hit.top; i++) {
+      const part = printedKey(row[i].text);
+      if (!run.startsWith(part, right)) break;
+      right += part.length;
+    }
+    // A resident page break can differ from the PDF's. Require matching
+    // neighbours on both sides before crossing that break.
+    if (!candidate.onPage && (left === at || right === at + word.length)) continue;
+    if (right - left > best) matches.length = 0;
+    best = Math.max(best, right - left);
+    if (right - left === best) matches.push(candidate);
+  }
+  // Poppler can put both sides of a Japanese source newline in one word.
+  // Use its actual glyph positions, never a fraction of the word's width.
+  let offset = 0;
+  if (matches.some(({ ends, at }) => ends.some(end => at < end && end < at + word.length))) {
+    const geometry = window.TdomDirectEditGeometry;
+    const map = geometry.textMap(word, [hit], await canonicalGlyphs(page, id));
+    offset = geometry.nearest(map, point)?.start;
+    if (offset == null) return null;
+  }
+  const found = new Set(matches.map(({ at, ends, start }) => start + ends.findIndex(end => end > at + offset)));
+  return found.size === 1 ? [...found][0] : null;
 }
 
 function sourceDistanceToRegion(region, location) {

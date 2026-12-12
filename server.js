@@ -2970,6 +2970,10 @@ function syncContextPlaces(units, context, at) {
 async function refineSyncHitByWords({ renderer, page, id, hit, context, resolveFile, sourceLine = activeSourceLine }) {
   const word = syncWord(context?.word);
   if (!word) return null;
+  // Poppler can group both operands with an operator. Removing it joins
+  // distinct numbers, so a nearby compact example would outrank the
+  // formula SyncTeX found just because the formula has spaces.
+  if (/\p{N}\p{Sm}\p{N}/u.test(context.word)) return null;
   const prev = syncWord(context.prev);
   const next = syncWord(context.next);
   const candidates = new Map();
