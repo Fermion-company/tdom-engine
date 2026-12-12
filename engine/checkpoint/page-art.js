@@ -92,9 +92,22 @@ const UNDRAWN = new Set(['defs', 'clipPath', 'mask', 'pattern', 'symbol', 'marke
  * units (bp from the page's top-left). Paths are cairo's (M, L, C, Z, all
  * absolute), so their numbers are point pairs; curve control points count,
  * which makes the box an upper bound. Null when nothing is drawn.
+ *
+ * pdftocairo puts a bitmap in <defs> and draws it with a <use>. With
+ * `images` such a bitmap counts with its whole extent (iso-result.js reads
+ * how far a photo hangs below its block); without, a <use> counts by the
+ * point it is placed at, as farInkOf has always read it.
  */
-export function inkBounds(svg) {
+export function inkBounds(svg, { images = false } = {}) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  // (each defined bitmap's rectangle and own transform, by id)
+  const bitmaps = new Map();
+  if (images) {
+    for (const [, attrs] of svg.matchAll(/<image\b([^>]*?)\/?>/g)) {
+      const id = /\bid="([^"]*)"/.exec(attrs)?.[1];
+      if (id) bitmaps.set(id, { attrs, m: transformOf(attrs) });
+    }
+  }
   const add = (m, x, y) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const X = m[0] * x + m[2] * y + m[4];
@@ -123,7 +136,16 @@ export function inkBounds(svg) {
         const v = d ? (d[1].match(NUM) ?? []).map(Number) : [];
         for (let i = 0; i + 1 < v.length; i += 2) add(m, v[i], v[i + 1]);
       } else if (name === 'use') {
-        add(m, attr(attrs, 'x') || 0, attr(attrs, 'y') || 0);
+        const bitmap = bitmaps.get(/\bhref="#([^"]*)"/.exec(attrs)?.[1]);
+        if (bitmap) {
+          // (the <use>'s x and y move what it draws, after its transform)
+          const at = mul(mul(m, [1, 0, 0, 1, attr(attrs, 'x') || 0, attr(attrs, 'y') || 0]), bitmap.m);
+          const x = attr(bitmap.attrs, 'x') || 0, y = attr(bitmap.attrs, 'y') || 0;
+          const w = attr(bitmap.attrs, 'width') || 0, h = attr(bitmap.attrs, 'height') || 0;
+          add(at, x, y); add(at, x + w, y); add(at, x, y + h); add(at, x + w, y + h);
+        } else {
+          add(m, attr(attrs, 'x') || 0, attr(attrs, 'y') || 0);
+        }
       } else if (name === 'image' || name === 'rect') {
         const x = attr(attrs, 'x') || 0, y = attr(attrs, 'y') || 0;
         const w = attr(attrs, 'width') || 0, h = attr(attrs, 'height') || 0;

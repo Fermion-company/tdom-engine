@@ -2,6 +2,7 @@ import { readFileSync, rmSync } from '../fs.js';
 import { cropSvg, cropSvgAt } from './util/svg.js';
 import { renderIsoPages } from './iso-pages.js';
 import { IsoPageCache } from './iso-page-cache.js';
+import { inkBounds } from './page-art.js';
 
 // A split the rooms did not take (below). LuaLaTeX's own paper exists then,
 // unlike a broken text's: rescue-block.js outdateFailedPictures reads it.
@@ -213,19 +214,32 @@ export async function readIsoCompileResult(
     // tex-templates.js), so overhanging material is not cut at the measure
     const padl = st.padl > 0 ? st.padl : 0;
     const padr = st.padr > 0 ? st.padr : 0;
+    // and by a paper's height below (padb): the picture keeps the ink that
+    // hangs below its last box, as far as it goes (belowBp). A wrapfigure's
+    // photo is set in its paragraph's first line with no depth and lowered
+    // from it: everything of it below the paragraph's last line was cut off.
+    const boxH = st.h + st.d;
+    const svg = readFileSync(svgPath, 'utf8');
+    const ink = st.padb > 0 ? inkBounds(svg, { images: true }) : null;
+    const belowBp = ink ? Math.min(st.padb, Math.max(0, Math.ceil((ink.y1 - boxH) * 100) / 100)) : 0;
+    const start = chunks.length;
     chunks.push({
       key: remainderKey,
-      svg: cropSvg(readFileSync(svgPath, 'utf8'), padl + st.w + padr, st.h + st.d),
+      svg: cropSvg(svg, padl + st.w + padr, boxH + belowBp),
       wBp: padl + st.w + padr,
       logicalWBp: st.w,
       xBp: -padl,
-      hBp: st.h + st.d,
+      hBp: boxH,
       editPage: ships + 1,
     });
     let coff = 0;
+    // (where the picture's boxes start and end in it: display-list.js shows
+    // what hangs below them only where all of them stand in one window)
+    let span = null;
     for (const it of st.items ?? []) {
       if (it.k === 'box') {
         items.push({ ...it, chunk: remainderKey, coff });
+        span = [span?.[0] ?? coff, coff + (it.h ?? 0) + (it.d ?? 0)];
         coff += (it.h ?? 0) + (it.d ?? 0);
         items.push(...forced.splice(0));
       } else {
@@ -233,6 +247,7 @@ export async function readIsoCompileResult(
         if (it.k === 'glue' || it.k === 'kern') coff += it.a ?? 0;
       }
     }
+    if (belowBp > 0 && span) Object.assign(chunks[start], { belowBp, boxSpanBp: span });
   }
   items.push(...forced);
   // the \vsize and \@colroom a longtable leaves the page it ends on with

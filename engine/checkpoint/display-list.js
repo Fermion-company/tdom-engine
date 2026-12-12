@@ -240,7 +240,16 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
     // outer band a bounded bleed that also survives browser pixel rounding.
     const chunkHeight = Math.max(0, meta?.hBp ?? gfxOpen.clip1);
     const clip0 = Math.min(chunkHeight, Math.max(0, gfxOpen.clip0 - EXACT_CHUNK_BLEED_BP));
-    const clip1 = Math.min(chunkHeight, gfxOpen.clip1 + EXACT_CHUNK_BLEED_BP);
+    // What a picture holds below its last box (iso-result.js belowBp: a
+    // wrapfigure's photo hangs from its paragraph's first line) is shown
+    // where all of its boxes stand in this window, down to the paper's edge
+    // at most. Anywhere else it would stand beside lines it is not beside: a
+    // paragraph broken across pages is one picture, and the photo beside its
+    // first lines would show under its last ones on the next page.
+    const span = meta?.belowBp > 0 ? meta.boxSpanBp : null;
+    const whole = !!span && gfxOpen.clip0 <= span[0] + 0.01 && gfxOpen.clip1 >= span[1] - 0.01;
+    const below = whole ? Math.min(meta.belowBp, Math.max(0, (geo.paperheight ?? Infinity) - (gfxOpen.top + chunkHeight))) : 0;
+    const clip1 = below > 0 ? chunkHeight + below : Math.min(chunkHeight, gfxOpen.clip1 + EXACT_CHUNK_BLEED_BP);
     const visibleHeight = Math.max(0, clip1 - clip0);
     const logicalHeight = gfxOpen.clip1 - gfxOpen.clip0;
     if (gfxOpen.units === 1 && logicalHeight > Math.max(12, gfxOpen.covered * 2)) {
@@ -266,7 +275,7 @@ export function buildDisplayList(page, { geometry, chunks, hf, hfSig, fonts, twi
       w: r2(meta?.wBp ?? gfxOpen.w),
       h: r2(visibleHeight),
       sy: r2(clip0),
-      ch: r2(chunkHeight),
+      ch: r2(chunkHeight + (meta?.belowBp > 0 ? meta.belowBp : 0)),
       cv: meta?.v ?? 0,
       st: gfxOpen.stale ? 1 : undefined, // stale-exact: previous pixels held
       held: gfxOpen.held ? 1 : undefined, // an earlier galley's own pixels: display only (#103)

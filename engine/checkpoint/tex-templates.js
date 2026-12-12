@@ -1164,6 +1164,11 @@ export function buildIsoCompileSource({
       'local pw = (tex.pagewidth and tex.pagewidth > 0) and tex.pagewidth or (tex.dimen.paperwidth or 0) ' +
       'local padl = math.max(0, ml) ' +
       'local padr = math.max(0, pw - padl - (b.width or 0)) ' +
+      // and a paper's height below it: ink that hangs from the block's lines
+      // stays in the picture (a wrapfigure's photo, set in the first line
+      // with no depth: iso-result.js belowBp). None farther down can be on
+      // the paper.
+      'local padb = math.max(0, (tex.pageheight and tex.pageheight > 0) and tex.pageheight or (tex.dimen.paperheight or 0)) ' +
       'local fls = {} ' +
       'for i = 1, (tdom_iso.nfl or 0) do local fk = tdom_iso.fl[i] local fb = fk.box ' +
       'fk.padl = padl fk.padr = math.max(0, pw - padl - (fb.width or 0)) ' +
@@ -1202,7 +1207,7 @@ export function buildIsoCompileSource({
       '\',"ships":\' .. tdom_iso.ships .. ' +
       '\',"errors":\' .. tdom_iso.errors .. \',"roomerrors":\' .. tdom_iso.roomerrors .. ' +
       '\',"goals":[\' .. table.concat(gls, ",") .. \']\' .. ' +
-      '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
+      '\',"padl":\' .. bp(padl) .. \',"padr":\' .. bp(padr) .. \',"padb":\' .. bp(padb) .. \',"pw":\' .. bp(pw) .. \',"ml":\' .. bp(ml) .. ' +
       '\',"discarded":\' .. (tdom_iso.discarded or 0) .. ' +
       '\',"preabsorbs":\' .. (tdom_iso.preabsorbs or 0) .. lte .. (tdom_iso.p1restore and \',"p1restore":1\' or "") .. ' +
       '(tdom_iso.p1float and \',"p1float":1\' or "") .. ' +
@@ -1217,7 +1222,7 @@ export function buildIsoCompileSource({
       'tex.box[255] = b ' +
       'tex.hoffset = padl - IN tex.voffset = -IN ' +
       'tex.pagewidth = math.max((b.width or 0) + padl + padr, 65536) ' +
-      'tex.pageheight = math.max((b.height or 0) + (b.depth or 0), 65536)}'
+      'tex.pageheight = math.max((b.height or 0) + (b.depth or 0) + padb, 65536)}'
   );
   L.push('\\shipout\\box255');
   if (realOutput) {

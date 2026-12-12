@@ -53,6 +53,11 @@ export function samePdf(a, b) {
   return !!a && !!b && a.length === b.length && Buffer.compare(a, b) === 0;
 }
 
+/** Whether two box spans of a picture (iso-result.js boxSpanBp, or absent) are one. */
+function sameSpan(a, b) {
+  return a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]);
+}
+
 /** The galleyHash a block would record for `galley`, without adopting it
  * (the identity adoptGalleyBlock hashes). */
 export function galleyIdentityHash(block, galley) {
@@ -108,7 +113,8 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
       // pictures had never been rendered (cold, never looked at) could then
       // not be shown until the next canonical (tex64-internal #121, p26).
       if (prev && prev.svg === c.svg && prev.wBp === c.wBp && prev.logicalWBp === c.logicalWBp &&
-          prev.xBp === c.xBp && prev.hBp === c.hBp && samePdf(prev.editPdf, c.editPdf) && prev.editPage === c.editPage &&
+          prev.xBp === c.xBp && prev.hBp === c.hBp && prev.belowBp === c.belowBp && sameSpan(prev.boxSpanBp, c.boxSpanBp) &&
+          samePdf(prev.editPdf, c.editPdf) && prev.editPage === c.editPage &&
           prev.editX === c.editX && prev.editY === c.editY) {
         prev.forGalley = block.galleyHash;
         continue;
@@ -119,6 +125,8 @@ export function adoptGalleyBlock(block, galley, { counters, chunks, headingRe, a
         logicalWBp: c.logicalWBp,
         xBp: c.xBp,
         hBp: c.hBp,
+        belowBp: c.belowBp,
+        boxSpanBp: c.boxSpanBp,
         v: (prev?.v ?? 0) + 1,
         forGalley: block.galleyHash,
         editPdf: c.editPdf,
