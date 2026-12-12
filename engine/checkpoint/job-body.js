@@ -50,8 +50,18 @@ export function buildJobBlockBody({
     // the harvested list so macro-generated references remain supported.
     const refKeys = new Set(override ? (override.refs ?? []) : block.sourceChanged ? [] : (block.galley?.refs ?? []));
     const REF_USE_RE = /\\(?:ref|eqref|pageref|vref|vpageref|autoref|nameref|cref|Cref)\*?\s*\{([^}]+)\}/g;
+    // A single r@ definition serves every use of a key in the JOB.
+    // A numeric hint cannot also supply a page, title or cleveref record.
+    let numeric;
     for (const m of text.matchAll(REF_USE_RE)) {
-      for (const k of m[1].split(',')) refKeys.add(k.trim());
+      for (const k of m[1].split(',')) {
+        const key = k.trim();
+        refKeys.add(key);
+        if (labelTable.hints && !override) {
+          numeric ??= new Map();
+          numeric.set(key, numeric.get(key) !== false && (m[0] === `\\ref{${key}}` || m[0] === `\\eqref{${key}}`));
+        }
+      }
     }
     const CITE_USE_RE = /\\[a-zA-Z]*[cC]ite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]+)\}/g;
     for (const m of text.matchAll(CITE_USE_RE)) {
@@ -62,9 +72,9 @@ export function buildJobBlockBody({
     refSnapshot = {};
     const defs = [];
     for (const key of refKeys) {
-      const hintable = labelTable.hints && !override &&
-        (text.includes(`\\ref{${key}}`) || text.includes(`\\eqref{${key}}`));
-      const val = hintable ? labelTable.forJob(key) : labelTable.get(key);
+      const live = labelTable.get(key);
+      const hint = live === undefined && numeric?.get(key) ? labelTable.hintForJob(key) : null;
+      const val = hint?.value ?? live;
       refSnapshot[key] = val;
       const cs = key.startsWith('cite:') ? `b@${key.slice(5)}` : `r@${key}`;
       if (val === undefined) {
@@ -77,7 +87,7 @@ export function buildJobBlockBody({
       } else if (key.startsWith('cite:')) {
         defs.push(`\\global\\@namedef{${cs}}{${val}}`);
       } else {
-        const href = (hintable && labelTable.used.get(key)?.href) || hrefTable?.get(key);
+        const href = hint?.href ?? hrefTable?.get(key);
         defs.push(`\\global\\@namedef{${cs}}${labelDefBody(key, val, geometry?.hyperref === 1, href)}`);
       }
     }

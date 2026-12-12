@@ -35,12 +35,10 @@ export class LabelTable extends Map {
     this.used = new Map();
   }
 
-  forJob(key) {
-    const value = this.get(key);
-    if (value !== undefined || !this.hints) return value;
+  hintForJob(key) {
     const hint = this.hints.get(key);
     if (hint) this.used.set(key, hint);
-    return hint?.value;
+    return hint;
   }
 
   discardHints() {

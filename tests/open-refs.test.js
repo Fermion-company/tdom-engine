@@ -53,10 +53,10 @@ test('duplicate labels, commands and nonnumeric fields are never injected from a
 test('a page reference cannot use a label number as its page', () => {
   const labelTable = new LabelTable();
   labelTable.beginHints(line);
-  const { refSnapshot } = buildJobBlockBody({
-    block: { id: 'p', text: String.raw`Page \pageref{eq:a}.` }, idx: 0, ck: {}, labelTable,
-  });
-  assert.equal(refSnapshot['eq:a'], undefined);
+  for (const text of [String.raw`Page \pageref{eq:a}.`, String.raw`See \ref{eq:a} on page \pageref{eq:a}.`]) {
+    const { refSnapshot } = buildJobBlockBody({ block: { id: 'p', text }, idx: 0, ck: {}, labelTable });
+    assert.equal(refSnapshot['eq:a'], undefined);
+  }
   labelTable.finishHints(new Map());
 });
 
