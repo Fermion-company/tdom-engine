@@ -237,10 +237,7 @@ async function canonicalSourceEditBoxes(pageNumber, id, region, wholePage = fals
 const canonicalRegionBoundsCache = new Map();
 let directEditClickEpoch = 0;
 let bootComplete = false;
-let bootRequestEpoch = 0;
-let stateEventEpoch = 0;
 const documentReset = new window.TdomDocumentResetCoordinator({ hostRequired: embeddedHost });
-let resetBootInFlight = false;
 const presentedDomSnapshots = new Map();
 const presentedDomFetches = new Map();
 const canonicalPageRetries = new WeakMap();
@@ -638,58 +635,120 @@ async function ensurePresentedDomSnapshot(id, rev, epoch = documentReset.adopted
   return pending;
 }
 
-async function boot(expectedDocumentEpoch = null) {
-  if (expectedDocumentEpoch !== null && !documentReset.canAdopt(expectedDocumentEpoch)) return;
-  const requestEpoch = ++bootRequestEpoch;
-  const eventEpoch = stateEventEpoch;
+// A reset has one reader. Resolve stream cuts on arrival (even if the
+// snapshot will cover them), but publish nothing until the host agrees and
+// we can replay the entire suffix without a hole.
+function holdBootEvent(read, msg, length) {
+  if (read.invalid || (read.epoch !== null && msg.documentEpoch < read.epoch)) return;
+  // Charge both the wire text and references into previously decoded cuts.
+  // Keep the messages themselves, never a second snapshot of the page set.
+  read.bytes += 512 + 2 * length;
+  for (const patch of msg.patches ?? msg.report?.patches ?? []) {
+    read.bytes += 8 * (patch.displayList?.commands?.length ?? 0);
+  }
+  if (read.bytes > read.limit) {
+    read.invalid = true;
+    read.events.length = 0;
+  } else read.events.push(msg);
+}
+
+function bootSuffix(doc, read) {
+  const source = doc.report?.srcRev ?? doc.report?.rev;
+  const layout = doc.layoutRev;
+  if (read.invalid || (read.epoch !== null && doc.documentEpoch !== read.epoch) ||
+      (serverBootId && doc.boot !== serverBootId) || !Number.isSafeInteger(source) ||
+      !Number.isSafeInteger(layout) || doc.layoutSrcRev !== source ||
+      !Number.isSafeInteger(doc.report.rev) || layout < doc.report.rev) return null;
+  const suffix = [];
+  const revisions = new Set();
+  let latest = layout, applied = source, reportRev = doc.report.rev, newestListSource = source;
+  for (const msg of read.events) {
+    if (msg.documentEpoch < doc.documentEpoch) continue;
+    if (msg.documentEpoch !== doc.documentEpoch || (msg.boot && msg.boot !== doc.boot)) return null;
+    if (msg.kind === 'update' || msg.kind === 'patches') {
+      const update = msg.kind === 'update';
+      const change = update ? msg.report : msg;
+      const { rev, srcRev } = change;
+      if (!Number.isSafeInteger(rev) || !Number.isSafeInteger(srcRev)) return null;
+      if (rev <= (update ? reportRev : layout)) continue;
+      if (srcRev < applied || srcRev > applied + 1 || !Array.isArray(change.patches)) return null;
+      if (update) {
+        // A standalone editor also needs the changed text (absent from SSE).
+        if (!embeddedHost && srcRev !== source) return null;
+        applied = srcRev;
+        reportRev = rev;
+      }
+      newestListSource = Math.max(newestListSource, srcRev);
+      if (rev > layout) revisions.add(rev);
+      latest = Math.max(latest, rev);
+    } else if (msg.kind === 'canonical') {
+      if (msg.canonical?.rev < applied || msg.canonical?.id < doc.canonical?.id) continue;
+    } else if (msg.srcRev < applied) continue;
+    suffix.push(msg);
+  }
+  // Reports and asynchronous lists share a counter but can arrive in
+  // reverse order. The ordinary patch hold handles that order on replay.
+  return newestListSource === applied && revisions.size === latest - layout ? suffix : null;
+}
+
+async function boot(epoch = null, delay = 50) {
+  if (docResync.stopped || docResync.boot || (documentReset.pending && !documentReset.canAdopt(epoch))) return;
+  pauseDocResync();
+  cancelLayoutRead();
+  // Two MiB per GiB exposed by the browser. Without a device hint use
+  // the smallest practical queue and fall back to a fresh snapshot.
+  const memory = Number(globalThis.navigator?.deviceMemory) || 1;
+  const read = docResync.boot = { epoch, events: [], bytes: 0, limit: memory * 2 ** 21,
+    controller: new AbortController(), invalid: false };
   bootComplete = false;
-  const doc = await fetch('/doc', { cache: 'no-store' }).then((r) => r.json());
-  if (typeof doc.boot === 'string') serverBootId = doc.boot;
-  if (requestEpoch !== bootRequestEpoch) return;
-  if (expectedDocumentEpoch !== null && Number(doc.documentEpoch) !== Number(expectedDocumentEpoch)) {
-    if (documentReset.canAdopt(expectedDocumentEpoch)) {
-      setTimeout(() => boot(expectedDocumentEpoch), 0);
+  let doc, suffix;
+  try {
+    const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal });
+    if (!response.ok) throw new Error('document unavailable');
+    doc = await response.json();
+    if (docResync.boot !== read) return;
+    if ((doc.mode === 'opaque' || doc.previewPolicy === 'canonical-anchor') &&
+        doc.canonical?.id && doc.canonical.rev === (doc.report.srcRev ?? doc.report.rev)) {
+      await ensurePresentedDomSnapshot(doc.canonical.id, doc.canonical.rev, Number(doc.documentEpoch));
     }
+    if (docResync.boot !== read) return;
+    suffix = bootSuffix(doc, read);
+  } catch {
+    if (docResync.boot !== read) return;
+  }
+  if (!suffix || !documentReset.adopt(doc.documentEpoch)) {
+    read.invalid = true;
+    read.events.length = 0;
+    read.retry = setTimeout(() => {
+      if (docResync.boot !== read) return;
+      docResync.boot = null;
+      void boot(epoch, Math.min(delay * 2, DOC_RESYNC_MAX_DELAY));
+    }, delay);
     return;
   }
-  if (eventEpoch !== stateEventEpoch) {
-    queueMicrotask(() => boot(expectedDocumentEpoch));
-    return;
+  serverBootId = doc.boot;
+  // One turn, with no await or ready notification between the base and
+  // its reports. Only the resulting source may start an exact commit.
+  try {
+    adoptDoc(doc, suffix.some(msg => msg.kind === 'update'));
+    renderInspector(doc.report, null);
+    for (const msg of suffix) receivePreviewEvent(msg);
+  } finally {
+    docResync.boot = null;
   }
-  if (documentReset.pending &&
-      (expectedDocumentEpoch === null || !documentReset.canAdopt(expectedDocumentEpoch))) {
-    return;
-  }
-  if ((doc.mode === 'opaque' || doc.previewPolicy === 'canonical-anchor') &&
-      doc.canonical?.id && doc.canonical.rev === (doc.report.srcRev ?? doc.report.rev)) {
-    await ensurePresentedDomSnapshot(doc.canonical.id, doc.canonical.rev, Number(doc.documentEpoch));
-  }
-  if (requestEpoch !== bootRequestEpoch || eventEpoch !== stateEventEpoch) {
-    queueMicrotask(() => boot(expectedDocumentEpoch));
-    return;
-  }
-  if (!documentReset.adopt(doc.documentEpoch)) {
-    if (expectedDocumentEpoch !== null) queueMicrotask(() => boot(expectedDocumentEpoch));
-    return;
-  }
-  // Source/chunk mapping requests must capture the adopted document epoch.
-  adoptDoc(doc);
+  syncCanonical();
   bootComplete = true;
   statusEl.textContent = '';
-  renderInspector(doc.report, null);
 }
 
 function maybeAdoptCompletedReset(epoch) {
-  if (resetBootInFlight || !documentReset.canAdopt(epoch)) return;
-  resetBootInFlight = true;
-  boot(epoch).finally(() => {
-    resetBootInFlight = false;
-    if (documentReset.canAdopt(epoch)) queueMicrotask(() => maybeAdoptCompletedReset(epoch));
-  });
+  if (documentReset.canAdopt(epoch)) void boot(epoch);
 }
 
 function beginClientDocumentReset(epoch) {
   if (!documentReset.begin(epoch)) return false;
+  cancelDocBoot();
+  cancelLayoutRead();
   deferredDirectPresentationEvents.length = 0;
   deferredDirectPresentationCommits.clear();
   shipGlyphCache.clear();
@@ -726,7 +785,7 @@ function completeClientDocumentReset(epoch) {
   if (documentReset.complete(epoch)) maybeAdoptCompletedReset(Number(epoch));
 }
 
-function adoptDoc(doc) {
+function adoptDoc(doc, replayingUpdate = false) {
   directEditClickEpoch++;
   cancelDirectOpenings();
   closeDirectEditor();
@@ -784,6 +843,12 @@ function adoptDoc(doc) {
   residentPageCountAuthoritative =
     currentCanonicalPageCount(canonical, null, documentReset.adoptedEpoch, appliedSrcRev) === doc.pages.length;
   if (previewPolicy === 'structured') {
+    // A report already supersedes this base. Give its confirmed page set
+    // shells first so distant pages use the usual deferred stages instead
+    // of building the entire obsolete SVG tree as well as its replacement.
+    if (replayingUpdate && residentPageCountAuthoritative && canonical?.rev === appliedSrcRev) {
+      for (const dl of doc.pages) ensureShell(dl.page);
+    }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }
   // a canonical compile older than the document state cannot vouch for any
@@ -792,7 +857,6 @@ function adoptDoc(doc) {
   if (mode === 'structured' && canonical && canonical.rev < appliedSrcRev) {
     for (const dl of doc.pages) pageDirtyRev.set(dl.page, appliedSrcRev);
   }
-  syncCanonical();
 }
 
 // ---------------------------------------------------------------- pages
@@ -1665,7 +1729,6 @@ function restoreViewAnchor(anchor, { measure = false, nextLists = null } = {}) {
 // (a 389-page book: 20 pages marked, the engine holding none). While marks
 // remain, ask the engine again and take the pages it has laid out since.
 let pendingLayoutResyncAt = 0;
-let pendingLayoutResyncing = false;
 function docRecoveryVisible() {
   if (typeof document !== 'undefined' && document.hidden) return false;
   const options = { visibilityProperty: true };
@@ -1681,16 +1744,17 @@ function resyncPendingLayout() {
   // keystroke as "layout-incompatible" although the engine had all 389.
   const mismatched = committedCanonicalGeneration?.epoch === documentReset.adoptedEpoch &&
     committedCanonicalGeneration.residentLayoutCompatible === false;
-  if (pendingLayoutResyncing || (!provisionalPendingLayout.size && !mismatched)) return;
+  if (!provisionalPendingLayout.size && !mismatched) return;
   if (usesCanonicalSurface() || documentReset.pending || !docRecoveryVisible()) return;
   if (typeof fetch !== 'function' || typeof performance === 'undefined') return;
   const now = performance.now();
-  if (now - pendingLayoutResyncAt < 4000) return;
+  if (docResync.boot || docResync.layout || docResync.request || now - pendingLayoutResyncAt < 4000) return;
   pendingLayoutResyncAt = now;
-  pendingLayoutResyncing = true;
+  const read = docResync.layout = { controller: typeof AbortController === 'function' ? new AbortController() : null };
   const rev = appliedSrcRev;
   const epoch = documentReset.adoptedEpoch;
-  fetch('/doc').then(response => response.json()).then((doc) => {
+  fetch('/doc', { signal: read.controller?.signal }).then(response => response.json()).then((doc) => {
+    if (docResync.layout !== read || (adoptedDocBoot && doc.boot !== adoptedDocBoot)) return;
     if (appliedSrcRev !== rev || documentReset.adoptedEpoch !== epoch || documentReset.pending) return;
     if (Number(doc.report?.srcRev ?? doc.report?.rev) !== Number(rev)) return;
     // (read between an update and its report, the lists are of the next source: docResync)
@@ -1710,7 +1774,11 @@ function resyncPendingLayout() {
       committedCanonicalGeneration.residentLayoutCompatible = true;
     }
     tryCommitProvisionalStages();
-  }).catch(() => {}).finally(() => { pendingLayoutResyncing = false; });
+  }).catch(() => {}).finally(() => {
+    if (docResync.layout !== read) return;
+    docResync.layout = null;
+    pumpDocResync();
+  });
 }
 
 // A canonical report that stalls the canonical (its newest compile failed,
@@ -3059,6 +3127,8 @@ function releaseHeldPatches(frozen = false) {
 // of pages no later report sends. The held patches go, and the lists are
 // owed until /doc brings them.
 function streamReconnected() {
+  if (docResync.boot) docResync.boot.invalid = true;
+  cancelLayoutRead();
   dropHeldPatches();
   docResync.unknown = true;
   docResync.covered.clear();
@@ -3079,9 +3149,20 @@ function streamReconnected() {
 // missing source and lists arrive, even if the stream sends nothing else.
 const DOC_RESYNC_MAX_DELAY = 12000;
 const DOC_RESYNC_TIMEOUT = 10000;
-const docResync = { stopped: false, unknown: false, wanted: false, request: null, at: -Infinity,
+const docResync = { boot: null, layout: null, stopped: false, unknown: false, wanted: false, request: null, at: -Infinity,
   delay: HELD_PATCH_MS, timer: null, pages: new Set(), covered: new Set(), coverageSource: null,
   get owed() { return this.unknown || this.pages.size > 0; } };
+function cancelDocBoot() {
+  const read = docResync.boot;
+  docResync.boot = null;
+  if (!read) return;
+  if (read.retry != null) clearTimeout(read.retry);
+  read.controller.abort();
+}
+function cancelLayoutRead() {
+  docResync.layout?.controller?.abort();
+  docResync.layout = null;
+}
 function docResyncNeeded() {
   return docResync.owed || docResync.wanted && heldPatchEvents.some(msg => !lastReportFrozen || msg.srcRev > appliedSrcRev);
 }
@@ -3138,8 +3219,9 @@ function scheduleRecoveryTimer(callback, wait) {
   return timer;
 }
 function pumpDocResync() {
-  if (docResync.stopped || !docResyncNeeded() || docResync.request || documentReset.pending ||
+  if (docResync.stopped || docResync.boot || !docResyncNeeded() || docResync.request || documentReset.pending ||
       !docRecoveryVisible() || typeof fetch !== 'function') return;
+  cancelLayoutRead();
   const now = viewClock();
   const wait = docResync.at - now;
   if (wait > 0) {
@@ -3196,6 +3278,8 @@ function pauseDocResync() {
 }
 function teardownDocRecovery() {
   docResync.stopped = true;
+  cancelDocBoot();
+  cancelLayoutRead();
   dropHeldPatches();
   clearDocResync();
 }
@@ -5082,6 +5166,7 @@ function ensureShell(n) {
 
 /** Reconcile shells + per-page overlays after a canonical compile lands. */
 function syncCanonical() {
+  if (docResync.boot) return;
   let opaqueBatch = null;
   if (canonical && canonical.id) {
     // Dirty marks are retired with the actual generation commit. Metadata
@@ -12499,7 +12584,6 @@ function openEventStream() {
   stream.onmessage = (ev) => {
     if (sse !== stream) return;
     try {
-      stateEventEpoch++;
       const tracing = Array.isArray(globalThis.__tdomStageTrace);
       if (tracing) traceStage('event', null, { bytes: ev.data.length });
       const msg = JSON.parse(ev.data);
@@ -12511,12 +12595,17 @@ function openEventStream() {
         stream.close();
         streamLists.clear();
         openEventStream();
-        void boot();
+        if (docResync.boot) docResync.boot.invalid = true;
+        else void boot(documentReset.pending?.epoch ?? null);
         return;
       }
       if (tracing) traceStage('parsed', null, { kind: msg.kind });
-      receivePreviewEvent(msg);
-    } catch { /* ignore malformed events */ }
+      if (docResync.boot && msg.kind !== 'reset' && msg.kind !== 'reset-pending') {
+        holdBootEvent(docResync.boot, msg, ev.data.length);
+      } else receivePreviewEvent(msg);
+    } catch {
+      if (docResync.boot) docResync.boot.invalid = true;
+    }
   };
 }
 openEventStream();

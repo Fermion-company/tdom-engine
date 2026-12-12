@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { eventViewer, pageList } from './helpers/provisional-viewer.js';
+
+const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+const reset = readFileSync(new URL('../web/reset-coordinator.js', import.meta.url), 'utf8');
+const span = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
+const replace = (page, text) => ({ type: 'replace-page', displayList: pageList(page, [{ op: 'glyphs', src: 'b1', text }]) });
+const doc = (extra = {}) => ({
+  documentEpoch: 2, boot: 'server', layoutRev: 5, layoutSrcRev: 2, source: 'base',
+  report: { rev: 5, srcRev: 2 }, pages: [pageList(1)], ...extra,
+});
+const update = (rev, srcRev, patches, pageCount = 1) => ({
+  kind: 'update', report: { rev, srcRev, patches, stats: { pageCount } },
+});
+
+function viewer(t) {
+  const v = eventViewer([]);
+  const timers = new Map();
+  const reads = [], synced = [], reports = [];
+  Object.assign(v, {
+    AbortController, shipWaveBatch: null, serverBootId: 'server', bootComplete: true, reads, synced, reports,
+    navigator: { deviceMemory: 1 }, window: { parent: { postMessage() {} } }, embedActivationId: 'live',
+    embeddedViewport() {}, cancelDirectOpenings() {}, cancelObsoleteOpaqueBatches() {},
+    deferredDirectPresentationCommits: new Set(), directEditRevisits: [], shipGlyphCache: new Map(),
+    statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, syncEditorHighlight() {},
+    syncCanonical() { synced.push(v.appliedSrcRev); }, renderInspector(r) { reports.push(r.rev); },
+    setMode(mode) { v.mode = mode; }, rememberOutlines() {},
+    EventSource: class { constructor() { v.stream = this; } close() {} },
+    fetch(url, { signal }) {
+      assert.equal(url, '/doc');
+      return new Promise(resolve => reads.push({ signal, answer: d => resolve({ ok: true, json: async () => d }) }));
+    },
+    setTimeout(fn) { timers.set(fn, fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+    retry() { assert.equal(timers.size, 1); const [fn] = timers.keys(); timers.delete(fn); fn(); },
+  });
+  v.pagesEl.append = () => {};
+  vm.runInContext(reset + '\ndocumentReset = new window.TdomDocumentResetCoordinator({ hostRequired: true });\n' +
+    span('function holdBootEvent', '// ---------------------------------------------------------------- pages') +
+    span('const streamLists = new Map();', '\nopenEventStream();') + '\nopenEventStream();', v);
+  v.send = msg => v.stream.onmessage({ data: JSON.stringify({ documentEpoch: 2, ...msg }) });
+  v.start = epoch => {
+    v.send({ kind: 'reset-pending', documentEpoch: epoch });
+    v.send({ kind: 'reset', documentEpoch: epoch });
+    v.documentReset.acknowledge(epoch);
+    v.maybeAdoptCompletedReset(epoch);
+  };
+  v.stream.onopen();
+  v.start(2);
+  t.after(v.teardown);
+  return v;
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('one reset read replays the uncovered reports and lists in order before readiness', async t => {
+  const v = viewer(t);
+  v.maybeAdoptCompletedReset(2);
+  v.send({ kind: 'source-edit-location', srcRev: 2 });
+  v.send(update(5, 2, [replace(1, 'covered')]));
+  v.send(update(6, 3, [replace(1, 'edited')]));
+  v.send({ kind: 'patches', rev: 7, srcRev: 3, patches: [replace(2, 'added')], pageCount: 2 });
+  assert.equal(v.bootComplete, false);
+  assert.deepEqual(v.reports, []);
+  v.reads[0].answer(doc({ canonical: { id: 1, rev: 2, pageCount: 1 } }));
+  await settle();
+  assert.equal(v.reads.length, 1);
+  assert.deepEqual(v.reports, [5, 6]);
+  assert.deepEqual(v.synced, [3]);
+  assert.equal(v.appliedRev, 7);
+  assert.equal(v.provisionalDisplayLists.get(1).commands[0].text, 'edited');
+  assert.equal(v.provisionalDisplayLists.get(2).commands[0].text, 'added');
+  assert.equal(v.bootComplete, true);
+});
+
+test('a cut covered by the snapshot still decodes the next cut, even before its report', async t => {
+  const v = viewer(t);
+  const cut = (rev, srcRev, commands) => v.send({ kind: 'patches', rev, srcRev,
+    patches: [{ type: 'replace-page', displayList: pageList(1, commands) }], pageCount: 1 });
+  cut(5, 2, { n: 1, all: replace(1, 'old').displayList.commands });
+  cut(7, 3, { n: 2, base: 1, of: 1, head: 0, tail: 0, mid: replace(1, 'new').displayList.commands });
+  v.send(update(6, 3, [replace(1, 'earlier')]));
+  v.reads[0].answer(doc({ report: { rev: 4, srcRev: 2 } }));
+  await settle();
+  assert.deepEqual(v.reports, [4, 6]);
+  assert.equal(v.provisionalDisplayLists.get(1).commands[0].text, 'new');
+  assert.equal(v.reads.length, 1);
+});
+
+for (const [why, interrupt] of [
+  ['reconnect', v => v.stream.onopen()],
+  ['missing revision', v => v.send(update(7, 3, []))],
+  ['patch without its report', v => v.send({ kind: 'patches', rev: 6, srcRev: 3, patches: [] })],
+  ['missing source', v => v.send(update(6, 4, []))],
+  ['overflow', v => v.send(update(6, 3, [replace(1, 'x'.repeat(2 ** 20))]))],
+  ['bad cut', v => v.send({ kind: 'patches', rev: 6, srcRev: 2, patches: [
+    { type: 'replace-page', displayList: pageList(1, { n: 3, base: 2, of: 1 }) }] })],
+  ['between source and report', () => ({ layoutSrcRev: 3 })],
+  ['previous server', () => ({ boot: 'previous' })],
+]) test('one retry without publishing an obsolete base after ' + why, async t => {
+  const v = viewer(t);
+  const override = interrupt(v);
+  v.reads[0].answer(doc(override));
+  await settle();
+  assert.deepEqual(v.reports, []);
+  assert.equal(v.bootComplete, false);
+  v.maybeAdoptCompletedReset(2);
+  assert.equal(v.reads.length, 1);
+  v.retry();
+  v.reads[1].answer(doc({ layoutRev: 8, layoutSrcRev: 4, report: { rev: 8, srcRev: 4 } }));
+  await settle();
+  assert.deepEqual(v.reports, [8]);
+  assert.equal(v.reads.length, 2);
+});
+
+test('a newer reset cancels the old reader and drops its delayed answer and buffered edits', async t => {
+  const v = viewer(t);
+  v.send(update(6, 3, []));
+  v.start(3);
+  assert.ok(v.reads[0].signal.aborted);
+  v.reads[1].answer(doc({ documentEpoch: 3 }));
+  await settle();
+  v.reads[0].answer(doc());
+  await settle();
+  assert.deepEqual(v.reports, [5]);
+  assert.equal(v.documentReset.adoptedEpoch, 3);
+});
+
+test('a pending mapping does not split the read or publish an older opaque generation', async t => {
+  const v = viewer(t);
+  let release;
+  v.ensurePresentedDomSnapshot = () => new Promise(resolve => { release = resolve; });
+  v.reads[0].answer(doc({ mode: 'opaque', canonical: { id: 1, rev: 2, pageCount: 1 } }));
+  await settle();
+  v.send({ kind: 'reset' });
+  v.send(update(6, 3, [replace(1, 'structured again')]));
+  assert.equal(v.reads.length, 1);
+  assert.equal(v.bootComplete, false);
+  release();
+  await settle();
+  assert.deepEqual(v.synced, [3]);
+  assert.equal(v.mode, 'structured');
+  assert.equal(v.provisionalDisplayLists.get(1).commands[0].text, 'structured again');
+});
+
+test('an old tail is not restored by a covered event after a shrink', async t => {
+  const v = viewer(t);
+  v.send(update(6, 3, [replace(1, 'shorter'), { type: 'remove-pages', from: 2 }]));
+  v.send({ kind: 'patches', rev: 5, srcRev: 2, pageCount: 2, patches: [replace(2, 'obsolete')] });
+  v.reads[0].answer(doc({ pages: [pageList(1), pageList(2)] }));
+  await settle();
+  assert.deepEqual([...v.provisionalDisplayLists.keys()], [1]);
+  assert.deepEqual(v.reports, [5, 6]);
+});
+
+test('recovery does not compete with boot, and teardown retires a pending answer', async t => {
+  const v = viewer(t);
+  vm.runInContext('docResync.unknown = true; pumpDocResync()', v);
+  assert.equal(v.reads.length, 1);
+  v.teardown();
+  assert.ok(v.reads[0].signal.aborted);
+  v.reads[0].answer(doc());
+  await settle();
+  assert.deepEqual(v.reports, []);
+});
