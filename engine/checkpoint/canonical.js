@@ -886,10 +886,7 @@ export class CanonicalRenderer {
     // additionally needs the same root and every recorded project input.
     const aux = seeds?.aux ?? refs?.labels;
     if (onSameInputs && typeof aux === 'string' && Buffer.byteLength(aux) <= PROJECT_SEED_MAX_BYTES &&
-        refs?.root === this.#rootDigest(source) && Array.isArray(refs.inputs) && refs.inputs.length <= MAX_FLS_INPUTS &&
-        refs.inputs.every((entry) => Array.isArray(entry) && typeof entry[0] === 'string' &&
-          isPathInside(this.docDir, entry[0]) && typeof entry[1] === 'string' &&
-          this.#effectiveInputHash(entry[0]) === entry[1])) onSameInputs(aux);
+        this.#openingInputsMatch(refs, source)) onSameInputs(aux);
     if (typeof seeds?.aux !== 'string') return false;
     let bytes = 0;
     for (const ext of BUILD_SEED_EXTENSIONS) {
@@ -900,6 +897,23 @@ export class CanonicalRenderer {
     if (bytes > PROJECT_SEED_MAX_BYTES) return false;
     this.#seedBuildAuxFiles(seeds);
     this.projectSeedsPlaced = true;
+    return true;
+  }
+
+  #openingInputsMatch(refs, source) {
+    if (!Array.isArray(refs?.inputs) || refs.inputs.length > MAX_FLS_INPUTS ||
+        refs.root !== this.#rootDigest(source)) return false;
+    for (const entry of refs.inputs) {
+      if (!Array.isArray(entry)) return false;
+      const [file, digest] = entry;
+      if (typeof file !== 'string' || !path.isAbsolute(file) || typeof digest !== 'string') return false;
+      // makeindex writes the job's own index between passes. The recorder
+      // sees only the read, and resetDocument removes it before every open.
+      if (file === path.join(this.workDir, 'canon.ind') && !existsSync(file)) continue;
+      if (!isPathInside(this.docDir, file) && file !== path.join(this.workDir, 'canon.ind') &&
+          file !== path.join(this.workDir, 'canon.bbl')) return false;
+      if (this.#effectiveInputHash(file) !== digest) return false;
+    }
     return true;
   }
 

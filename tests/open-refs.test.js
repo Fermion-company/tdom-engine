@@ -99,18 +99,24 @@ test('hyperref uses five fields and checks the destination without replaying the
   assert.throws(() => labelTable.finishHints(new Map([['eq:a', 1]]), new Map([['eq:a', 'other']])), /unconfirmed/);
 });
 
-for (const kind of ['input', 'include', 'mismatch', 'Build']) {
+for (const kind of ['input', 'include', 'mismatch', 'Build', 'index']) {
   test(`the opening walk checks a forward reference from ${kind}`, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'tdom-open-split-'));
     const workDir = path.join(dir, 'work');
     const file = path.join(dir, 'main.tex');
     const child = path.join(dir, 'part.tex');
+    const index = kind === 'index';
     const source = String.raw`\documentclass{article}
+${index ? String.raw`\usepackage{makeidx}\makeindex` : ''}
 \usepackage{hyperref}
 \begin{document}
 Marker see \ref{topic} here.
 
 \input{part}
+
+${index ? String.raw`Item\index{item}
+
+\printindex` : ''}
 \end{document}`.replace('\\input', kind === 'include' ? '\\include' : '\\input');
     writeFileSync(file, source);
     writeFileSync(child, String.raw`\section{One \textbf{title}}\label{topic}`);
@@ -125,6 +131,7 @@ Marker see \ref{topic} here.
     const saved = path.join(cache, readdirSync(cache)[0]);
     const stored = JSON.parse(readFileSync(saved, 'utf8'));
     assert.ok(stored.refs.inputs.some(([name]) => name.endsWith('part.tex')));
+    if (index) assert.ok(stored.refs.inputs.some(([name]) => name.endsWith('canon.ind')));
     if (kind === 'mismatch') {
       stored.seeds.aux = stored.seeds.aux.replace('topic}{{1}', 'topic}{{9}');
       writeFileSync(saved, JSON.stringify(stored));
@@ -149,8 +156,13 @@ Marker see \ref{topic} here.
       assert.equal(marker.galley.tdomRefVals.topic, '1');
       assert.equal(engine.labelTable.hints, null);
     } finally { await engine.close(); }
-    writeFileSync(child, 'Different.');
-    const next = new CanonicalRenderer(options);
+    // The baseline may already have replaced the cache. Check the very
+    // same record that supplied this walk, including an overlay change.
+    writeFileSync(saved, JSON.stringify(stored));
+    const overlayDir = mkdtempSync(path.join(dir, 'overlay-'));
+    const changed = kind === 'input' ? path.join(overlayDir, 'part.tex') : child;
+    writeFileSync(changed, 'Different.');
+    const next = new CanonicalRenderer({ ...options, overlayDir });
     try {
       next.restoreProjectSeeds(file, source, { onSameInputs: () => assert.fail('changed input') });
     } finally { next.dispose(); }
