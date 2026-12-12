@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { CanonicalRenderer } from '../engine/checkpoint/canonical.js';
+import { LabelTable } from '../engine/checkpoint/label-table.js';
+import { buildJobBlockBody } from '../engine/checkpoint/job-body.js';
+import { resolvedInGalley } from '../engine/checkpoint/util/galley.js';
+
+const line = String.raw`\newlabel{eq:a}{{2.1}{7}{}{equation.2.1}{}}`;
+const job = (labelTable) => buildJobBlockBody({
+  block: { id: 'p', text: String.raw`See \ref{eq:a}.` }, idx: 0, ck: {}, labelTable,
+});
+
+test('a numeric hint resolves a forward reference only when the resident confirms it', () => {
+  const table = new LabelTable();
+  table.beginHints(line);
+  const { refSnapshot, body } = job(table);
+  assert.equal(table.has('eq:a'), false);
+  assert.equal(table.ever.has('eq:a'), false);
+  assert.match(body.toString(), /r@eq:a\}\{\{2\.1\}\{1\}\}/);
+  const block = { galley: { tdomRefVals: refSnapshot } };
+  assert.equal(resolvedInGalley(block, 'eq:a', table), false);
+  table.set('eq:a', '2.1');
+  table.finishHints(new Map([['eq:a', 1]]));
+  assert.equal(resolvedInGalley(block, 'eq:a', table), true);
+  table.delete('eq:a');
+  assert.equal(job(table).refSnapshot['eq:a'], undefined);
+});
+
+test('an absent, moved or multiply defined label rejects the hinted walk and drops its hints', () => {
+  for (const [count, value] of [[0, undefined], [1, '9'], [2, '2.1']]) {
+    const table = new LabelTable();
+    table.beginHints(line);
+    job(table);
+    if (count) table.set('eq:a', value);
+    assert.throws(() => table.finishHints(new Map([['eq:a', count]])), /unconfirmed/);
+    assert.equal(job(table).refSnapshot['eq:a'], value);
+  }
+});
+
+test('duplicate labels, commands and nonnumeric fields are never injected from aux', () => {
+  for (const aux of [line + '\n' + line, line.replace('2.1', '\\foo'), line.replace('{7}', '{iv}'), 'other']) {
+    const table = new LabelTable();
+    table.beginHints(aux);
+    assert.equal(job(table).refSnapshot['eq:a'], undefined);
+    table.finishHints(new Map());
+  }
+});
+
+test('a page reference cannot use a label number as its page', () => {
+  const labelTable = new LabelTable();
+  labelTable.beginHints(line);
+  const { refSnapshot } = buildJobBlockBody({
+    block: { id: 'p', text: String.raw`Page \pageref{eq:a}.` }, idx: 0, ck: {}, labelTable,
+  });
+  assert.equal(refSnapshot['eq:a'], undefined);
+  labelTable.finishHints(new Map());
+});
+
+test('the same preamble can seed a compile but only the same root can hint a JOB', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-open-refs-'));
+  const options = { workDir: path.join(dir, 'canonical'), docDir: dir };
+  const source = String.raw`\documentclass{article}
+\begin{document}
+See \ref{topic}.
+\section{One}\label{topic}
+\end{document}`;
+  try {
+    const first = new CanonicalRenderer(options);
+    try {
+      first.restoreProjectSeeds('main.tex', source);
+      await first.ensure(source, 1);
+    } finally { first.dispose(); }
+    for (const text of [source, source.replace('One', 'Two')]) {
+      const next = new CanonicalRenderer(options);
+      try {
+        let hints = null;
+        const placed = next.restoreProjectSeeds('main.tex', text, { onSameRoot: (aux) => { hints = aux; } });
+        assert.equal(placed, true);
+        if (text === source) assert.match(hints, /\\newlabel\{topic\}/);
+        else assert.equal(hints, null);
+      } finally { next.dispose(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

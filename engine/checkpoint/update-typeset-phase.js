@@ -48,6 +48,11 @@ export async function runUpdateTypesetPhase(engine, {
   const dirtyBlocks = [];
   const depDirty = [];
   const changedLabels = new Set();
+  // Only the first walk of this open, never a retry or an edit.
+  if (engine.opening?.aux && !oldBlocks.length && engine.geometry?.hyperref !== 1) {
+    engine.labelTable.beginHints(engine.opening.aux);
+    engine.opening.aux = null;
+  }
   let typesetCount = 0;
   let forkMs = 0;
 
@@ -510,6 +515,7 @@ export async function runUpdateTypesetPhase(engine, {
     if (verdict === 'verify') engine.pendingChain.plainBlockId = plainPreviewAdmission.blockId;
   }
 
+  if (engine.labelTable.hints) engine.labelTable.finishHints(engine.labelCount);
   flushVanishedLabels(engine.vanishedLabels, engine.labelCount, engine.labelTable, changedLabels);
 
   // Backward references: a label defined LATER in the chain (new figure,

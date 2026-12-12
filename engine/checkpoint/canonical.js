@@ -861,7 +861,7 @@ export class CanonicalRenderer {
    * binds the project, for an open that adopts a Build generation and its
    * own seeds or restarts its aux on purpose.
    */
-  restoreProjectSeeds(mainFile, source, { place = true } = {}) {
+  restoreProjectSeeds(mainFile, source, { place = true, onSameRoot } = {}) {
     this.projectSeedKey = typeof mainFile === 'string' && mainFile
       ? createHash('sha256').update(`${this.docDir}\0${path.resolve(this.docDir, mainFile)}`).digest('hex').slice(0, 32)
       : null;
@@ -892,6 +892,7 @@ export class CanonicalRenderer {
     if (bytes > PROJECT_SEED_MAX_BYTES) return false;
     this.#seedBuildAuxFiles(seeds);
     this.projectSeedsPlaced = true;
+    if (onSameRoot && stored.singleRoot === this.#rootDigest(source)) onSameRoot(seeds.aux);
     return true;
   }
 
@@ -900,7 +901,7 @@ export class CanonicalRenderer {
     try { rmSync(path.join(this.workDir, PROJECT_SEED_DIR, `${this.projectSeedKey}.json`), { force: true }); } catch { /* best effort */ }
   }
 
-  #persistProjectSeeds(seedFiles, source) {
+  #persistProjectSeeds(seedFiles, source, inputManifest) {
     if (!this.projectSeedKey || process.env.TDOM_CANON_PROJECT_SEEDS === '0') return;
     // \include writes one aux per child, which canon.aux only \@input's and
     // the pass loop's aux-family check does not hash: a restored canon.aux
@@ -929,7 +930,10 @@ export class CanonicalRenderer {
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       mkdirSync(dir, { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ version: PROJECT_SEED_VERSION, preamble: preambleHash(source), seeds }), 'utf8');
+      // A preamble match is enough for a fresh compile. Only an unchanged
+      // root without other recorded project inputs may hint a resident JOB.
+      const singleRoot = inputManifest?.size === 0 ? this.#rootDigest(source) : undefined;
+      writeFileSync(tmp, JSON.stringify({ version: PROJECT_SEED_VERSION, preamble: preambleHash(source), singleRoot, seeds }), 'utf8');
       renameSync(tmp, file);
       const names = readdirSync(dir).filter((name) => name.endsWith('.json'));
       if (names.length > PROJECT_SEED_MAX_FILES) {
@@ -2238,7 +2242,7 @@ export class CanonicalRenderer {
     }
     this.#registerGeneration(generation, { promote: !obsolete });
     this.#captureSyncSources(generation, source, compileStartedAt);
-    if (!obsolete) this.#persistProjectSeeds(seedFiles, source);
+    if (!obsolete) this.#persistProjectSeeds(seedFiles, source, inputManifest);
     // Keep PDF import/open off the typing path. This intentionally does not
     // await: canonical pixels are already committed and the index is merely
     // an optional fast-proof accelerator.

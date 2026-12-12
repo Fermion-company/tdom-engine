@@ -60,10 +60,12 @@ export function buildJobBlockBody({
     // record the exact values injected below: resolvedInGalley compares
     // them against the live table instead of guessing from rendered text
     refSnapshot = {};
-    for (const key of refKeys) refSnapshot[key] = labelTable.get(key);
     const defs = [];
     for (const key of refKeys) {
-      const val = labelTable.get(key);
+      const hintable = labelTable.hints && !override &&
+        (text.includes(`\\ref{${key}}`) || text.includes(`\\eqref{${key}}`));
+      const val = hintable ? labelTable.forJob(key) : labelTable.get(key);
+      refSnapshot[key] = val;
       const cs = key.startsWith('cite:') ? `b@${key.slice(5)}` : `r@${key}`;
       if (val === undefined) {
         // vanished label: neutralize stale definitions in this lineage.

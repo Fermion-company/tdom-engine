@@ -264,7 +264,10 @@ export class CheckpointEngine {
     // from nothing, as before.
     const source = this.store.get(file);
     const reserved = this.srcRev + 1;
-    this.canonical.restoreProjectSeeds(file, source, { place: canonicalBaseline && projectSeeds });
+    this.canonical.restoreProjectSeeds(file, source, {
+      place: canonicalBaseline && projectSeeds,
+      onSameRoot: process.env.TDOM_OPEN_REFS !== '0' ? (aux) => { opening.aux = aux; } : null,
+    });
     // (it starts before the gate has read the source: ship-paint.lua)
     this.canonical.shipPaintWatch = true;
     if (canonicalBaseline && process.env.TDOM_CANON_EARLY_BASELINE !== '0') {
@@ -278,6 +281,7 @@ export class CheckpointEngine {
       if (canonicalBaseline && this.srcRev < reserved) this.srcRev = reserved;
       throw error;
     } finally {
+      opening.aux = null;
       void this.#finishOpening(opening);
     }
   }
@@ -2895,6 +2899,7 @@ export class CheckpointEngine {
       });
     } catch (err) {
       this.bootRescueBudgetMs = 0;
+      if (this.labelTable.hints) this.labelTable.discardHints();
       if (this.closed) throw err; // shutting down — no rebuild, no opaque demotion
       if (!retry) {
         this.diagnostics.push('typeset phase failed (' + err.message + ') — full rebuild');
