@@ -1,3 +1,4 @@
+import { checkpointAllocation } from './checkpoint-selection.js';
 import { maybeHoldRenderCheckpoint } from './render-hold.js';
 
 // A resumed propagation owns its continuation even when the next edit's
@@ -22,43 +23,35 @@ export function checkpointIndicesForPeers(checkpoints, peers) {
 export function sharedCheckpointBudget({
   maxCheckpoints,
   checkpoints,
-  shippingEnabled,
   shippingRootOnly = false,
   currentJob = null,
   activeResidentRenders = new Map(),
+  ...options
 }) {
-  // The shared logical target is 2M. Mandatory roots/bases can exceed it
-  // when the target is too small; correctness owners win and optional
-  // coverage degrades first. Dying PIDs are observed by the reap queue.
   const base = Math.max(1, Math.floor(Number(maxCheckpoints) || 1));
+  const { enabled, rootOnly, additional } = checkpointAllocation(options);
+  const single = rootOnly || shippingRootOnly;
+  // The shared logical target is 2M. Adding shipping to a memory-bound
+  // document must not displace its M resident checkpoints, even during a
+  // JOB. At the floor only the waiting root and its feeder are added.
   const total = base * 2;
-  // The chain stands on three processes of its own whatever the resident
-  // layer does: its root, the boundary the running replay started from and
-  // the one left before the edit. A chain that always starts from the
-  // root has no other boundaries to reserve.
-  const shippingRoles = shippingEnabled ? Math.min(shippingRootOnly ? 1 : 3, base) : 0;
-  const shippingFeeder = shippingEnabled ? 1 : 0;
+  const shippingFeeder = enabled ? 1 : 0;
+  const shippingRoles = single ? 1 : Math.min(3, base);
   const materializedJob = currentJob?.pid &&
     [...checkpoints.values()].some(peer => peer.pid === currentJob.pid);
   const residentReservations = (currentJob && !materializedJob ? 1 : 0) +
     (activeResidentRenders?.size ?? 0);
-  const residentLimit = shippingEnabled
-    ? Math.max(1, total - shippingRoles - shippingFeeder - residentReservations)
-    : Infinity;
+  const available = total - shippingRoles - shippingFeeder - residentReservations;
+  const residentLimit = !enabled ? Infinity : single ? base : Math.max(additional ? base : 1, available);
   const residentLogical = distinctCheckpointPeerCount(checkpoints) + residentReservations;
-  // Beyond its three the chain keeps a process on every slot of the target
-  // the resident layer leaves free. Each one shortens what the first key at
-  // a new place replays (52 pages of LuaTeX-ja, a key on page 27 with no
-  // process left before it: 876 ms with two processes, 190 ms with eight)
-  // and costs what any fork here costs once its parent has run on, its own
-  // copy of the heap (50-140 MB each there) -- which is what the target is
-  // derived from (checkpoint-selection.js: memoryCheckpointCeiling). The
-  // resident layer takes a slot back by filling it: the chain trims to
-  // this limit after every resident cap (ShippingChain#trimCheckpoints).
-  const shippingLimit = shippingEnabled
-    ? shippingRootOnly ? 1 : Math.max(1, total - residentLogical - shippingFeeder)
+  // Lend unused slots to the chain until resident coverage needs them.
+  // On 52 pages of LuaTeX-ja the first key on page 27 took 876 ms with
+  // two processes and 190 ms with eight. Count aliases only once and
+  // charge active owners before ShippingChain#trimCheckpoints runs.
+  const shippingLimit = enabled
+    ? single ? 1 : Math.max(1, total - residentLogical - shippingFeeder)
     : 0;
-  return { residentLimit, shippingLimit, residentReservations };
+  return { residentLimit, shippingLimit, residentReservations, rootOnly: single };
 }
 
 function availableKeepSet(

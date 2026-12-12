@@ -4,6 +4,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { ShippingChain, readsNoFile } from './shipping.js';
 import { auxLabelValues, auxWithIncluded, shippingLabelSeed } from './shipping-seeds.js';
 import { uniformCanonicalGeometry } from './canonical-arrival.js';
+import { engineCheckpointOptions } from './checkpoint-selection.js';
 import { sharedCheckpointBudget } from './checkpoint-retirement.js';
 
 const RETRY_LIMIT = 3;
@@ -508,7 +509,7 @@ export function makeShippingChain(engine, queueShipBoot) {
     checkpointBudget: () => sharedCheckpointBudget({
       maxCheckpoints: engine.maxCheckpoints,
       checkpoints: engine.checkpoints,
-      shippingEnabled: true,
+      ...engineCheckpointOptions(engine),
       currentJob: engine.currentJob,
       activeResidentRenders: engine.activeResidentRenderCheckpoints,
     }).shippingLimit,

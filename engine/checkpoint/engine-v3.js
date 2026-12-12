@@ -123,9 +123,9 @@ import { pageHfSig } from './header-footer.js';
 import { buildPagePatches } from './page-patches.js';
 import { adoptGalleyBlock, exactFallbackEligible, exitStateVec, galleyIdentityHash } from './galley-adoption.js';
 import { cropRenderTargets } from './render-chunks.js';
-import { checkpointBudgetFor, checkpointKeepSet, checkpointMemoryFloorKb, memoryCheckpointCeiling, nearestCheckpoint,
-  nextTypesetCost,
-  gridMissingBoundaries,
+import {
+  checkpointAllocation, checkpointBudgetFor, checkpointKeepSet, checkpointMemoryFloorKb,
+  engineCheckpointOptions, gridMissingBoundaries, memoryCheckpointCeiling, nearestCheckpoint, nextTypesetCost,
 } from './checkpoint-selection.js';
 import { reapDyingPids } from './dying-pids.js';
 import {
@@ -2239,7 +2239,7 @@ export class CheckpointEngine {
     const budget = sharedCheckpointBudget({
       maxCheckpoints: this.maxCheckpoints,
       checkpoints: this.checkpoints,
-      shippingEnabled: this.#shippingAffordable() || this.shipping?.rootOnly,
+      ...engineCheckpointOptions(this),
       shippingRootOnly: this.shipping?.rootOnly,
       currentJob: this.currentJob,
       activeResidentRenders: this.activeResidentRenderCheckpoints,
@@ -3002,8 +3002,8 @@ export class CheckpointEngine {
    * source comparison at the end.
    */
   async #bootShipping() {
-    const rootOnly = !this.#shippingAffordable();
-    if (rootOnly && !this.#canShipFromRoot()) return;
+    const { enabled, rootOnly } = checkpointAllocation(engineCheckpointOptions(this));
+    if (!enabled) return;
     return bootShippingHelper(this, {
       rootOnly,
       makeShipping: () => this.#makeShipping(),
@@ -3028,29 +3028,8 @@ export class CheckpointEngine {
     return checkpointMemoryFloorKb(this);
   }
 
-  /** The shipping chain is a second lineage of forks with heaps of its own,
-   * and it shares the checkpoint budget: under a memory bound of three it
-   * left the resident chain two, so every keystroke replayed the blocks of
-   * its page again (0.4-0.8 s where 0.17-0.24 s is possible) and the pages
-   * beside it never got their exact pixels. A document that depends on
-   * shipped pages (shipping-exact) keeps the chain. */
-  #shippingAffordable() {
-    return !!this.shipping && (this.previewPolicy === 'shipping-exact' || !this.#memoryBound());
-  }
-
-  // The chapter window reads its subfiles whole. With only the root
-  // waiting, a feeder and that root leave the resident grid intact even
-  // at three checkpoints. Don't spend the resident's minimum as headroom.
-  #canShipFromRoot() {
-    const reads = this.shippingIncludeTrace;
-    return this.shipping?.privatePdf && this.overlayDir &&
-      reads.some(r => r.readPath !== r.actualPath) &&
-      reads.every(r => r.depth === 0 && r.command === 'subfile') &&
-      memoryCheckpointCeiling(this.#memoryFloorKb(), { minimum: 0 }) >= this.maxCheckpoints;
-  }
-
   #queueShipBoot() {
-    if (!this.#shippingAffordable() && !this.#canShipFromRoot()) return;
+    if (!checkpointAllocation(engineCheckpointOptions(this)).enabled) return;
     queueShipBootHelper(this, () => this.#bootShipping());
   }
 

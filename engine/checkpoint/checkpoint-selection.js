@@ -1,6 +1,8 @@
 import { totalmem } from 'node:os';
 import { stripComments } from './safety.js';
 
+const MIN_RESIDENT = 3; // Root and both sides of the caret.
+
 // This only chooses a replay frontier; every source token still executes.
 // Trailing spacing/flush commands are poor anchors for editing visible ink.
 function tailCheckpoints(blocks, limit) {
@@ -45,11 +47,11 @@ function tailCheckpoints(blocks, limit) {
  * preamble that holds 1 GB live (large CJK fonts, a book's package stack)
  * twelve checkpoints, as many again for the shipping chain, a canonical
  * compile and a Build filled a 16 GB Mac with 10 GB of swap and froze it.
- * A quarter of physical memory is the budget; ordinary documents (100-300 MB
- * live) never reach it. Fewer checkpoints only lengthen the replay towards a
- * caret that moved far away.
+ * A quarter of physical memory budgets the resident grid. The chain
+ * shares a target of twice that grid (sharedCheckpointBudget). A smaller
+ * grid lengthens replay towards a caret that moved far away.
  */
-export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), fraction = null, minimum = 3 } = {}) {
+export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), fraction = null, minimum = MIN_RESIDENT } = {}) {
   const live = Number(heapFloorKb) * 1024;
   if (!(live > 0)) return Infinity;
   const share = Number(fraction ?? process.env.TDOM_CHECKPOINT_MEMORY_FRACTION ?? 0.25);
@@ -65,12 +67,38 @@ export function checkpointMemoryFloorKb(engine) {
   return Math.max(Number(engine.confirmedLiveHeapKb) || 0, Number(engine.cloneChargeKb) || 0);
 }
 
-export function checkpointBudgetFor(blockCount, { ceiling = 64, pageCount = null, heapFloorKb = 0, totalBytes = undefined } = {}) {
+// The live heap determines whether this is an additional shipping chain.
+// A Windows clone charge can reduce the grid but must not turn an existing
+// chain off. A chain required for exact display also keeps its page forks.
+export function checkpointAllocation({
+  heapFloorKb = 0, liveHeapKb = heapFloorKb, ceiling = Infinity,
+  totalBytes, fraction, shippingEnabled, shippingExact,
+}) {
+  if (!shippingEnabled) return { enabled: false, rootOnly: false, additional: false };
+  const slots = memoryCheckpointCeiling(heapFloorKb, { totalBytes, fraction, minimum: 0 });
+  const live = liveHeapKb === heapFloorKb ? Math.max(MIN_RESIDENT, slots)
+    : memoryCheckpointCeiling(liveHeapKb, { totalBytes, fraction });
+  const additional = !shippingExact && live < ceiling;
+  const enabled = !additional || slots >= MIN_RESIDENT;
+  return { enabled, rootOnly: additional && slots === MIN_RESIDENT, additional };
+}
+
+export function engineCheckpointOptions(engine) {
+  return {
+    heapFloorKb: checkpointMemoryFloorKb(engine),
+    liveHeapKb: engine.confirmedLiveHeapKb,
+    ceiling: engine.checkpointCeiling,
+    shippingEnabled: !!engine.shipping,
+    shippingExact: engine.previewPolicy === 'shipping-exact',
+  };
+}
+
+export function checkpointBudgetFor(blockCount, { ceiling = 64, pageCount = null, heapFloorKb = 0, totalBytes, fraction } = {}) {
   const count = Math.max(0, Math.floor(Number(blockCount) || 0));
   const top = Math.max(1, Math.floor(Number(ceiling) || 1));
   const pages = Math.floor(Number(pageCount));
   const pageBudget = Number.isFinite(pages) && pages > 0 ? pages + 1 : Infinity;
-  const memory = memoryCheckpointCeiling(heapFloorKb, totalBytes === undefined ? {} : { totalBytes });
+  const memory = memoryCheckpointCeiling(heapFloorKb, { totalBytes, fraction });
   return Math.max(1, Math.min(top, count + 1, pageBudget, memory));
 }
 

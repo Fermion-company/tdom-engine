@@ -481,3 +481,67 @@ test('the checkpoint budget stays inside the machine for a heavy preamble', asyn
   // never below three: the root, one behind the caret and one ahead
   assert.equal(memoryCheckpointCeiling(8_000_000, { totalBytes: 8 * GiB }), 3);
 });
+
+test('shipping preserves the resident grid and existing page coverage across memory sizes', () => {
+  const GiB = 2 ** 30;
+  // Full grid on a long document. The last three columns are the original
+  // grid, the original chain and the new chain, excluding the feeder.
+  for (const [heap, ram, ceiling, resident, prior, shipping] of [
+    [0.1, 16, 12, 12, 11, 11], [0.1, 32, 24, 24, 23, 23],
+    [0.1, 64, 48, 48, 47, 47], [0.1, 128, 48, 48, 47, 47],
+    [0.3, 16, 12, 12, 11, 11], [0.3, 32, 24, 24, 23, 23],
+    [0.3, 64, 48, 48, 47, 47], [0.3, 128, 48, 48, 47, 47],
+    [0.6, 16, 12, 6, 0, 5], [0.6, 32, 24, 13, 0, 12],
+    [0.6, 64, 48, 26, 0, 25], [0.6, 128, 48, 48, 47, 47],
+    [1.3, 16, 12, 3, 0, 1], [1.3, 32, 24, 6, 0, 5],
+    [1.3, 64, 48, 12, 0, 11], [1.3, 128, 48, 24, 0, 23],
+  ]) {
+    const options = { ceiling, heapFloorKb: heap * GiB / 1024, totalBytes: ram * GiB,
+      fraction: 0.25, shippingEnabled: true };
+    const maxCheckpoints = checkpointBudgetFor(10000, options);
+    const checkpoints = new Map(Array.from({ length: maxCheckpoints }, (_, i) => [i, {}]));
+    const budget = sharedCheckpointBudget({ ...options, maxCheckpoints, checkpoints });
+    assert.deepEqual([maxCheckpoints, budget.shippingLimit], [resident, shipping], ram + '/' + heap);
+    assert.ok(budget.residentLimit >= resident);
+    assert.ok(prior ? budget.shippingLimit === prior : budget.shippingLimit > 0);
+    assert.ok(maxCheckpoints + budget.shippingLimit + 1 <= 2 * resident);
+    assert.equal(budget.rootOnly, shipping === 1);
+  }
+});
+
+test('a newly enabled chain yields slots to a pending JOB without shrinking the grid', () => {
+  const options = { ceiling: 8, heapFloorKb: 1024, totalBytes: 16 * 1024 ** 2, fraction: 0.25 };
+  assert.equal(checkpointBudgetFor(100, options), 4, 'no chain');
+  const checkpoints = new Map(Array.from({ length: 4 }, (_, i) => [i, {}]));
+  const budget = sharedCheckpointBudget({ ...options, shippingEnabled: true,
+    maxCheckpoints: 4, checkpoints, currentJob: {} });
+  assert.equal(budget.residentLimit, 4);
+  assert.equal(budget.shippingLimit, 2);
+  assert.equal(budget.rootOnly, false);
+});
+
+test('a chain required for exact display keeps its existing checkpoints at the memory floor', () => {
+  const opts = { ceiling: 12, totalBytes: 12 * 1024 ** 2, heapFloorKb: 1024, fraction: 0.25,
+    shippingEnabled: true, maxCheckpoints: 3, checkpoints: new Map([[0, {}], [1, {}], [2, {}]]) };
+  const budget = sharedCheckpointBudget({ ...opts, shippingExact: true });
+  assert.equal(budget.shippingLimit, 2);
+  assert.equal(budget.rootOnly, false);
+  assert.equal(sharedCheckpointBudget({ ...opts, totalBytes: 8 * 1024 ** 2 }).shippingLimit, 0);
+  const cloneBound = sharedCheckpointBudget({ ...opts, liveHeapKb: 128 });
+  assert.equal(cloneBound.shippingLimit, 2, 'a clone charge alone never disabled shipping');
+  assert.equal(cloneBound.rootOnly, false);
+});
+
+test('two shipping slots keep the local frontier in preference to the last page', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-two-slot-'));
+  const chain = new ShippingChain({ workDir: dir, checkpointBudget: () => 2 });
+  try {
+    for (const page of [0, 4, 7, 8]) chain.checkpoints.set(page, { alive: true, send() {} });
+    chain.frontier = { page: 7, state: 'ready' };
+    chain.trimCheckpoints();
+    assert.deepEqual(chain.info().checkpointPages, [0, 7]);
+  } finally {
+    await chain.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
