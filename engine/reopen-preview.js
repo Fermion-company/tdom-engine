@@ -9,7 +9,7 @@ export function currentPreview(live, request) {
 
 const special = /[\\{}$%&#^_~\r\n]/;
 export function changedLines(before, after, limit) {
-  if ((before.length + after.length) * 2 > limit) return null;
+  let remaining = limit;
   if (before === after) return [];
   const { body, hasBegin } = documentBounds(before);
   if (!hasBegin) return null;
@@ -23,6 +23,8 @@ export function changedLines(before, after, limit) {
     const line = before.slice(offset, a < 0 ? undefined : a);
     const now = after.slice(next, b < 0 ? undefined : b);
     if (line !== now) {
+      remaining -= 2 * (line.length + now.length) + 128;
+      if (remaining < 0) return null;
       const [start, n, insert] = textSplice(line, now);
       if (offset + start < body.start || offset + start + n > body.end ||
           !line.trim() || special.test(insert) || special.test(line.slice(start, start + n)) ||
@@ -42,14 +44,19 @@ export function changedLines(before, after, limit) {
 // A line that spans sheets cannot identify its own page. Record a
 // baseline as well: the same spelling elsewhere is not a source anchor.
 export function indexSheets(rows, tag, index, sheet = 0, y = null) {
-  const re = new RegExp('^\\{(\\d+)\\r?$|^[xgk]' + Number(tag) + ',(\\d+)(?:,\\d+)?:-?\\d+,(-?\\d+)', 'gm');
+  if (y && !index.x) index.x = new Float32Array(index.length);
+  const re = new RegExp('^\\{(\\d+)\\r?$|^[xgk]' + Number(tag) + ',(\\d+)(?:,\\d+)?:(-?\\d+),(-?\\d+)', 'gm');
   for (const m of rows.matchAll(re)) {
     if (m[1]) sheet = Number(m[1]);
     else {
       const line = +m[2];
-      if (line > 0 && line < index.length) {
+      if (line > 0 && line < index.length && (!index.select || index.select.has(line))) {
         index[line] = !sheet || index[line] && index[line] !== sheet ? -1 : sheet;
-        if (y && !y[line]) y[line] = +m[3] * 72 / (72.27 * 65536);
+        if (y && !y[line]) {
+          const scale = 72 / (72.27 * 65536);
+          y[line] = +m[4] * scale;
+          index.x[line] = +m[3] * scale;
+        }
       }
     }
   }
@@ -71,12 +78,16 @@ function printedRows(tsv) {
 
 // Match a whole printed row, left to right, just once. Do not try
 // every suffix of repeated words against every suffix of the source.
-function findSpan(rows, { line, start, end, insert, before, offset, baseline }) {
+function findSpan(rows, { line, start, end, insert, before, offset, baseline, anchorX }) {
   let best;
   for (const row of rows) {
     if (!row.length) continue;
     const first = row[0], last = row.at(-1);
     if (baseline != null && !(first.y <= baseline && baseline <= first.y + first.height)) continue;
+    // The first SyncTeX mark may sit in the preceding interword space.
+    // It cannot be in another column, even if the baseline agrees.
+    if (anchorX != null && (!Number.isFinite(anchorX) ||
+        anchorX < first.x - first.height || anchorX > last.x + last.width + last.height)) continue;
     const pos = line.indexOf(first.text);
     if (pos < 0 || pos > start) continue;
     let at = pos, top = first.y, bottom = top + first.height, right = first.x;

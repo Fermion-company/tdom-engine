@@ -1,5 +1,6 @@
-// This view owns disposable sheets only. It never mounts a provisional
-// snapshot, a hit map or a canonical image on a resident page.
+// A verified Build is the backing paper of an otherwise empty shell.
+// Only its masks and labels depend on the edit sequence. Resident
+// surfaces are never eligible for painting.
 window.TdomReopenView = class {
   constructor(sheet, shell, painted) {
     this.sheet = this.owner = sheet;
@@ -36,30 +37,56 @@ window.TdomReopenView = class {
   }
 
   remove(page) {
-    if (page.reopenView !== this || page.dataset.reopen === undefined) return;
-    page.querySelector('svg[data-reopen]')?.remove();
+    if (page.reopenView !== this || !page.openingPaper) return;
+    page.openingPaper.remove();
+    delete page.openingPaper;
     delete page.dataset.reopen;
-    page.classList.add('awaiting-canonical');
+    if (!page.provisionalDl && !page.classList.contains?.('is-final')) page.classList.add('awaiting-canonical');
+  }
+
+  revoke() {
+    this.revoked = this.sheet.seq;
+    for (const [page, entry] of this.pages) this.unmask(page, entry);
+    this.painted();
+  }
+
+  unmask(page, entry) {
+    if (page.reopenView !== this || !page.openingPaper) return;
+    const svg = page.openingPaper;
+    if (svg.replaceChildren) {
+      svg.replaceChildren(svg.firstElementChild);
+      svg.removeAttribute('data-reopen');
+    } else {
+      const clean = this.background(entry);
+      svg.replaceWith(clean);
+      page.openingPaper = clean;
+    }
+    delete page.dataset.reopen;
   }
 
   update(sheet) {
     const old = this.sheet;
     if (this.closed || sheet.stream !== old.stream || sheet.epoch !== old.epoch || sheet.rev !== old.rev ||
-        sheet.seq < old.seq || sheet.seq === old.seq && old.patches && !sheet.patches) return;
+        sheet.seq <= this.revoked || sheet.seq < old.seq || sheet.seq === old.seq && old.patches && !sheet.patches) return;
     this.sheet = sheet;
-    // Retain already painted pixels only during the lookup. A decode
-    // finishing now cannot paint the old sequence. A refusal retires it.
-    if (sheet.pending) return;
     for (const [page, entry] of this.pages) {
       if (sheet.seq !== old.seq) {
         entry.tries = 0;
         if (entry.timer) clearTimeout(entry.timer);
         entry.timer = null;
       }
-      if (!sheet.patches || !this.paint(page, entry)) this.remove(page);
+      if (sheet.pending || !sheet.patches) this.unmask(page, entry);
+      else if (!this.paint(page, entry)) this.remove(page);
     }
     this.pump();
     this.painted();
+  }
+
+  used() {
+    let bytes = 0;
+    for (const job of this.loading.values()) bytes += job.reserved || 0;
+    for (const entry of this.pages.values()) bytes += entry.bytes || 0;
+    return bytes;
   }
 
   pump() {
@@ -82,20 +109,22 @@ window.TdomReopenView = class {
       if (!result.ok || this.closed || !this.pages.has(page)) return;
       const { image } = await result.json();
       if (this.closed || !this.pages.has(page) || image.length * 2 > this.limit / 4) return;
+      const dimensions = this.size(n);
+      if (!dimensions || !(dimensions.w > 0 && dimensions.h > 0)) return;
+      job.reserved = image.length * 2 + Math.ceil(dimensions.w * 4/3) * Math.ceil(dimensions.h * 4/3) * 4;
+      if (this.used() > this.limit) return;
       const img = job.img = new Image();
       img.src = 'data:image/svg+xml;base64,' + image;
       await img.decode();
       const entry = this.pages.get(page);
       if (!entry || this.closed) return;
-      const dimensions = this.size(n);
-      if (!dimensions || img.naturalHeight && img.naturalWidth &&
+      if (img.naturalHeight && img.naturalWidth &&
           Math.abs(img.naturalWidth / img.naturalHeight - dimensions.w / dimensions.h) > 0.005) return;
-      const bytes = image.length * 2 + (img.naturalWidth || 0) * (img.naturalHeight || 0) * 4;
-      let used = 0;
-      for (const other of this.pages.values()) used += other.bytes || 0;
-      if (used + bytes > this.limit) return;
+      job.reserved = Math.max(job.reserved, image.length * 2 + (img.naturalWidth || 0) * (img.naturalHeight || 0) * 4);
+      if (this.used() > this.limit) return;
       entry.image = img;
-      entry.bytes = bytes;
+      entry.bytes = job.reserved;
+      job.reserved = 0;
       if (this.paint(page, entry)) this.painted();
     } catch { /* no paper is preferable to an unverified replacement */ }
     finally {
@@ -118,9 +147,9 @@ window.TdomReopenView = class {
         this.owner.rev !== this.sheet.rev || pageCount !== this.owner.pageCount ||
         page.reopenView !== this || this.pages.get(page) !== entry || !entry.image ||
         !Number.isSafeInteger(n) || n < 1 || n > pageCount || !Number.isSafeInteger(seq) ||
-        !Array.isArray(patches)) return false;
-    let bytes = 0;
-    for (const item of this.pages.values()) bytes += item.bytes || 0;
+        seq <= this.revoked || this.sheet.pending || !Array.isArray(patches) || page.provisionalDl ||
+        page.classList.contains?.('is-final') || page.querySelector('svg') && !page.openingPaper) return false;
+    let bytes = this.used();
     const seen = new Set();
     for (const patch of patches) {
       const box = this.size(patch.page);
@@ -138,37 +167,47 @@ window.TdomReopenView = class {
       }
     }
     const size = this.size(n);
-    return size && size.w > 0 && size.h > 0 && !size.rotation && bytes <= this.limit;
+    const base = this.owner.papers?.[n - 1] ?? this.owner;
+    return size && size.w === base.w && size.h === base.h && size.w > 0 && size.h > 0 && !size.rotation && bytes <= this.limit;
+  }
+
+  make(tag, attrs) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+
+  background(entry) {
+    const { w, h } = this.size(entry.n);
+    const svg = this.make('svg', { viewBox: '0 0 ' + w + ' ' + h });
+    svg.append(this.make('image', { href: entry.image.src, width: w, height: h }));
+    return svg;
   }
 
   paint(page, entry) {
     if (!this.drawable(page, entry)) return false;
-    const { w, h } = this.size(entry.n);
     const { patches, seq } = this.sheet;
-    const make = (tag, attrs) => {
-      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-      return el;
-    };
-    const svg = make('svg', { viewBox: '0 0 ' + w + ' ' + h, 'data-reopen': seq });
-    svg.append(make('image', { href: entry.image.src, width: w, height: h }));
+    const old = page.openingPaper;
+    const svg = old?.replaceChildren ? old : this.background(entry);
+    if (old === svg) this.unmask(page, entry);
+    svg.setAttribute('data-reopen', seq);
     for (const { x, y, width, height, text } of patches.find(p => p.page === entry.n)?.rows ?? []) {
-      svg.append(make('rect', { x, y, width, height, fill: 'white' }));
+      svg.append(this.make('rect', { x, y, width, height, fill: 'white' }));
       if (!text) continue;
-      const label = make('text', { x, y: y + height * 0.76, textLength: width, lengthAdjust: 'spacingAndGlyphs',
+      const label = this.make('text', { x, y: y + height * 0.76, textLength: width, lengthAdjust: 'spacingAndGlyphs',
         'font-size': height * 0.72, 'font-family': 'serif', fill: 'black' });
       label.textContent = text;
       svg.append(label);
     }
-    const old = page.querySelector('svg[data-reopen]');
-    if (old) old.replaceWith(svg);
-    else page.append(svg);
+    if (!old) page.append(svg);
+    else if (svg !== old) old.replaceWith(svg);
+    page.openingPaper = svg;
     page.dataset.reopen = String(seq);
     page.classList.remove('awaiting-canonical');
     return true;
   }
 
-  close() {
+  freeze() {
     this.closed = true;
     this.observer.disconnect();
     for (const job of this.loading.values()) {
@@ -176,6 +215,22 @@ window.TdomReopenView = class {
       if (job.img) job.img.src = '';
     }
     for (const entry of this.pages.values()) if (entry.timer) clearTimeout(entry.timer);
+  }
+
+  // Keep only visible, decoded papers while an exact resource is in
+  // flight. Ordinary page commits own the shell as soon as they paint.
+  take(keepInk) {
+    const papers = new Map();
+    for (const [page, entry] of this.pages) {
+      if (!page.openingPaper || page.reopenView !== this) continue;
+      if (!keepInk || page.dataset.reopen !== String(this.sheet.seq)) this.unmask(page, entry);
+      papers.set(entry.n, page.openingPaper);
+    }
+    return papers;
+  }
+
+  close() {
+    this.freeze();
     for (const page of this.shells) {
       if (page.reopenView !== this) continue;
       this.remove(page);

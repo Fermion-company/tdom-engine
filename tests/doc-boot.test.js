@@ -239,3 +239,29 @@ test('resident shells keep the page in view when removing the opening paper rese
   await settle();
   assert.equal(v.pageDivs.get(2).getBoundingClientRect().top, -50);
 });
+
+test('a guarded resident read needs the right stream and the complete applied prefix', async t => {
+  const v = viewer(t);
+  const sheet = { stream: 'ticket', epoch: 2, rev: 2, seq: 2, w: 600, h: 800 };
+  v.window.TdomReopenView = class {
+    constructor(sheet) { this.sheet = sheet; v.ensureShell(1); }
+    close() { this.closed = true; }
+  };
+  v.reads[0].answer({ documentEpoch: 2, boot: 'server', guarded: true, reopen: sheet });
+  await settle();
+  const view = vm.runInContext('docResync.reopen', v);
+  v.send({ kind: 'reopen-end', stream: 'other', through: 2 });
+  assert.equal(v.reads.length, 1);
+  v.send({ kind: 'reopen-end', stream: 'ticket', through: 2, waiting: true });
+  for (const handoff of [undefined, { stream: 'other', through: 3 }, { stream: 'ticket', through: 1 }]) {
+    v.reads.at(-1).answer(doc({ handoff }));
+    await settle();
+    assert.ok(!view.closed);
+    assert.deepEqual(v.reports, []);
+    v.retry();
+  }
+  v.reads.at(-1).answer(doc({ handoff: { stream: 'ticket', through: 2 } }));
+  await settle();
+  assert.equal(view.closed, true);
+  assert.deepEqual(v.reports, [5]);
+});

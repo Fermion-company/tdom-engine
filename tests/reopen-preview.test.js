@@ -115,3 +115,21 @@ test('a repeated word row has one comparison per word', () => {
   assert.equal(result[0].text, text + 'X');
   assert.equal(calls, 128);
 });
+
+test('a horizontal SyncTeX anchor cannot select an identical word in another column', () => {
+  const edits = edit(first('訳'));
+  const index = new Int32Array(8);
+  index.y = new Float32Array(8);
+  indexSheets('{1\nx2,5:658000,1645000\nx1,3:21050163,1645000\nx1,3:21050163,3025980\n', 1, index, 0, index.y);
+  assert.ok(index.x[3] > 310);
+  edits[0].anchorX = index.x[3];
+  edits[0].baseline = index.y[3];
+  assert.equal(matchRows(rows, edits), null);
+});
+
+test('a long book can spend a small patch allowance on one short line', () => {
+  const source = document('short line\n' + 'unchanged\n'.repeat(20000));
+  const change = changedLines(source, source.replace('short', 'shorter'), 4096);
+  assert.equal(change.length, 1);
+  assert.equal(change[0].insert, 'er');
+});

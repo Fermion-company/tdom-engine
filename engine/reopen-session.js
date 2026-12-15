@@ -7,10 +7,11 @@ const budget = previewBudget(totalmem());
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
-  constructor({ stream, epoch, rev, file, cwd, work, publish, load = reopenPaper }) {
-    Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, load });
+  constructor({ stream, epoch, rev, file, cwd, work, publish, base, load = reopenPaper }) {
+    Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, base, load });
     this.controller = new AbortController();
     this.seq = -1;
+    this.sealed = 0;
     this.patches = null;
   }
 
@@ -22,19 +23,35 @@ export class ReopenSession {
     if (this.closed || !this.paper) return null;
     const { epoch, stream, seq, rev, patches } = this;
     const { papers, pageCount } = this.paper;
-    return { epoch, stream, seq, rev, budget, patches, pending: this.pending, papers, pageCount, w: papers[0].w, h: papers[0].h };
+    return { epoch, stream, seq, rev, guarded: true, budget, patches, pending: this.pending, papers, pageCount, w: papers[0].w, h: papers[0].h };
   }
 
-  async receive({ stream, seq, source, proof }) {
+  expand(value) {
+    if (typeof value === 'string') return value;
+    const { start, end, text } = value ?? {};
+    if (typeof this.base !== 'string' || typeof text !== 'string' || !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) || start < 0 || end < start || end > this.base.length ||
+        text.length * 2 > budget / 8) return null;
+    return this.base.slice(0, start) + text + this.base.slice(end);
+  }
+
+  async receive({ stream, seq, source, proof, through }) {
     if (this.closed || stream !== this.stream || !Number.isSafeInteger(seq) || seq <= this.seq) return false;
-    if (typeof source !== 'string' || source.length * 2 > budget / 8) {
-      this.invalidate();
+    source = this.expand(source);
+    if (source === null) {
+      this.invalidate(Number.isSafeInteger(through) && through >= 0 && through < seq ? through : seq);
       return false;
     }
+    if (this.resident) return false;
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.invalidate(), 120000);
+    this.deadline?.unref?.();
+    this.onlyNoop = this.seq === 0 && seq === 1 && source === this.source;
     this.seq = seq;
     this.source = source;
     this.patches = null;
     if (!this.paper) {
+      if (proof) proof = { ...proof, source: this.expand(proof.source) };
       const loading = this.loading ??= this.load(this.work, this.file, proof, this.cwd, this.controller.signal);
       const paper = await loading;
       if (!paper || this.closed) return false;
@@ -62,34 +79,59 @@ export class ReopenSession {
     this.notify({ kind: 'reopen', sheet: this.sheet() });
   }
 
-  invalidate() {
+  invalidate(through = Math.max(0, this.seq)) {
     if (this.closed) return;
+    this.through = Math.max(through, this.seq);
+    this.resident = this.through > this.sealed;
     this.seq++;
     this.pending = false;
     this.patches = null;
     if (this.paper) this.notify({ kind: 'reopen', sheet: this.sheet() });
-    this.close();
+    this.release();
   }
 
-  // The host's real edits are still queued behind /open. Give their
-  // first batch one handoff, never extend it for background cold work.
+  // Each mirrored edit follows the same host sync as one ordered edit.
+  // Even an undo back to the open text still has a prefix to retire.
   opened(source) {
-    if (!this.paper || this.source === source) return this.close();
-    this.resident = true;
-    this.deadline = setTimeout(() => this.close(), 2500);
+    if (this.closed) return;
+    clearTimeout(this.deadline);
+    if (!this.paper) return this.abort();
+    this.through = Math.max(0, this.seq);
+    this.resident = this.through > 0 && !this.onlyNoop || this.source !== source;
+    if (!this.resident || this.source === source) return this.release();
+    // Expiry frees Poppler and the source. It cannot authorize old ink.
+    this.deadline = setTimeout(() => this.release(), 2500);
+    this.deadline?.unref?.();
+  }
+
+  seal(seq) {
+    if (this.resident) this.sealed = seq;
   }
 
   close() {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.failed) return this.abort();
+    if (this.resident && !(this.sealed >= this.through)) return;
     this.resident = false;
+    this.release();
+  }
+
+  abort() {
+    this.resident = false;
+    this.release();
+  }
+
+  release() {
+    if (this.closed && this.waiting === this.resident) return;
+    const notify = this.paper || this.waiting;
+    this.waiting = this.resident;
+    this.closed = true;
     clearTimeout(this.deadline);
     this.controller.abort();
-    this.source = this.patches = null;
-    if (this.paper) {
-      this.paper.close();
-      this.notify({ kind: 'reopen-end', stream: this.stream });
-    } else this.loading?.then(paper => paper?.close()).catch(() => {});
+    this.source = this.base = this.patches = null;
+    if (this.paper) this.paper.close();
+    else this.loading?.then(paper => paper?.close()).catch(() => {});
     this.loading = this.paper = null;
+    if (notify) this.notify({ kind: 'reopen-end', stream: this.stream, failed: !!this.failed,
+      waiting: !!this.waiting, through: this.through ?? 0 });
   }
 }

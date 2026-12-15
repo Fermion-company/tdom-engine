@@ -31,12 +31,11 @@ async function snapshot(root, artifact, target, signal) {
 
 // Keep an index, never a whole decompressed SyncTeX file. Relative input
 // names are reported from the Build cwd, not the root file's directory.
-export async function readSheets(input, file, source, cwd = path.dirname(file)) {
+export async function readSheets(input, file, source, cwd = path.dirname(file), select = null) {
   let lines = 2;
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
-  if (lines * 8 > budget / 8) return null;
-  const index = new Int32Array(lines);
-  index.y = new Float32Array(lines);
+  const index = select ? { length: lines, select, x: {}, y: {} } : new Int32Array(lines);
+  if (!select) index.y = new Float32Array(lines);
   const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
   let tag, carry = '', sheet = 0, header = '';
   const reader = createGunzip();
@@ -72,10 +71,11 @@ export async function readSheets(input, file, source, cwd = path.dirname(file)) 
 
 export async function reopenPaper(work, file, proof, cwd, signal, render = run) {
   const source = proof?.source;
-  if (typeof source !== 'string' || source.length * 2 > budget / 8 || sha(source) !== proof.rootHash ||
+  if (typeof source !== 'string' || sha(source) !== proof.rootHash ||
       !/\.tex$/i.test(file) || !isPathInside(cwd, file)) return null;
   const pdf = path.join(work, 'reopen-' + randomUUID() + '.pdf');
   const trace = pdf + '.synctex.gz';
+  let keepTrace = false;
   try {
     await snapshot(cwd, proof.pdf, pdf, signal);
     await snapshot(cwd, proof.synctex, trace, signal);
@@ -88,13 +88,24 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
     if (papers.length !== pageCount || papers.some(p => !p || p.rotation || !(p.w > 0 && p.h > 0))) {
       throw new Error('unsupported geometry');
     }
+    // An oversized index falls back to a streaming lookup for just the
+    // edited lines. The read-only trace stays bound to this Build.
+    let lines = 2;
+    for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
+    if (lines * 12 > budget / 8) {
+      keepTrace = true;
+      const paper = new ReopenPaper({ source, pdf, papers, pageCount, signal, render });
+      paper.trace = trace;
+      paper.lookup = select => readSheets(createReadStream(trace, { signal }), file, source, cwd, select);
+      return paper;
+    }
     const sheets = await readSheets(createReadStream(trace, { signal }), file, source, cwd);
     if (!sheets || signal.aborted) throw new Error('unavailable source map');
     return new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
   } catch {
     await unlink(pdf).catch(() => {});
     return null;
-  } finally { await unlink(trace).catch(() => {}); }
+  } finally { if (!keepTrace) await unlink(trace).catch(() => {}); }
 }
 
 export class ReopenPaper {
@@ -111,6 +122,8 @@ export class ReopenPaper {
     this.pages.clear();
     this.sheets = null;
     this.source = '';
+    this.lookup = null;
+    if (this.trace) void unlink(this.trace).catch(() => {});
     if (this.pdf) void this.queue.then(() => unlink(this.pdf)).catch(() => {});
   }
 
@@ -149,10 +162,14 @@ export class ReopenPaper {
     if (this.closed || this.seq !== seq) return null;
     const changes = changedLines(this.source, text, budget / 4);
     if (!changes) return null;
+    if (!changes.length) return [];
+    const sheets = this.sheets ?? await this.lookup(new Set(changes.map(edit => edit.number)));
+    if (!sheets || this.closed || this.seq !== seq) return null;
     const byPage = new Map();
     for (const edit of changes) {
-      const n = this.sheets[edit.number];
-      edit.baseline = this.sheets.y[edit.number];
+      const n = sheets[edit.number];
+      edit.baseline = sheets.y[edit.number];
+      edit.anchorX = sheets.x?.[edit.number];
       if (!(n > 0 && n <= this.pageCount && edit.baseline > 0)) return null;
       if (!byPage.has(n)) byPage.set(n, []);
       byPage.get(n).push(edit);

@@ -65,9 +65,9 @@ test('unsupported input removes already visible ink and no older response can re
   assert.ok(page.svg);
   v.update({ ...sheet(2), patches: null });
   assert.equal(page.dataset.reopen, undefined);
-  assert.ok(!page.svg);
+  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
   v.update(sheet(1, 'stale'));
-  assert.ok(!page.svg);
+  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
   v.update(sheet(3, 'new'));
   assert.equal(page.svg.children.at(-1).textContent, 'new');
   v.close();
@@ -89,4 +89,17 @@ test('a stale source revision, duplicate page or out-of-page mask cannot paint',
   outside.patches[0].rows[0].x = 90;
   v.update(outside);
   assert.ok(!page.svg);
+});
+
+test('a reconnect revokes the old row even if its completed sheet is sent again', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  v.update(sheet(1, 'X'));
+  await decode();
+  v.revoke();
+  v.update(sheet(1, 'X'));
+  assert.equal(page.dataset.reopen, undefined);
+  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
+  v.update(sheet(2, 'Y'));
+  assert.equal(page.svg.children.at(-1).textContent, 'Y');
 });

@@ -1414,6 +1414,7 @@ function openEditStream(source, overlays) {
     scheduled: false,
     clientEditAtEpochMs: null,
   };
+  if (reopening?.resident) stream.opening = reopening;
   editStream = stream;
   return stream.id;
 }
@@ -1496,6 +1497,7 @@ function sealStreamBatch(stream) {
   stream.scheduled = false;
   if (editStream !== stream) return null;
   const root = stream.root.take();
+  if (stream.opening) stream.opening.seal(stream.openingSeq ?? stream.seq);
   const overlays = [];
   for (const file of stream.touched) {
     const text = stream.files.get(file);
@@ -1526,7 +1528,13 @@ function scheduleStreamBatch(stream) {
   }).catch((error) => {
     // The engine's source is no longer known to match the accepted text.
     console.warn('[tdom] edit stream batch failed:', error?.message || error);
-    if (editStream === stream) editStream = null;
+    if (editStream === stream) {
+      editStream = null;
+      if (stream.opening) {
+        stream.opening.failed = true;
+        stream.opening.abort();
+      }
+    }
   });
 }
 
@@ -1546,9 +1554,25 @@ function acceptStreamEdit(body, res) {
     return json(res, { error: `edit refused (${refused})`, reason: 'resync' }, 409);
   }
   stream.broken = false;
+  if (stream.opening) {
+    if (!stream.opening.resident) delete stream.opening;
+    else if (body.opening?.stream === stream.opening.stream && Number.isSafeInteger(body.opening.seq)) {
+      stream.openingSeq = body.opening.seq;
+    } else if (body.resync) stream.openingSeq = stream.opening.through;
+  }
   if (Number.isFinite(Number(body.clientEditAtEpochMs))) stream.clientEditAtEpochMs = Number(body.clientEditAtEpochMs);
   const pending = stream.root.pending || stream.touched.size || stream.removed.size;
   if (pending) scheduleStreamBatch(stream);
+  else if (stream.opening?.resident && !stream.scheduled) {
+    // Even an empty edit can be the last mirrored edit. Queue its
+    // acknowledgement behind the previous edit, without a TeX call.
+    const opening = stream.opening, seq = stream.openingSeq ?? stream.seq;
+    void withEngine(async () => {
+      if (stream !== editStream) return;
+      opening.seal(seq);
+      opening.close();
+    }).catch(() => opening.abort());
+  }
   // the first source revision that can hold this request's text: a lower
   // bound (a batch that changes nothing takes no revision)
   return json(res, { ok: true, seq: stream.seq, minSrcRev: engine.srcRev + (stream.scheduled ? 1 : 0) });
@@ -2122,7 +2146,7 @@ function broadcast(payload) {
 let pendingDocumentReset = null;
 
 function beginDocumentReset(reason) {
-  reopening?.close();
+  reopening?.abort();
   reopening = null;
   documentEpoch += 1;
   firstPaperDom = null;
@@ -2154,7 +2178,11 @@ function completeDocumentReset(expectedEpoch = null) {
 engine.onDocumentResetPending = ({ reason } = {}) => {
   ensureDocumentReset(reason || 'engine-root-reboot');
 };
-engine.onDocumentResetComplete = ({ report } = {}) => {
+engine.onDocumentResetComplete = ({ report, error } = {}) => {
+  if (error && pendingDocumentReset?.epoch === reopening?.epoch && reopening) {
+    reopening.failed = true;
+    reopening.abort();
+  }
   // Engine-internal reboots (including the delayed structured re-probe) do
   // not necessarily return through an HTTP route that can assign lastReport.
   // Publish the completed report here before reset wakes clients to /doc.
@@ -3805,8 +3833,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/doc') {
       const sheet = req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
-      if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, reopen: sheet });
-      if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed)) return json(res, {}, 503);
+      if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, guarded: true, reopen: sheet });
+      if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed ||
+          reopening?.resident)) return json(res, {}, 503);
+      if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
+        return json(res, { ...docPayload(), handoff: { stream: reopening.stream, through: reopening.through } });
+      }
       return json(res, docPayload());
     }
     if (req.method === 'GET' && url.pathname === '/templates') return json(res, listTemplates());
@@ -4526,7 +4558,7 @@ const server = http.createServer(async (req, res) => {
         removeOverlays: body.removeOverlays,
         canonicalBuild: body.canonicalBuild,
       });
-      let payload;
+      let payload, owner;
       try {
         payload = await openRequests.run(openRequestId, identity, () => withEngine(async () => {
           const requestedImport = body.canonicalBuild ?? null;
@@ -4541,7 +4573,7 @@ const server = http.createServer(async (req, res) => {
           applyProjectOverlays(context, body, true);
           if (openingMirror && compactResponse && projectRoot && !context.overlays.size &&
               typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
-            reopening = new ReopenSession({ stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
+            owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, publish: broadcast });
           }
           await engine.setDocumentContext({
@@ -4640,7 +4672,7 @@ const server = http.createServer(async (req, res) => {
           // next queued open can reset it again.
           completeDocumentReset(resetEpoch);
           documentStartSrcRev = engine.srcRev;
-          reopening?.opened(text);
+          if (owner && owner === reopening) owner.opened(text);
           // The host needs the stream and adoption result. Its viewer fetches
           // the lists independently from /doc, so avoid building them here.
           const response = compactResponse ? {
@@ -4658,6 +4690,10 @@ const server = http.createServer(async (req, res) => {
       } catch (error) {
         if (error?.code === 'OPEN_REQUEST_ID_CONFLICT') {
           return json(res, { error: error.message }, 409);
+        }
+        if (owner && owner === reopening) {
+          owner.failed = true;
+          owner.abort();
         }
         if (error?.code === 'BUILD_IMPORT_LEASE_MISMATCH') {
           return json(res, { error: error.message }, 409);

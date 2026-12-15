@@ -77,3 +77,44 @@ test('viewer errors cannot reject a completed open or delay the next document', 
   assert.doesNotThrow(() => session.opened('source'));
   assert.equal(paper.closed, true);
 });
+
+test('a sealed prefix cannot complete an outstanding two-edit handoff', async () => {
+  const { session, send, events } = preview();
+  await send(1, 'X');
+  await send(2, 'XY');
+  session.opened('');
+  session.seal(1);
+  session.close();
+  assert.equal(events.some(e => e.kind === 'reopen-end'), false);
+  session.seal(2);
+  session.close();
+  assert.equal(events.at(-1).kind, 'reopen-end');
+  assert.equal(session.sheet(), null);
+});
+
+test('a cancelled mirror releases its images but keeps the prefix guard until the undo', async () => {
+  const { session, send, events, paper } = preview();
+  await send(0, 'base');
+  await send(1, 'baseX');
+  await send(2, null);
+  assert.equal(paper.closed, true);
+  assert.equal(events.at(-1).waiting, true);
+  session.seal(1);
+  session.close();
+  assert.equal(session.resident, true);
+  session.seal(2);
+  session.close();
+  assert.equal(events.at(-1).waiting, false);
+  assert.equal(events.at(-1).through, 2);
+});
+
+test('compact spans refer to the immutable opening snapshot, not the previous edit', async () => {
+  const { session, send } = preview();
+  session.base = 'abcdef';
+  await send(1, { start: 1, end: 3, text: 'X' });
+  assert.equal(session.source, 'aXdef');
+  await send(2, { start: 2, end: 3, text: 'Y' });
+  assert.equal(session.source, 'abYdef');
+  assert.equal(await send(3, { start: 2, end: 8, text: 'Z' }), false);
+  assert.equal(session.sheet(), null);
+});

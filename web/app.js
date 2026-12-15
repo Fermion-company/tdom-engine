@@ -691,6 +691,86 @@ function bootSuffix(doc, read) {
   return newestListSource === applied && revisions.size === latest - layout ? suffix : null;
 }
 
+// One owner from the first Build paper up to the full resident snapshot.
+// A refresh or a timer can request that snapshot, never certify it.
+function requestResident(msg) {
+  const owner = docResync.handoff;
+  if (!owner || msg.documentEpoch !== owner.epoch || msg.stream && msg.stream !== owner.stream) return;
+  if (msg.failed || msg.lost) docResync.reopen?.revoke?.();
+  owner.failed ||= msg.failed;
+  if (msg.kind === 'reopen-end') owner.waiting = msg.waiting;
+  owner.through = Math.max(owner.through, msg.through ?? 0);
+  if (msg.kind === 'update') {
+    if (!(msg.report?.srcRev > owner.rev)) return;
+    owner.report = Math.max(owner.report, msg.report.rev);
+    appliedReportRev = owner.report;
+  }
+  if (owner.failed) {
+    docResync.reopen?.freeze?.();
+    if (!owner.covered && embeddedHost) {
+      owner.covered = true;
+      window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+        action: 'opening-failed', viewport: embeddedViewport(), documentEpoch: owner.epoch }, '*');
+    }
+  }
+  if (docResync.boot?.retry || msg.lost) cancelDocBoot();
+  void boot(owner.epoch);
+}
+
+function acceptsResident(doc, read) {
+  const owner = docResync.handoff;
+  if (!owner) return true;
+  if (owner.failed || doc.reopen || doc.documentEpoch !== owner.epoch || doc.report?.rev < owner.report ||
+      doc.report?.srcRev < owner.rev || read.events.some(msg => msg.kind === 'reopen-end' && msg.failed)) return false;
+  // A declined legacy overlay has no ink to carry forward. A server
+  // advertising guarded reads must always certify even a cancellation.
+  if (!owner.requireProof && !(owner.guarded && owner.waiting && docResync.reopen.sheet.patches)) return true;
+  return doc.handoff?.stream === owner.stream &&
+    doc.handoff.through >= Math.max(owner.through, docResync.reopen.sheet.seq);
+}
+
+function finishOpening() {
+  docResync.reopen?.close();
+  docResync.reopen = null;
+  docResync.handoff = null;
+  docResync.openingEpoch = null;
+}
+
+// Pending exact images don't own any pixels yet. Keep the last verified
+// backing until the ordinary commit actually installs the replacement.
+function backPendingPages(papers) {
+  if (!papers?.size) return;
+  const waiting = new Map();
+  const release = () => {
+    for (const [page, svg] of waiting) {
+      if (page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
+        svg.remove();
+        waiting.delete(page);
+      } else if (page.classList.contains('awaiting-canonical')) page.classList.remove('awaiting-canonical');
+    }
+    if (!waiting.size) {
+      observer?.disconnect();
+      docResync.backing = null;
+    }
+  };
+  const observer = globalThis.MutationObserver && new MutationObserver(release);
+  for (const [n, svg] of papers) {
+    const page = pageDivs.get(n);
+    if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
+    svg.removeAttribute?.('data-reopen');
+    page.append(svg);
+    page.classList.remove('awaiting-canonical');
+    waiting.set(page, svg);
+    observer?.observe(page, { childList: true, attributes: true, attributeFilter: ['class'] });
+  }
+  if (waiting.size) docResync.backing = () => {
+    observer?.disconnect();
+    for (const svg of waiting.values()) svg.remove();
+    waiting.clear();
+    docResync.backing = null;
+  };
+}
+
 async function boot(epoch = null, delay = 50) {
   const mirror = docResync.openingEpoch === epoch && documentReset.pending?.hostAcknowledged;
   if (docResync.stopped || docResync.boot || (documentReset.pending && !mirror && !documentReset.canAdopt(epoch))) return;
@@ -705,18 +785,28 @@ async function boot(epoch = null, delay = 50) {
   let doc, suffix;
   try {
     const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal,
-      headers: embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
+      headers: docResync.handoff ? { 'X-Tdom-Resident': docResync.handoff.stream } :
+        embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
     if (!response.ok) throw new Error('document unavailable');
     doc = await response.json();
     if (docResync.boot !== read) return;
+    if (!acceptsResident(doc, read)) throw new Error('opening edits outstanding');
+    const previous = documentReset.adoptedEpoch;
     if (doc.reopen && !read.invalid && (!serverBootId || doc.boot === serverBootId) &&
         doc.reopen.epoch === doc.documentEpoch && documentReset.adoptPreview(doc.documentEpoch)) {
       const sheet = doc.reopen;
       serverBootId = doc.boot;
       docResync.openingEpoch = null;
-      if (docResync.reopen?.sheet.stream === sheet.stream) docResync.reopen.update(sheet);
-      else {
-        docResync.reopen?.close();
+      // Only a host-acknowledged *document change* may hide old shells.
+      // Keep that DOM intact until the normal document replaces it.
+      if (previous !== doc.documentEpoch) {
+        docResync.frozen?.close();
+        docResync.frozen = null;
+        docResync.backing?.();
+        for (const [n, page] of pageDivs) {
+          page.hidden = true;
+          pageDivs.delete(n);
+        }
         cancelObsoleteOpaqueBatches();
         if (shipWaveBatch) cancelShipWaveBatch(shipWaveBatch);
         shipPages.clear();
@@ -726,14 +816,13 @@ async function boot(epoch = null, delay = 50) {
         mode = previewPolicy = 'structured';
         document.body.classList.toggle('is-opaque-document', false);
         geometry = { paperwidth: sheet.w, paperheight: sheet.h };
-        openingPreview = true;
-        openingEdited = false;
-        appliedSrcRev = sheet.rev;
-        pagesEl.textContent = '';
-        pagesEl.append(outerBeforeEl, outerAfterEl);
-        pageDivs.clear();
-        docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.());
       }
+      openingPreview = true;
+      openingEdited = false;
+      appliedSrcRev = sheet.rev;
+      const { epoch, stream, rev, guarded } = sheet;
+      docResync.handoff = { epoch, stream, rev, guarded, requireProof: doc.guarded, report: 0, through: 0, failures: 0 };
+      docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.());
       docResync.boot = null;
       bootComplete = true;
       for (const msg of read.events) receivePreviewEvent(msg);
@@ -749,6 +838,12 @@ async function boot(epoch = null, delay = 50) {
     if (docResync.boot !== read) return;
   }
   if (!suffix || !documentReset.adopt(doc.documentEpoch)) {
+    const owner = docResync.handoff;
+    if (owner?.failed && ++owner.failures >= 4) {
+      docResync.boot = null;
+      finishOpening();
+      return;
+    }
     read.invalid = true;
     read.events.length = 0;
     read.retry = setTimeout(() => {
@@ -781,7 +876,11 @@ function maybeAdoptCompletedReset(epoch) {
 function beginClientDocumentReset(epoch) {
   if (!documentReset.begin(epoch)) return false;
   docResync.openingEpoch = null;
-  docResync.reopen?.close();
+  docResync.handoff = null;
+  if (docResync.reopen?.freeze) {
+    docResync.reopen.freeze();
+    docResync.frozen = docResync.reopen;
+  } else docResync.reopen?.close();
   docResync.reopen = null;
   cancelDocBoot();
   cancelLayoutRead();
@@ -838,12 +937,13 @@ function openingPosition(epoch) {
 
 function adoptDoc(doc, replayingUpdate = false) {
   const position = openingPosition(doc.documentEpoch);
-  // Retire every temporary page before the first resident one can mount.
-  // A paragraph may have moved to any sheet, including a different one
-  // from the one waiting on a failed canonical image.
-  docResync.reopen?.close();
-  docResync.reopen = null;
-  docResync.openingEpoch = null;
+  const sameSource = !replayingUpdate && doc.report.srcRev === docResync.handoff?.rev &&
+    !doc.canonical?.error && !doc.pages.some(page => page.commands?.some(c => c.op === 'glyphs'));
+  const backing = docResync.reopen?.take?.(sameSource);
+  docResync.frozen?.close();
+  docResync.frozen = null;
+  docResync.backing?.();
+  finishOpening();
   directEditClickEpoch++;
   cancelDirectOpenings();
   closeDirectEditor();
@@ -913,6 +1013,7 @@ function adoptDoc(doc, replayingUpdate = false) {
     }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }
+  if (previewPolicy === 'structured') backPendingPages(backing);
   // a canonical compile older than the document state cannot vouch for any
   // page — show provisional until the fresh one lands (reload after
   // convergence has canonical.rev === srcRev: exact from frame one)
@@ -3189,7 +3290,7 @@ function releaseHeldPatches(frozen = false) {
 // of pages no later report sends. The held patches go, and the lists are
 // owed until /doc brings them.
 function streamReconnected() {
-  if (docResync.reopen && !docResync.boot) return void boot();
+  if (docResync.handoff) return requestResident({ documentEpoch: docResync.handoff.epoch, lost: true });
   if (docResync.boot) docResync.boot.invalid = true;
   cancelLayoutRead();
   dropHeldPatches();
@@ -3341,6 +3442,9 @@ function pauseDocResync() {
 }
 function teardownDocRecovery() {
   docResync.stopped = true;
+  docResync.frozen?.close();
+  docResync.backing?.();
+  docResync.handoff = null;
   docResync.reopen?.close();
   docResync.reopen = null;
   cancelDocBoot();
@@ -12675,7 +12779,9 @@ function openEventStream() {
         return;
       }
       if (tracing) traceStage('parsed', null, { kind: msg.kind });
-      if (docResync.boot && msg.kind !== 'reset' && msg.kind !== 'reset-pending') {
+      if (docResync.handoff && (msg.kind === 'reopen' || msg.kind === 'reopen-end')) {
+        receivePreviewEvent(msg);
+      } else if (docResync.boot && msg.kind !== 'reset' && msg.kind !== 'reset-pending') {
         holdBootEvent(docResync.boot, msg, ev.data.length);
       } else receivePreviewEvent(msg);
     } catch {
@@ -12701,15 +12807,12 @@ function receivePreviewEvent(msg) {
       }
       return;
     }
-    if (docResync.reopen && msg.documentEpoch === docResync.reopen.sheet.epoch) {
-      if (msg.kind === 'reopen-end' && (!msg.stream || msg.stream === docResync.reopen.sheet.stream)) {
-        void boot();
-        return;
-      }
-      if (msg.kind !== 'update' || !(msg.report?.srcRev > docResync.reopen.sheet.rev)) return;
-      docResync.reopen.close();
-      docResync.reopen = null;
+    if (docResync.handoff && msg.documentEpoch === docResync.handoff.epoch) {
+      if (msg.kind === 'reopen-end' || msg.kind === 'update') requestResident(msg);
+      return;
     }
+    if (docResync.backing && msg.documentEpoch === documentReset.adoptedEpoch &&
+        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) docResync.backing();
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;
