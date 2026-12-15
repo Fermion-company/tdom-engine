@@ -419,3 +419,22 @@ test('resident handoff retires hidden backgrounds even if those pages never rend
   assert.deepEqual(removed, [2,1]);
   assert.ok(stopped);
 });
+
+test('a guarded resident can win the race with an opening sheet and still miss an edit', async t => {
+  const v = viewer(t);
+  v.send({ kind: 'reset-pending', documentEpoch: 3 });
+  v.documentReset.acknowledge(3);
+  v.send({ kind: 'reopen', documentEpoch: 3, sheet: { epoch: 3, rev: 2, seq: 0, stream: 'next' } });
+  v.reads.at(-1).answer(doc({ documentEpoch: 3, guarded: true }));
+  await settle();
+  v.stream.onopen();
+  await settle();
+  const pending = v.reads.at(-1);
+  v.send({ kind: 'opening-settled', documentEpoch: 3 });
+  await settle();
+  assert.equal(pending.signal.aborted, true);
+  pending.answer(doc({ documentEpoch: 3 }));
+  v.reads.at(-1).answer(doc({ documentEpoch: 3, report: { rev: 7, srcRev: 4 }, layoutRev: 7, layoutSrcRev: 4 }));
+  await settle();
+  assert.equal(v.appliedSrcRev, 4);
+});

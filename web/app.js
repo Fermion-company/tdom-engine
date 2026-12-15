@@ -880,6 +880,9 @@ async function boot(epoch = null, delay = 50) {
       await ensurePresentedDomSnapshot(doc.canonical.id, doc.canonical.rev, Number(doc.documentEpoch));
     }
     if (docResync.boot !== read) return;
+    // A resident can overtake its opening sheet on a reconnect. It
+    // needs the same last-edit check even if no mask was ever painted.
+    if (doc.guarded && !doc.reopen) documentReset.openingFence = doc.documentEpoch;
     suffix = bootSuffix(doc, read);
     // A mirrored read can lose every end notice during a disconnect.
     // A guarded resident response is served only after the reset and
