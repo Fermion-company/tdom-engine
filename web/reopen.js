@@ -83,8 +83,9 @@ window.TdomReopenView = class {
   update(sheet) {
     const old = this.sheet;
     if (this.closed || sheet.stream !== old.stream || sheet.epoch !== old.epoch || sheet.rev !== old.rev ||
-        sheet.seq <= this.revoked || sheet.seq < old.seq || sheet.seq === old.seq && old.patches && !sheet.patches) return;
+        sheet.seq <= this.revoked || sheet.seq < old.seq || sheet.seq === old.seq && old.patches && !sheet.patches && !sheet.revoked) return;
     this.sheet = sheet;
+    if (sheet.revoked) return this.revoke();
     for (const [page, entry] of this.pages) {
       if (sheet.seq !== old.seq) {
         entry.tries = 0;

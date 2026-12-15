@@ -118,3 +118,36 @@ test('compact spans refer to the immutable opening snapshot, not the previous ed
   assert.equal(await send(3, { start: 2, end: 8, text: 'Z' }), false);
   assert.equal(session.sheet(), null);
 });
+
+test('expiry during a long open does not invent an unacknowledgeable stream edit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const seq of [0, 2]) {
+    const { session, send, events } = preview();
+    await send(seq, 'current');
+    t.mock.timers.tick(120001);
+    assert.equal(session.sheet(), null);
+    assert.equal(events.at(-2).sheet.seq, seq);
+    assert.equal(events.at(-2).sheet.revoked, true);
+    assert.equal(events.at(-1).through, seq);
+    session.opened('current');
+    session.seal(seq);
+    session.close();
+    assert.ok(!session.resident);
+  }
+});
+
+test('a live host can renew a slow open, without producing a preview or moving its prefix', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { session, send, events } = preview();
+  await send(0, 'base');
+  const count = events.length;
+  t.mock.timers.tick(100000);
+  assert.equal(await session.receive({ stream: 'other', keepalive: true }), false);
+  assert.ok(await session.receive({ stream: 'a', keepalive: true }));
+  t.mock.timers.tick(30000);
+  assert.equal(events.length, count);
+  assert.equal(session.sheet().seq, 0);
+  session.opened('base');
+  assert.equal(events.at(-1).through, 0);
+  assert.equal(await session.receive({ stream: 'a', keepalive: true }), false);
+});

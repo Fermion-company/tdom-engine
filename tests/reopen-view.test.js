@@ -106,3 +106,15 @@ test('a reconnect revokes the old row even if its completed sheet is sent again'
   v.update(sheet(2, 'Y'));
   assert.equal(page.svg.children.at(-1).textContent, 'Y');
 });
+
+test('expiration revokes ink without advancing the source sequence', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  v.update(sheet(1, 'X'));
+  await decode();
+  v.update({ ...sheet(1), patches: null, revoked: true });
+  v.update(sheet(1, 'X'));
+  assert.equal(v.sheet.seq, 1);
+  assert.equal(page.dataset.reopen, undefined);
+  assert.equal(page.svg.children.length, 1);
+});

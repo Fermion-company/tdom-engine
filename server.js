@@ -3842,6 +3842,11 @@ const server = http.createServer(async (req, res) => {
         return json(res, reopening?.failed ? { failedStream: reopening.stream } : {}, 503);
       }
       if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
+        // A prefix the closed stream cannot satisfy must not trigger
+        // repeated downloads of an entire book.
+        if (Number(req.headers['x-tdom-through']) > reopening.through) {
+          return json(res, { failedStream: reopening.stream }, 503);
+        }
         return json(res, { ...docPayload(), handoff: {
           stream: reopening.stream, through: reopening.through, matchingRev: reopening.matchingRev,
         } });

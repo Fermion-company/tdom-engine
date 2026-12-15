@@ -35,17 +35,23 @@ export class ReopenSession {
     return this.base.slice(0, start) + text + this.base.slice(end);
   }
 
-  async receive({ stream, seq, source, proof, through }) {
+  renew() {
+    if (this.closed || this.resident) return false;
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.invalidate(), 120000);
+    this.deadline?.unref?.();
+    return true;
+  }
+
+  async receive({ stream, seq, source, proof, through, keepalive }) {
+    if (keepalive === true) return stream === this.stream && this.renew();
     if (this.closed || stream !== this.stream || !Number.isSafeInteger(seq) || seq <= this.seq) return false;
     source = this.expand(source);
     if (source === null) {
       this.invalidate(Number.isSafeInteger(through) && through >= 0 && through < seq ? through : seq);
       return false;
     }
-    if (this.resident) return false;
-    clearTimeout(this.deadline);
-    this.deadline = setTimeout(() => this.invalidate(), 120000);
-    this.deadline?.unref?.();
+    if (!this.renew()) return false;
     this.onlyNoop = this.seq === 0 && seq === 1 && source === this.source;
     this.seq = seq;
     this.source = source;
@@ -83,10 +89,12 @@ export class ReopenSession {
     if (this.closed) return;
     this.through = Math.max(through, this.seq);
     this.resident = this.through > this.sealed;
-    this.seq++;
+    // Invalidation is not an edit. A timer, a lost reply or a child
+    // update must never ask /doc to wait beyond the real edit stream.
+    this.seq = this.through;
     this.pending = false;
     this.patches = null;
-    if (this.paper) this.notify({ kind: 'reopen', sheet: this.sheet() });
+    if (this.paper) this.notify({ kind: 'reopen', sheet: { ...this.sheet(), revoked: true } });
     this.release();
   }
 

@@ -791,7 +791,10 @@ async function boot(epoch = null, delay = 50) {
   let doc, suffix;
   try {
     const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal,
-      headers: docResync.handoff ? { 'X-Tdom-Resident': docResync.handoff.stream } :
+      headers: docResync.handoff ? {
+        'X-Tdom-Resident': docResync.handoff.stream,
+        'X-Tdom-Through': String(Math.max(docResync.handoff.through, docResync.reopen.sheet.seq)),
+      } :
         embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
     if (!response.ok) {
       if (response.status === 503 && docResync.handoff && response.json) {
