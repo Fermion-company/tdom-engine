@@ -2193,7 +2193,7 @@ engine.onDocumentResetComplete = ({ report, error } = {}) => {
   completeDocumentReset();
 };
 
-engine.onOpeningSettled = () => broadcast({ kind: 'opening-settled' });
+engine.onOpeningSettled = () => broadcast({ kind: 'opening-settled', srcRev: engine.srcRev });
 
 // async patches (TikZ renders, late chain discoveries) from the checkpoint engine
 engine.onAsyncPatches = (partial) => {

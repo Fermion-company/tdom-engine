@@ -165,7 +165,7 @@ test('recovery does not compete with boot, and teardown retires a pending answer
   assert.deepEqual(v.reports, []);
 });
 
-function openingViewer(t) {
+function openingViewer(t, guarded = false) {
   const v = viewer(t);
   v.window.TdomReopenView = class {
     constructor(sheet) { this.sheet = sheet; v.ensureShell(1); }
@@ -173,7 +173,7 @@ function openingViewer(t) {
     close() { this.closed = true; }
   };
   const sheet = { stream: 'first', epoch: 2, rev: 2, seq: 0, w: 600, h: 800 };
-  v.reads[0].answer({ documentEpoch: 2, boot: 'server', reopen: sheet });
+  v.reads[0].answer({ documentEpoch: 2, boot: 'server', guarded, reopen: sheet });
   return { v, sheet };
 }
 
@@ -288,4 +288,95 @@ test('keep a confirmed row during font loading only on its actual resident page'
   assert.equal(v.canCarryOpeningRows({ ...current, report: { srcRev: 5 } }, sheet), false);
   assert.equal(v.canCarryOpeningRows(current, { ...sheet, seq: 1 }), false);
   assert.equal(v.canCarryOpeningRows({ ...current, canonical: { error: 'stale' } }, sheet), false);
+});
+
+test('reset overtaking the initial sheet read is a resident fence even with no end or settle event', async t => {
+  const v = viewer(t);
+  v.window.TdomReopenView = class {
+    constructor(sheet) { this.sheet = sheet; v.ensureShell(1); }
+    close() {}
+  };
+  v.send({ kind: 'reset-pending', documentEpoch: 3 });
+  v.documentReset.acknowledge(3);
+  const sheet = { epoch: 3, rev: 2, seq: 0, stream: 'next' };
+  v.send({ kind: 'reopen', documentEpoch: 3, sheet });
+  assert.equal(v.reads.length, 2);
+  v.send({ kind: 'reset', documentEpoch: 3 });
+  v.reads[1].answer({ documentEpoch: 3, boot: 'server', guarded: true, reopen: sheet });
+  await settle();
+  assert.equal(v.reads.length, 3);
+  v.reads[2].answer(doc({ documentEpoch: 3, handoff: { stream: 'next', through: 0 } }));
+  await settle();
+  assert.equal(vm.runInContext('docResync.handoff', v), null);
+  assert.deepEqual(v.reports, [5]);
+});
+
+test('a later reset supersedes an unread pending document even when reset-pending was lost', async t => {
+  const v = viewer(t);
+  v.start(3);
+  const pending = v.reads.at(-1);
+  v.send({ kind: 'reset', documentEpoch: 4 });
+  assert.equal(pending.signal.aborted, true);
+  assert.equal(v.documentReset.pending.epoch, 4);
+  v.documentReset.acknowledge(4);
+  v.maybeAdoptCompletedReset(4);
+  pending.answer(doc({ documentEpoch: 3 }));
+  v.reads.at(-1).answer(doc({ documentEpoch: 4 }));
+  await settle();
+  assert.equal(v.documentReset.adoptedEpoch, 4);
+  assert.deepEqual(v.reports, [5]);
+});
+
+test('a reconnect snapshot that overtook the reset is reconciled with the late stream', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  v.stream.onopen();
+  v.reads.at(-1).answer(doc({ documentEpoch: 3 }));
+  await settle();
+  v.documentReset.acknowledge(3);
+  v.maybeAdoptCompletedReset(3);
+  v.reads.at(-1).answer(doc({ documentEpoch: 3 }));
+  await settle();
+  const count = v.reads.length;
+  v.send({ kind: 'reset', documentEpoch: 3 });
+  await settle();
+  assert.equal(v.reads.length, count + 1);
+  v.reads.at(-1).answer(doc({ documentEpoch: 3, layoutRev: 7, layoutSrcRev: 3,
+    report: { rev: 7, srcRev: 3 }, pages: [replace(1, 'current').displayList] }));
+  await settle();
+  assert.equal(v.appliedSrcRev, 3);
+  v.send({ kind: 'opening-settled', documentEpoch: 3 });
+  assert.equal(v.reads.length, count + 1);
+});
+
+test('settlement cannot certify an in-flight resident read missing the last source update', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  v.stream.onopen();
+  v.send(update(6, 3, []));
+  v.send({ kind: 'opening-settled', srcRev: 4 });
+  v.reads[1].answer(doc());
+  await settle();
+  assert.deepEqual(v.reports, []);
+  v.retry();
+  v.reads[2].answer(doc({ report: { rev: 7, srcRev: 4 }, layoutRev: 7, layoutSrcRev: 4 }));
+  await settle();
+  assert.equal(v.appliedSrcRev, 4);
+  assert.equal(vm.runInContext('docResync.reopen', v), null);
+});
+
+test('an unversioned completion after reconnect checks the resident source only once', async t => {
+  const { v, sheet } = openingViewer(t, true);
+  await settle();
+  v.stream.onopen();
+  v.reads[1].answer(doc({ handoff: { stream: sheet.stream, through: 0 } }));
+  await settle();
+  v.send({ kind: 'opening-settled' });
+  await settle();
+  assert.equal(v.reads.length, 3);
+  v.reads[2].answer(doc({ report: { rev: 6, srcRev: 3 }, layoutRev: 6, layoutSrcRev: 3 }));
+  await settle();
+  v.send({ kind: 'opening-settled' });
+  assert.equal(v.reads.length, 3);
+  assert.equal(v.appliedSrcRev, 3);
 });

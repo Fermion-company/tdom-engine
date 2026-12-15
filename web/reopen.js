@@ -52,6 +52,17 @@ window.TdomReopenView = class {
     return this.sheet.papers ? this.sheet.papers[n - 1] : this.sheet;
   }
 
+  // Intersection notifications and the host's viewport snapshot can straddle
+  // a scroll. Check the two edges before surrendering the static paper.
+  static covers(required, viewport, pages) {
+    if (!required.length) return false;
+    const first = required[0][0], last = required[required.length - 1][0];
+    if (last - first + 1 !== required.length) return false;
+    const before = pages.get(first - 1), after = pages.get(last + 1);
+    return !(before && before.getBoundingClientRect().bottom > viewport.top ||
+      after && after.getBoundingClientRect().top < viewport.bottom);
+  }
+
   remove(page) {
     if (page.reopenView !== this || !page.openingPaper) return;
     page.openingPaper.remove();
@@ -142,12 +153,19 @@ window.TdomReopenView = class {
       const img = job.img = new Image();
       img.src = 'data:image/svg+xml;base64,' + image;
       await img.decode();
-      const entry = this.pages.get(page);
-      if (!entry || this.closed) return;
+      if (this.closed || page.reopenView !== this) return;
       if (img.naturalHeight && img.naturalWidth &&
           Math.abs(img.naturalWidth / img.naturalHeight - dimensions.w / dimensions.h) > 0.005) return;
       job.reserved = Math.max(job.reserved, image.length * 2 + (img.naturalWidth || 0) * (img.naturalHeight || 0) * 4);
       if (this.used() > this.limit) return;
+      const entry = this.pages.get(page);
+      if (!entry) {
+        // The bitmap belongs to the Build, never to an edit. An in-flight
+        // decode may finish offscreen; cache only its unmarked background.
+        this.parked.set(page, { n, image: img, bytes: job.reserved, tries: 0 });
+        job.reserved = 0;
+        return;
+      }
       entry.image = img;
       entry.bytes = job.reserved;
       job.reserved = 0;
@@ -166,18 +184,18 @@ window.TdomReopenView = class {
   // Last gate before any paint, including a late decode. One source
   // line and one printed span must own each mask. Never clamp a box
   // from another page to fit this one.
-  drawable(page, entry) {
+  drawable(page, entry, background = false) {
     const { patches, seq, pageCount } = this.sheet;
     const n = entry.n;
     if (this.closed || this.owner.stream !== this.sheet.stream || this.owner.epoch !== this.sheet.epoch ||
         this.owner.rev !== this.sheet.rev || pageCount !== this.owner.pageCount ||
         page.reopenView !== this || this.pages.get(page) !== entry || !entry.image ||
         !Number.isSafeInteger(n) || n < 1 || n > pageCount || !Number.isSafeInteger(seq) ||
-        seq <= this.revoked || this.sheet.pending || !Array.isArray(patches) || page.provisionalDl ||
+        !background && (seq <= this.revoked || this.sheet.pending || !Array.isArray(patches)) || page.provisionalDl ||
         page.classList.contains?.('is-final') || page.querySelector('svg') && !page.openingPaper) return false;
     let bytes = this.used();
     const seen = new Set();
-    for (const patch of patches) {
+    for (const patch of background ? [] : patches) {
       const box = this.size(patch.page);
       if (seen.has(patch.page) || !Number.isSafeInteger(patch.page) || patch.page < 1 ||
           patch.page > pageCount || !box || box.rotation || !Array.isArray(patch.rows)) return false;
@@ -211,6 +229,13 @@ window.TdomReopenView = class {
   }
 
   paint(page, entry) {
+    if (!page.openingPaper && (this.sheet.pending || !this.sheet.patches ||
+        this.sheet.seq <= this.revoked) && this.drawable(page, entry, true)) {
+      page.openingPaper = this.background(entry);
+      page.append(page.openingPaper);
+      page.classList.remove('awaiting-canonical');
+      return true;
+    }
     if (!this.drawable(page, entry)) return false;
     const { patches, seq } = this.sheet;
     const old = page.openingPaper;
@@ -244,10 +269,13 @@ window.TdomReopenView = class {
     for (const entry of this.pages.values()) if (entry.timer) clearTimeout(entry.timer);
   }
 
-  // Keep only visible, decoded papers while an exact resource is in
-  // flight. Ordinary page commits own the shell as soon as they paint.
+  // A sheet can leave and re-enter the viewport during a handoff. Its
+  // decoded background remains useful, but offscreen ink never transfers.
   take(keepInk) {
     const papers = new Map();
+    for (const [page, entry] of this.parked) {
+      if (page.openingPaper && page.reopenView === this) papers.set(entry.n, page.openingPaper);
+    }
     for (const [page, entry] of this.pages) {
       if (!page.openingPaper || page.reopenView !== this) continue;
       if (!keepInk || page.dataset.reopen !== String(this.sheet.seq)) this.unmask(page, entry);
@@ -256,13 +284,17 @@ window.TdomReopenView = class {
     return papers;
   }
 
-  close() {
+  close(keepBackground = false) {
     this.freeze();
     for (const page of this.shells) {
       if (page.reopenView !== this) continue;
-      this.remove(page);
+      if (keepBackground && page.openingPaper) {
+        this.unmask(page, this.pages.get(page) ?? this.parked.get(page));
+        delete page.openingPaper;
+      } else this.remove(page);
       delete page.reopenView;
     }
+    this.loading.clear();
     this.pages.clear();
     this.parked.clear();
   }

@@ -118,3 +118,59 @@ test('expiration revokes ink without advancing the source sequence', async () =>
   assert.equal(page.dataset.reopen, undefined);
   assert.equal(page.svg.children.length, 1);
 });
+
+test('switching documents surrenders the decoded backing without keeping its ink or owner', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  v.update(sheet(1, 'old'));
+  await decode();
+  v.close(true);
+  assert.equal(page.reopenView, undefined);
+  assert.equal(page.dataset.reopen, undefined);
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.openingPaper, undefined);
+  v.update(sheet(2, 'late'));
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+});
+
+test('a cancelled decode can supply a clean page when the viewport returns', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  v.update(sheet(1, 'old'));
+  await new Promise(resolve => setImmediate(resolve));
+  visible(false);
+  await decode();
+  assert.equal(page.dataset.reopen, undefined);
+  v.update({ ...sheet(2), patches: null });
+  visible(true);
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.dataset.reopen, undefined);
+  v.update(sheet(3, 'current'));
+  assert.equal(page.svg.children.at(-1).textContent, 'current');
+});
+
+test('do not reveal a viewport until its leading and trailing pages agree with observation', () => {
+  const { v, page } = viewer();
+  const shell = top => ({ getBoundingClientRect: () => ({ top, bottom: top + 200 }) });
+  const pages = new Map([[1, shell(-190)], [2, page], [3, shell(230)]]);
+  const covered = bottom => v.constructor.covers([[2, page]], { top: 0, bottom }, pages);
+  assert.equal(covered(220), false);
+  pages.set(1, shell(-210));
+  assert.equal(covered(240), false);
+  assert.equal(covered(220), true);
+});
+
+test('a hidden page hands its verified background to the resident while the final image is pending', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  v.update(sheet(1, 'X'));
+  await decode();
+  v.update({ ...sheet(2), patches: null });
+  visible(false);
+  const backing = v.take(true);
+  assert.equal(backing.get(2), page.svg);
+  assert.deepEqual(backing.get(2).children.map(n => n.tag), ['image']);
+  v.close();
+  assert.equal(page.svg, null);
+  assert.equal(page.reopenView, undefined);
+});
