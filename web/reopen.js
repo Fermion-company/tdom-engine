@@ -1,5 +1,5 @@
 // A verified Build is the backing paper of an otherwise empty shell.
-// Only its masks and labels depend on the edit sequence. Resident
+// Only its masks and outlines depend on the edit sequence. Resident
 // surfaces are never eligible for painting.
 window.TdomReopenView = class {
   constructor(sheet, shell, painted) {
@@ -104,7 +104,10 @@ window.TdomReopenView = class {
         entry.timer = null;
       }
       if (sheet.pending || !sheet.patches) this.unmask(page, entry);
-      else if (!this.paint(page, entry)) this.remove(page);
+      else if (!this.paint(page, entry)) {
+        if (this.drawable(page, entry, true)) this.unmask(page, entry);
+        else this.remove(page);
+      }
     }
     this.pump();
     this.painted();
@@ -181,8 +184,8 @@ window.TdomReopenView = class {
     }
   }
 
-  // Last gate before any paint, including a late decode. One source
-  // line and one printed span must own each mask. Never clamp a box
+  // Last gate before any paint, including a late decode. One
+  // paragraph and one set of outlines must own each mask. Never clamp a box
   // from another page to fit this one.
   drawable(page, entry, background = false) {
     const { patches, seq, pageCount } = this.sheet;
@@ -207,6 +210,19 @@ window.TdomReopenView = class {
             x + width > box.w || y + height > box.h || typeof text !== 'string' ||
             placed.some(p => p.x < x + width && x < p.x + p.width && p.y < y + height && y < p.y + p.height)) return false;
         placed.push(row);
+        const { paths, glyphs, delta, bottom } = row;
+        if (!Array.isArray(paths) || !Array.isArray(glyphs) || !glyphs.length || glyphs.length !== [...text].length ||
+            !Number.isFinite(delta) || !Number.isFinite(bottom) || bottom > box.h || y + height > bottom ||
+            y + height + delta > bottom || height + delta <= 0 || delta && patch.rows.length !== 1) return false;
+        for (const d of paths) {
+          if (typeof d !== 'string' || !d.startsWith('M ') || !/^[MLCZ0-9. -]+$/.test(d)) return false;
+          bytes += d.length * 2;
+        }
+        for (const [id, gx, gy] of glyphs) {
+          if (!Number.isInteger(id) || !paths[id] || !Number.isFinite(gx) || !Number.isFinite(gy) ||
+              gx < x - 0.5 || gx >= x + width || gy < y || gy > y + height + delta) return false;
+          bytes += paths[id].length * 2 + 256;
+        }
         bytes += text.length * 2 + 512;
       }
     }
@@ -242,13 +258,29 @@ window.TdomReopenView = class {
     const svg = old?.replaceChildren ? old : this.background(entry);
     if (old === svg) this.unmask(page, entry);
     svg.setAttribute('data-reopen', seq);
-    for (const { x, y, width, height, text } of patches.find(p => p.page === entry.n)?.rows ?? []) {
-      svg.append(this.make('rect', { x, y, width, height, fill: 'white' }));
-      if (!text) continue;
-      const label = this.make('text', { x, y: y + height * 0.76, textLength: width, lengthAdjust: 'spacingAndGlyphs',
-        'font-size': height * 0.72, 'font-family': 'serif', fill: 'black' });
-      label.textContent = text;
-      svg.append(label);
+    for (const row of patches.find(p => p.page === entry.n)?.rows ?? []) {
+      const { x, y, width, height, delta, bottom, text, paths, glyphs } = row;
+      svg.append(this.make('rect', { x, y, width, height: delta ? bottom - y : height, fill: 'white' }));
+      if (delta) {
+        const top = y + height + delta;
+        const tail = bottom - y - height - Math.max(0, delta);
+        if (tail > 0) {
+          const clip = this.make('svg', { x, y: top, width, height: tail,
+            viewBox: [x, top, width, tail].join(' '), overflow: 'hidden',
+            style: 'width:' + width + 'px;height:' + tail + 'px' });
+          const { w, h } = this.size(entry.n);
+          clip.append(this.make('image', { href: entry.image.src, y: delta, width: w, height: h }));
+          svg.append(clip);
+        }
+      }
+      const chars = [...text];
+      for (const [i, [id, gx, gy]] of glyphs.entries()) {
+        svg.append(this.make('path', { d: paths[id], transform: 'translate(' + gx + ' ' + gy + ')',
+          fill: '#000', 'data-char': chars[i] }));
+      }
+      const description = this.make('desc', {});
+      description.textContent = text;
+      svg.append(description);
     }
     if (!old) page.append(svg);
     else if (svg !== old) old.replaceWith(svg);

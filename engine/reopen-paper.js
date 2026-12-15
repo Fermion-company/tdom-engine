@@ -10,10 +10,11 @@ import { execFile } from './proc.js';
 import { isPathInside } from './project-inputs.js';
 import { parsePdfPageGeometries } from './checkpoint/canonical.js';
 import { pdfPageSvgArgs } from './checkpoint/util/svg.js';
-import { changedLines, indexSheets, matchRows, previewBudget } from './reopen-preview.js';
+import { changedLines, indexSheets, previewBudget } from './reopen-preview.js';
 
 const budget = previewBudget(totalmem());
-const run = promisify(execFile);
+const execute = promisify(execFile);
+const run = (command, args, options) => execute('nice', ['-n', '10', command, ...args], options);
 const sha = data => createHash('sha256').update(data).digest('hex');
 
 // The host has checked the Build manifest. Bind the bytes actually read by
@@ -36,6 +37,7 @@ export async function readSheets(input, file, source, cwd = path.dirname(file), 
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
   const index = select ? { length: lines, select, x: {}, y: {} } : new Int32Array(lines);
   if (!select) index.y = new Float32Array(lines);
+  index.frames = select ? {} : new Int32Array(lines * 6);
   const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
   let tag, carry = '', sheet = 0, header = '';
   const reader = createGunzip();
@@ -92,7 +94,7 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
     // edited lines. The read-only trace stays bound to this Build.
     let lines = 2;
     for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
-    if (lines * 12 > budget / 8) {
+    if (lines * 36 > budget / 8) {
       keepTrace = true;
       const paper = new ReopenPaper({ source, pdf, papers, pageCount, signal, render });
       paper.trace = trace;
@@ -158,11 +160,12 @@ export class ReopenPaper {
     return task;
   }
 
-  async patchesFor(text, seq) {
+  async patchesFor(text, seq, typeset) {
     if (this.closed || this.seq !== seq) return null;
     const changes = changedLines(this.source, text, budget / 4);
     if (!changes) return null;
     if (!changes.length) return [];
+    if (!typeset) return null;
     const sheets = this.sheets ?? await this.lookup(new Set(changes.map(edit => edit.number)));
     if (!sheets || this.closed || this.seq !== seq) return null;
     const byPage = new Map();
@@ -178,7 +181,9 @@ export class ReopenPaper {
     for (const [page, edits] of byPage) {
       const entry = await this.page(page);
       if (!entry || this.seq !== seq || this.closed) return null;
-      const rows = matchRows(entry.tsv, edits);
+      const rows = await typeset({ page, size: this.papers[page - 1], entry, edits, sheets, budget,
+        signal: this.signal, current: () => !this.closed && this.seq === seq });
+      if (this.closed || this.seq !== seq) return null;
       if (!rows) return null;
       patches.push({ page, rows });
     }

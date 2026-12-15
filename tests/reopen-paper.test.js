@@ -43,7 +43,13 @@ test('stored Build locations work after autosave with no prior engine import', a
     assert.equal(page, 2);
     return { tsv: '4\n5\t2\t0\t0\t0\t0\t1\t1\t40\t9\t100\tHere is some text' };
   };
-  assert.equal((await paper.patchesFor(now, 8))[0].rows[0].text, 'Here is more text');
+  assert.equal(await paper.patchesFor(now, 8), null);
+  const rows = await paper.patchesFor(now, 8, ({page, edits}) => {
+    assert.equal(page, 2);
+    assert.equal(edits.length, 1);
+    return [{text: 'Here is more text'}];
+  });
+  assert.equal(rows[0].rows[0].text, 'Here is more text');
   assert.equal(await paper.patchesFor(now, 7), null);
   assert.deepEqual(await paper.patchesFor(source, 8), []);
   paper.close();

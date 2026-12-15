@@ -19,7 +19,8 @@ function viewer() {
     fetch: async () => ({ ok: true, json: async () => ({ image: 'fake' }) }),
   });
   const sheet = (seq, text) => ({ stream: 'a', epoch: 2, rev: 5, pageCount: 3, seq, w: 100, h: 200,
-    patches: text == null ? [] : [{ page: 2, rows: [{ x: 5, y: 12, width: 40, height: 9, text }] }] });
+    patches: text == null ? [] : [{ page: 2, rows: [{ x: 5, y: 12, width: 40, height: 9, text,
+      bottom: 180, delta: 0, paths: ['M 0 0 L 1 1 Z'], glyphs: [...text].map((_, i) => [0, 5 + i, 18]) }] }] });
   const v = new window.TdomReopenView(sheet(0), () => page, () => {});
   const visible = on => observer([{ target: page, isIntersecting: on }]);
   return { v, page, sheet, visible, async decode() { await new Promise(resolve => setImmediate(resolve)); decoding(); await Promise.resolve(); } };
@@ -39,7 +40,7 @@ test('loading a background cannot bring back a superseded keystroke', async () =
   v.update({ ...sheet(4, 'other'), stream: 'b' });
   assert.equal(page.svg, latest);
   v.update(sheet(3, '一'));
-  assert.equal(page.svg.children.length, 3);
+  assert.equal(page.svg.children.length, 4);
   assert.equal(page.svg.children.at(-1).textContent, '一');
   v.update(sheet(4));
   assert.equal(page.svg.children.length, 1);
@@ -87,11 +88,13 @@ test('a stale source revision, duplicate page or out-of-page mask cannot paint',
   const duplicate = sheet(3, 'duplicate');
   duplicate.patches.push(...duplicate.patches);
   v.update(duplicate);
-  assert.ok(!page.svg);
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.dataset.reopen, undefined);
   const outside = sheet(4, 'outside');
   outside.patches[0].rows[0].x = 90;
   v.update(outside);
-  assert.ok(!page.svg);
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.dataset.reopen, undefined);
 });
 
 test('a reconnect revokes the old row even if its completed sheet is sent again', async () => {
@@ -173,4 +176,40 @@ test('a hidden page hands its verified background to the resident while the fina
   v.close();
   assert.equal(page.svg, null);
   assert.equal(page.reopenView, undefined);
+});
+
+test('a paragraph without real paths never paints text, even after a decode', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  const incoming = sheet(1, 'unsupported');
+  delete incoming.patches[0].rows[0].paths;
+  v.update(incoming);
+  await decode();
+  assert.equal(page.dataset.reopen, undefined);
+});
+
+test('a taller paragraph clips the shifted image at the body edge', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  const incoming = sheet(1, 'ink');
+  incoming.patches[0].rows[0].delta = 10;
+  v.update(incoming);
+  await decode();
+  const el = tag => page.svg.children.find(e => e.tag === tag);
+  assert.equal(el('svg').attrs.y, '31');
+  assert.equal(el('svg').attrs.height, '149');
+  assert.equal(el('svg').children[0].attrs.y, '10');
+  assert.equal(el('text'), undefined);
+  assert.equal(page.svg.children.filter(e => e.tag === 'path').length, 3);
+});
+
+test('a paragraph that exceeds the remaining budget still leaves clean paper', async () => {
+  const {v, page, sheet, visible, decode} = viewer();
+  visible(true);
+  v.update(sheet(1, 'A'));
+  await decode();
+  v.limit = v.used() + 5;
+  v.update(sheet(2, 'B'));
+  assert.equal(page.dataset.reopen, undefined);
+  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
 });

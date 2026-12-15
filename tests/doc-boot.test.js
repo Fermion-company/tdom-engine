@@ -380,3 +380,42 @@ test('an unversioned completion after reconnect checks the resident source only 
   assert.equal(v.reads.length, 3);
   assert.equal(v.appliedSrcRev, 3);
 });
+
+test('a guarded resident read can finish a mirrored opening with every end notice lost', async t => {
+  const v = viewer(t);
+  v.send({ kind: 'reset-pending', documentEpoch: 3 });
+  v.documentReset.acknowledge(3);
+  v.send({ kind: 'reopen', documentEpoch: 3, sheet: { epoch: 3, rev: 2, seq: 0, stream: 'next' } });
+  v.reads.at(-1).answer(doc({ documentEpoch: 3, guarded: true }));
+  await settle();
+  assert.equal(v.reads.length, 2);
+  assert.equal(v.documentReset.pending, null);
+  assert.deepEqual(v.reports, [5]);
+});
+
+test('resident handoff retires hidden backgrounds even if those pages never render', t => {
+  const v = viewer(t);
+  let check, stopped = false;
+  v.IntersectionObserver = class {
+    constructor(fn) { check = fn; }
+    observe() {}
+    disconnect() { stopped = true; }
+  };
+  const viewport = {top:0, bottom:800, height:800};
+  v.pagesEl.getBoundingClientRect = () => viewport;
+  const removed = [];
+  const papers = new Map();
+  for (const n of [1,2]) {
+    v.pageDivs.set(n, { classList:{ contains:()=>false, remove(){} }, append(){}, querySelector:()=>null,
+      getBoundingClientRect:()=>({top:800*(n-1),bottom:800*n,height:800}) });
+    papers.set(n, {isConnected:true,remove(){ removed.push(n); },setAttribute(){}});
+  }
+  v.backPendingPages(papers, true);
+  check();
+  assert.deepEqual(removed, [2]);
+  viewport.top = 800;
+  viewport.bottom = 1600;
+  check();
+  assert.deepEqual(removed, [2,1]);
+  assert.ok(stopped);
+});

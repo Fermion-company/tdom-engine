@@ -739,22 +739,31 @@ function acceptsResident(doc, read) {
 
 // Pending exact images don't own any pixels yet. Keep the last verified
 // backing until the ordinary commit actually installs the replacement.
-function backPendingPages(papers) {
+function backPendingPages(papers, resident = false) {
   if (!papers?.size) return;
   const waiting = new Map();
+  // A resident may defer an offscreen page indefinitely. Its opening
+  // backing is needed only until the page leaves the visible viewport.
   const release = () => {
+    if (!waiting.size) return;
+    const viewport = resident && pagesEl.getBoundingClientRect();
     for (const [page, svg] of waiting) {
-      if (page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
+      const r = viewport && page.getBoundingClientRect();
+      const away = r && viewport.height > 0 && r.height > 0 &&
+        (r.bottom <= viewport.top || r.top >= viewport.bottom);
+      if (away || page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
         svg.remove();
         waiting.delete(page);
       } else if (page.classList.contains('awaiting-canonical')) page.classList.remove('awaiting-canonical');
     }
     if (!waiting.size) {
       observer?.disconnect();
+      visibility?.disconnect();
       docResync.backing = null;
     }
   };
   const observer = globalThis.MutationObserver && new MutationObserver(release);
+  const visibility = resident && globalThis.IntersectionObserver ? new IntersectionObserver(release, { root: pagesEl }) : null;
   for (const [n, svg] of papers) {
     const page = pageDivs.get(n);
     if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
@@ -763,10 +772,12 @@ function backPendingPages(papers) {
     page.append(svg);
     page.classList.remove('awaiting-canonical');
     waiting.set(page, svg);
+    visibility?.observe(page);
     observer?.observe(page, { childList: true, attributes: true, attributeFilter: ['class'] });
   }
   if (waiting.size) docResync.backing = () => {
     observer?.disconnect();
+    visibility?.disconnect();
     for (const svg of waiting.values()) svg.remove();
     waiting.clear();
     docResync.backing = null;
@@ -870,6 +881,10 @@ async function boot(epoch = null, delay = 50) {
     }
     if (docResync.boot !== read) return;
     suffix = bootSuffix(doc, read);
+    // A mirrored read can lose every end notice during a disconnect.
+    // A guarded resident response is served only after the reset and
+    // queued edits finish. It still needs the host ack and a valid suffix.
+    if (suffix && mirror && doc.guarded && !doc.reopen) documentReset.complete(epoch);
   } catch {
     if (docResync.boot !== read) return;
   }
@@ -1073,7 +1088,7 @@ function adoptDoc(doc, replayingUpdate = false) {
     }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }
-  if (previewPolicy === 'structured') backPendingPages(backing);
+  if (previewPolicy === 'structured') backPendingPages(backing, true);
   // a canonical compile older than the document state cannot vouch for any
   // page — show provisional until the fresh one lands (reload after
   // convergence has canonical.rev === srcRev: exact from frame one)

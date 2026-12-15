@@ -91,6 +91,7 @@ import { collectFrozenBlockIds, collectFrozenBlocks } from './frozen-blocks.js';
 import { queueIsolatedRender, renderIsolatedBlock } from './isolated-render.js';
 import { preemptResidentRenders, queueRender as queueRenderHelper } from './render-pump.js';
 import { startResidentRender, supersededLanding } from './resident-render.js';
+import { typesetReopen } from './reopen-job.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
 import { queueMovedOffsets as queueMovedOffsetsHelper } from './rescue-offsets.js';
@@ -927,6 +928,10 @@ export class CheckpointEngine {
   // message dispatch from Peer
   _onMessage(peer, msg) {
     handlePeerMessage(this, peer, msg);
+  }
+
+  typesetReopen(request, previousRoot) {
+    return typesetReopen(this, previousRoot, request);
   }
 
   async #bootRoot() {

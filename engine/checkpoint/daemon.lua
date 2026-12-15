@@ -2287,7 +2287,8 @@ local function encode_runs(items)
           -- after the first stands (`gp`, from the run's x) and, where `t`
           -- could not carry it, which slot of the font each glyph is (`gc`):
           -- it is then drawn from the font's outlines (display-list.js `outline`).
-          if r.ex then
+          -- An opening paragraph needs every slot, including native text.
+          if r.ex or (JOB and JOB.outlines) then
             r.ex = nil
             if #r.g > 1 then
               local gp = {}
@@ -3770,6 +3771,7 @@ function tdom_wait()
           keystroke = keystroke,
           fontBase = handed_body and SPARE.base or font.max() }
         furniture.trackFolio = flags:find('F', 1, true) ~= nil
+        JOB.outlines = newckpt == -1 and flags:find('O', 1, true) ~= nil
         JOB.readWatch = flags:find('R', 1, true) ~= nil
         local watch = flags:match('W(%d+)')
         if watch then

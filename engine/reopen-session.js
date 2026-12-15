@@ -7,8 +7,8 @@ const budget = previewBudget(totalmem());
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
-  constructor({ stream, epoch, rev, file, cwd, work, publish, base, load = reopenPaper }) {
-    Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, base, load });
+  constructor({ stream, epoch, rev, file, cwd, work, publish, base, typeset, load = reopenPaper }) {
+    Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, base, typeset, load });
     this.controller = new AbortController();
     this.seq = -1;
     this.sealed = 0;
@@ -75,12 +75,18 @@ export class ReopenSession {
     this.busy = true;
     const request = this.sheet();
     let patches = null;
-    try { patches = await this.paper.patchesFor(this.source, request.seq); }
+    let reason;
+    try {
+      const typeset = this.typeset && (args => this.typeset({ ...args, rev: this.rev,
+        decline: why => { reason = why; return null; } }));
+      patches = await this.paper.patchesFor(this.source, request.seq, typeset);
+    }
     catch { /* never change the result of /open or /edit */ }
     this.busy = false;
     if (this.closed) return;
     if (!currentPreview(this, request)) return void this.paint();
     this.pending = false;
+    this.outcome = { seq: request.seq, result: patches ? (patches.length ? 'placed' : 'unchanged') : reason ?? 'unsupported' };
     this.patches = patches;
     this.notify({ kind: 'reopen', sheet: this.sheet() });
   }
@@ -136,7 +142,7 @@ export class ReopenSession {
     this.closed = true;
     clearTimeout(this.deadline);
     this.controller.abort();
-    this.source = this.base = this.patches = null;
+    this.typeset = this.source = this.base = this.patches = null;
     if (this.paper) this.paper.close();
     else this.loading?.then(paper => paper?.close()).catch(() => {});
     this.loading = this.paper = null;

@@ -45,17 +45,37 @@ export function changedLines(before, after, limit) {
 // baseline as well: the same spelling elsewhere is not a source anchor.
 export function indexSheets(rows, tag, index, sheet = 0, y = null) {
   if (y && !index.x) index.x = new Float32Array(index.length);
-  const re = new RegExp('^\\{(\\d+)\\r?$|^[xgk]' + Number(tag) + ',(\\d+)(?:,\\d+)?:(-?\\d+),(-?\\d+)', 'gm');
+  const re = new RegExp('^\\{(\\d+)\\r?$|^([xgk(])' + Number(tag) +
+    ',(\\d+)(?:,\\d+)?:(-?\\d+),(-?\\d+)(?::(-?\\d+))?', 'gm');
   for (const m of rows.matchAll(re)) {
     if (m[1]) sheet = Number(m[1]);
+    else if (m[2] === '(') {
+      // TeX stamps the line boxes with the source line ending the paragraph.
+      // Its nested boxes (punctuation, references) are narrower.
+      const line = +m[3], a = index.frames, i = line * 6;
+      if (!a || !sheet || line < 1 || line >= index.length || !(+m[6] > 0) ||
+          index.select && !index.select.has(line) && !index.select.has(line - 1)) continue;
+      const w = +m[6];
+      if (!(a[i + 1] >= w)) {
+        a[i] = sheet;
+        a[i + 1] = w;
+        a[i + 2] = +m[4];
+        a[i + 3] = a[i + 4] = +m[5];
+        a[i + 5] = 1;
+      } else if (w === a[i + 1]) {
+        if (a[i] !== sheet || a[i + 2] !== +m[4] || a[i + 4] >= +m[5]) a[i] = -1;
+        a[i + 4] = +m[5];
+        a[i + 5]++;
+      }
+    }
     else {
-      const line = +m[2];
+      const line = +m[3];
       if (line > 0 && line < index.length && (!index.select || index.select.has(line))) {
         index[line] = !sheet || index[line] && index[line] !== sheet ? -1 : sheet;
         if (y && !y[line]) {
           const scale = 72 / (72.27 * 65536);
-          y[line] = +m[4] * scale;
-          index.x[line] = +m[3] * scale;
+          y[line] = +m[5] * scale;
+          index.x[line] = +m[4] * scale;
         }
       }
     }
@@ -63,7 +83,7 @@ export function indexSheets(rows, tag, index, sheet = 0, y = null) {
   return sheet;
 }
 
-function printedRows(tsv) {
+export function printedRows(tsv) {
   const rows = [];
   let row;
   for (const record of tsv.split('\n')) {
