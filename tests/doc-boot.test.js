@@ -276,3 +276,16 @@ test('a dropped end notification still gives the complete resident snapshot on s
   assert.equal(vm.runInContext('docResync.reopen', v), null);
   assert.deepEqual(v.reports, [5]);
 });
+
+test('keep a confirmed row during font loading only on its actual resident page', t => {
+  const v = viewer(t);
+  const sheet = { seq: 2, rev: 2, patches: [{ page: 1, rows: [{ text: 'alpha 訳注' }] }] };
+  const commands = [{ op: 'glyphs', text: 'alpha' }, { op: 'glyphs', text: '訳注' }];
+  const current = doc({ report: { srcRev: 4 }, handoff: { through: 2, matchingRev: 4 },
+    pages: [pageList(1, commands), pageList(2)] });
+  assert.equal(v.canCarryOpeningRows(current, sheet), true);
+  assert.equal(v.canCarryOpeningRows({ ...current, pages: [pageList(1), pageList(2, commands)] }, sheet), false);
+  assert.equal(v.canCarryOpeningRows({ ...current, report: { srcRev: 5 } }, sheet), false);
+  assert.equal(v.canCarryOpeningRows(current, { ...sheet, seq: 1 }), false);
+  assert.equal(v.canCarryOpeningRows({ ...current, canonical: { error: 'stale' } }, sheet), false);
+});

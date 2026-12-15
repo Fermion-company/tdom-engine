@@ -1149,6 +1149,9 @@ async function runEdit(body, receivedAt = performance.now()) {
     }
     throw err;
   }
+  if (reopening?.resident && reopening.sealed >= reopening.through && engine.getSource() === reopening.source) {
+    reopening.matchingRev = engine.srcRev;
+  }
   if (reopening?.resident) reopening.close();
   if (inputUnchanged) return { status: 200, json: body.slim === true ? editAnswer(lastReport) : lastReport };
   // when this keystroke reached the server and left the engine (epoch ms)
@@ -3839,7 +3842,9 @@ const server = http.createServer(async (req, res) => {
         return json(res, reopening?.failed ? { failedStream: reopening.stream } : {}, 503);
       }
       if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
-        return json(res, { ...docPayload(), handoff: { stream: reopening.stream, through: reopening.through } });
+        return json(res, { ...docPayload(), handoff: {
+          stream: reopening.stream, through: reopening.through, matchingRev: reopening.matchingRev,
+        } });
       }
       return json(res, docPayload());
     }

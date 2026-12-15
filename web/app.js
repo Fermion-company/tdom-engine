@@ -758,6 +758,7 @@ function backPendingPages(papers) {
     const page = pageDivs.get(n);
     if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
     svg.removeAttribute?.('data-reopen');
+    svg.setAttribute('data-opening-hold', '');
     page.append(svg);
     page.classList.remove('awaiting-canonical');
     waiting.set(page, svg);
@@ -950,10 +951,27 @@ function openingPosition(epoch) {
   return null;
 }
 
+// A resident list names the destination before its fonts are ready.
+// Carry the row only if both the applied source and the printed page
+// confirm it. A row that moved must never appear on two sheets.
+function canCarryOpeningRows(doc, sheet) {
+  if (!sheet?.patches?.length || doc.canonical?.error) return false;
+  const rev = doc.report.srcRev;
+  if (doc.handoff && (doc.handoff.through !== sheet.seq || doc.handoff.matchingRev !== rev)) return false;
+  if (rev === sheet.rev && !doc.pages.some(page => page.commands?.some(c => c.op === 'glyphs'))) return true;
+  if (!doc.handoff) return false;
+  const compact = str => str.replace(/\s+/gu, '');
+  return sheet.patches.every(({ page, rows }) => {
+    const dl = doc.pages[page - 1];
+    if (dl?.page !== page) return false;
+    const text = compact(dl.commands.filter(c => c.op === 'glyphs').map(c => c.text ?? '').join(''));
+    return rows.every(row => compact(row.text) && text.includes(compact(row.text)));
+  });
+}
+
 function adoptDoc(doc, replayingUpdate = false) {
   const position = openingPosition(doc.documentEpoch);
-  const sameSource = !replayingUpdate && doc.report.srcRev === docResync.handoff?.rev &&
-    !doc.canonical?.error && !doc.pages.some(page => page.commands?.some(c => c.op === 'glyphs'));
+  const sameSource = !replayingUpdate && canCarryOpeningRows(doc, docResync.reopen?.sheet);
   const backing = docResync.reopen?.take?.(sameSource);
   docResync.frozen?.close();
   docResync.frozen = null;

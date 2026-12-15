@@ -97,6 +97,7 @@ export class ReopenSession {
     clearTimeout(this.deadline);
     if (!this.paper) return this.abort();
     this.through = Math.max(0, this.seq);
+    if (source === this.source) this.matchingRev = this.rev;
     this.resident = this.through > 0 && !this.onlyNoop || this.source !== source;
     if (!this.resident || this.source === source) return this.release();
     // Expiry frees Poppler and the source. It cannot authorize old ink.
