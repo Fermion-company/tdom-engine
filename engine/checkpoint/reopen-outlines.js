@@ -4,7 +4,7 @@ import { normalizeGalleyFonts } from './font-registry.js';
 import { noteFontOutlines, noteGlyphIndices } from './font-outlines.js';
 import { runOutlinePieces } from './fidelity.js';
 import { miniUnits } from './stream.js';
-import { verifyParagraph, verifyChange, flowRisk, composePage } from './reopen-paragraph.js';
+import { verifyParagraph, verifyChange, flowRisk, flowBottom, composePage } from './reopen-paragraph.js';
 
 function lines(p, galley, fonts, registerFont) {
   normalizeGalleyFonts(galley, { registerFont, diagnostics: [] });
@@ -51,12 +51,15 @@ function prove({blocks, image, budget}) {
   for (const {p, results} of blocks) {
     const old = lines(p, results[0], fonts, registerFont);
     if (!old) return { reason: available < 0 ? 'budget' : 'font' };
-    if (!verifyParagraph(p, old, svg)) return { reason:'original' };
     const after = lines(p, results[1], fonts, registerFont);
+    const tail = after && old.length !== after.length ? [] : null;
+    if (!verifyParagraph(p, old, svg, tail)) return { reason:'original' };
     if (!verifyChange(p, old, after)) return { reason:'changed' };
     const reason = flowRisk(p, old, after, svg);
     if (reason) return { reason };
-    checked.push({p, old, after});
+    const bottom = tail ? flowBottom(p, after.at(-1).y - old.at(-1).y, svg, tail) : p.bottom;
+    if (bottom == null) return { reason:'tailInk' };
+    checked.push({p: { ...p, bottom }, old, after});
   }
   const rows = composePage(checked);
   if (!rows) return { reason:'bounds' };

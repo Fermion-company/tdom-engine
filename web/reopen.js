@@ -72,9 +72,15 @@ window.TdomReopenView = class {
   }
 
   revoke() {
+    this.clearRetention();
     this.revoked = this.sheet.seq;
     for (const [page, entry] of this.pages) this.unmask(page, entry);
     this.painted();
+  }
+
+  clearRetention() {
+    if (this.retention) clearTimeout(this.retention);
+    this.retention = null;
   }
 
   unmask(page, entry) {
@@ -97,13 +103,26 @@ window.TdomReopenView = class {
         sheet.seq <= this.revoked || sheet.seq < old.seq || sheet.seq === old.seq && old.patches && !sheet.patches && !sheet.revoked) return;
     this.sheet = sheet;
     if (sheet.revoked) return this.revoke();
+    // Expire a lost response, not a burst of edits outpacing the worker.
+    if (!sheet.pending || sheet.seq !== old.seq) this.clearRetention();
     for (const [page, entry] of this.pages) {
       if (sheet.seq !== old.seq) {
         entry.tries = 0;
         if (entry.timer) clearTimeout(entry.timer);
         entry.timer = null;
       }
-      if (sheet.pending || !sheet.patches) this.unmask(page, entry);
+      // Preserve only ink already on screen. Its sequence stays unchanged,
+      // so it cannot signal readiness or transfer to a new revision.
+      if (sheet.pending && page.dataset.reopen !== undefined && this.drawable(page, entry, true)) {
+        if (!this.retention && globalThis.setTimeout) {
+          this.retention = setTimeout(() => {
+            this.retention = null;
+            if (this.closed || !this.sheet.pending) return;
+            for (const [target, current] of this.pages) this.unmask(target, current);
+            this.painted();
+          }, 1500);
+        }
+      } else if (sheet.pending || !sheet.patches) this.unmask(page, entry);
       else if (!this.paint(page, entry)) {
         if (this.drawable(page, entry, true)) this.unmask(page, entry);
         else this.remove(page);
@@ -290,8 +309,46 @@ window.TdomReopenView = class {
     return true;
   }
 
+  // A first resident list can have the right paragraph but compress the
+  // gap below it. Give the corrected list one bounded chance to overtake
+  // it while the verified, same-source paper is still visible.
+  static spacing(page, row) {
+    if (!row?.delta) return null;
+    const lines = [...new Set(row.glyphs.map(g => g[2]))].sort((a, b) => a - b);
+    const last = lines.at(-1);
+    const step = lines.length > 1 ? last - lines.at(-2) : Math.abs(row.delta);
+    if (!(step > 0)) return null;
+    let timer, retry, done = false;
+    const finish = (resume = true) => {
+      done = true;
+      if (timer) clearTimeout(timer);
+      const ready = retry;
+      timer = retry = null;
+      if (resume && ready) ready();
+    };
+    return {
+      finish,
+      wait(dl, ready) {
+        if (done || dl.page !== page) return false;
+        let next = Infinity;
+        for (const cmd of dl.commands) {
+          if (cmd.op === 'glyphs' && cmd.y > last + step / 2) next = Math.min(next, cmd.y);
+        }
+        const gap = Math.abs(next - last - step);
+        if (gap <= 0.5 || gap >= step / 2) {
+          finish(false);
+          return false;
+        }
+        retry = ready;
+        timer ??= setTimeout(finish, 4000);
+        return true;
+      },
+    };
+  }
+
   freeze() {
     this.closed = true;
+    this.clearRetention();
     this.observer.disconnect();
     if (this.settling) clearTimeout(this.settling);
     for (const job of this.loading.values()) {
@@ -311,6 +368,10 @@ window.TdomReopenView = class {
     for (const [page, entry] of this.pages) {
       if (!page.openingPaper || page.reopenView !== this) continue;
       if (!keepInk || page.dataset.reopen !== String(this.sheet.seq)) this.unmask(page, entry);
+      else {
+        const row = this.sheet.patches?.find(p => p.page === entry.n)?.rows[0];
+        page.openingPaper.openingSpacing = this.constructor.spacing(entry.n, row);
+      }
       papers.set(entry.n, page.openingPaper);
     }
     return papers;

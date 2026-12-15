@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { changedLines, indexSheets } from '../engine/reopen-preview.js';
-import { paragraphEdits, locateParagraph, verifyParagraph, verifyChange, flowRisk, composePage } from '../engine/checkpoint/reopen-paragraph.js';
+import { paragraphEdits, locateParagraph, verifyParagraph, verifyChange, flowRisk, flowBottom, composePage } from '../engine/checkpoint/reopen-paragraph.js';
 
 const sp = bp => Math.round(bp * 65781.76);
 const geo = { paperwidth: 600, paperheight: 800, textwidth: 460, textheight: 680,
@@ -140,4 +140,28 @@ test('the white rectangle covers the actual ink without trimming neighbouring li
   last.x -= 0.5;
   after.at(-1).glyphs[0].d = 'M 0 5 L 5 -8 Z';
   assert.equal(verifyChange(p,rows(),after), false);
+});
+
+test('a lower rule and its footnote stay outside the moving body for both directions', () => {
+  const p = locate();
+  const rule = '<path stroke-width="0.4" stroke-linecap="butt" d="M 0 0 L 150 0 " transform="matrix(1, 0, 0, -1, 70, 728)"/>';
+  const picture = svg().replace('</svg>', rule +
+    '<use xlink:href="#glyph-1" x="80" y="740"/></svg>');
+  const tail = [];
+  assert.ok(verifyParagraph(p, rows(), picture, tail));
+  assert.equal(tail.length, 1);
+  for (const delta of [15, -15]) assert.equal(flowBottom(p, delta, picture, tail.slice()), 726.8);
+  assert.equal(flowBottom(p, 0, picture, tail), p.bottom);
+  assert.equal(flowBottom(p, 15, svg(), tail), null);
+  assert.equal(flowBottom(p, 15, picture.replace('matrix(1', 'matrix(2'), []), null);
+  assert.equal(flowBottom(p, 15, picture.replace(rule, '<image/>'), []), null);
+});
+
+test('shifted ink may not cross the clipping edge or either horizontal margin', () => {
+  const p = locate();
+  const ink = { left: 80, right: 88, top: 714, bottom: 724 };
+  assert.equal(flowBottom(p, 15, svg(), [ink]), 740);
+  for (const change of [{bottom:725}, {left:69}, {right:531}, {top:p.y+p.height-1}]) {
+    assert.equal(flowBottom(p, 15, svg(), [{...ink, ...change}]), null);
+  }
 });

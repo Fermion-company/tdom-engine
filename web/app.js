@@ -742,6 +742,13 @@ function acceptsResident(doc, read) {
 function backPendingPages(papers, resident = false) {
   if (!papers?.size) return;
   const waiting = new Map();
+  const endSpacing = (page, resume) => {
+    const spacing = page.openingSpacing;
+    if (!spacing) return;
+    delete page.openingSpacing;
+    if (resume) queueMicrotask(() => spacing.finish());
+    else spacing.finish(false);
+  };
   // A resident may defer an offscreen page indefinitely. Its opening
   // backing is needed only until the page leaves the visible viewport.
   const release = () => {
@@ -754,6 +761,7 @@ function backPendingPages(papers, resident = false) {
       if (away || page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
         svg.remove();
         waiting.delete(page);
+        endSpacing(page, away);
       } else if (page.classList.contains('awaiting-canonical')) page.classList.remove('awaiting-canonical');
     }
     if (!waiting.size) {
@@ -769,6 +777,7 @@ function backPendingPages(papers, resident = false) {
     if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
     svg.removeAttribute?.('data-reopen');
     svg.setAttribute('data-opening-hold', '');
+    if (svg.openingSpacing) page.openingSpacing = svg.openingSpacing;
     page.append(svg);
     page.classList.remove('awaiting-canonical');
     waiting.set(page, svg);
@@ -778,12 +787,17 @@ function backPendingPages(papers, resident = false) {
   if (waiting.size) docResync.backing = () => {
     observer?.disconnect();
     visibility?.disconnect();
-    for (const svg of waiting.values()) svg.remove();
+    for (const [page, svg] of waiting) {
+      endSpacing(page, false);
+      svg.remove();
+    }
     waiting.clear();
     docResync.backing = null;
   };
-  if (waiting.size) docResync.backing.unmask = () => {
-    for (const svg of waiting.values()) {
+  if (waiting.size) docResync.backing.unmask = (sameSource = false) => {
+    for (const [page, svg] of waiting) {
+      if (sameSource && page.openingSpacing) continue;
+      endSpacing(page, true);
       if (svg.children.length > 1) svg.replaceChildren(svg.firstElementChild);
     }
   };
@@ -2801,6 +2815,7 @@ function renderPage(dl, flash, mayDefer = false) {
     if (families.some(family => !readyFonts.has(family))) {
       return traceStage('fonts-waiting', dl.page, { families: families.filter(family => !readyFonts.has(family)) });
     }
+    if (div?.openingSpacing?.wait(dl, ready)) return;
     // Font promises can resolve while the SVG is still detached. Its
     // pending markers must be cleared here as well as in injectFonts().
     staging.querySelectorAll('text[data-font-pending]').forEach(node => node.removeAttribute('data-font-pending'));
@@ -3644,7 +3659,8 @@ function canonicalAnchorForPage(pageNumber) {
 function emptyStructuredCanonicalFallback(pageNumber, page, image) {
   if (!page || !image || usesCanonicalSurface() || documentReset.pending ||
       page.canonRetired || 'prov' in page.dataset || !Number.isInteger(pageNumber) || pageNumber < 1 ||
-      pageNumber > Number(canonical?.pageCount)) return false;
+      pageNumber > Number(canonical?.pageCount) ||
+      page.querySelector?.('svg[data-opening-hold] path[data-char]')) return false;
   const presented = presentedPageState(page);
   const expectedSrc = `/canonical/${pageNumber}.svg?c=${Number(canonical?.id)}`;
   return Boolean(
@@ -12902,7 +12918,9 @@ function receivePreviewEvent(msg) {
       return;
     }
     if (docResync.backing && msg.documentEpoch === documentReset.adoptedEpoch &&
-        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) docResync.backing.unmask();
+        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) {
+      docResync.backing.unmask(msg.kind === 'update' && msg.report?.srcRev === appliedSrcRev);
+    }
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;
@@ -13112,6 +13130,10 @@ function receivePreviewEvent(msg) {
       return;
     }
     if (msg.kind === 'update' && msg.report.rev > appliedReportRev) {
+      // A refresh after a lost opening edit can carry no patches at all.
+      // Recover the lists before treating untouched pages as up to date.
+      if (documentReset.openingFence != null && documentReset.openingFence === msg.documentEpoch &&
+          msg.report.srcRev > appliedSrcRev + 1) streamReconnected();
       if (msg.dom) adoptPushedSnapshot(msg.dom, msg.documentEpoch);
       applyReport(msg.report);
       renderInspector(msg.report, null);

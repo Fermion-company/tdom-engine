@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-function viewer() {
+function viewer(timers = {}) {
   let observer, decoding;
   const element = tag => ({ tag, attrs: {}, children: [],
     setAttribute(k, v) { this.attrs[k] = v; },
@@ -13,7 +13,7 @@ function viewer() {
     append(svg) { page.svg = svg; svg.replaceWith = next => page.append(next); svg.remove = () => { page.svg = null; }; } };
   const window = {};
   vm.runInNewContext(readFileSync(new URL('../web/reopen.js', import.meta.url), 'utf8'), {
-    window, URLSearchParams, document: { createElementNS: (_, tag) => element(tag) },
+    ...timers, window, URLSearchParams, document: { createElementNS: (_, tag) => element(tag) },
     IntersectionObserver: class { constructor(callback) { observer = callback; } observe() {} disconnect() {} },
     Image: class { decode() { return new Promise(resolve => { decoding = resolve; }); } },
     fetch: async () => ({ ok: true, json: async () => ({ image: 'fake' }) }),
@@ -212,4 +212,118 @@ test('a paragraph that exceeds the remaining budget still leaves clean paper', a
   v.update(sheet(2, 'B'));
   assert.equal(page.dataset.reopen, undefined);
   assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+});
+
+test('pending input preserves the visible paragraph without certifying it for the new sequence', async () => {
+  const { v, page, sheet, visible, decode } = viewer();
+  visible(true);
+  const first = sheet(1, '一');
+  first.patches[0].rows[0].delta = 10;
+  v.update(first);
+  await decode();
+  const painted = page.svg;
+  for (const seq of [2, 3]) {
+    v.update({ ...sheet(seq), patches: null, pending: true });
+    assert.equal(page.svg, painted);
+    assert.equal(page.dataset.reopen, '1');
+    assert.equal(page.svg.children[2].tag, 'svg');
+  }
+  v.update(sheet(2, '遅着'));
+  assert.equal(page.svg, painted);
+  v.update(sheet(3, '一二三'));
+  assert.equal(page.dataset.reopen, '3');
+  assert.equal(page.svg.children.at(-1).textContent, '一二三');
+  assert.equal(page.svg.children.filter(c => c.tag === 'rect').length, 1);
+  assert.equal(page.svg.children.filter(c => c.tag === 'svg').length, 0);
+});
+
+test('retained ink cannot survive a decline, revoke, viewport exit or pending handoff', async () => {
+  for (const why of ['decline', 'revoke', 'exit', 'handoff', 'switch']) {
+    const { v, page, sheet, visible, decode } = viewer();
+    visible(true);
+    v.update(sheet(1, '字'));
+    await decode();
+    v.update({ ...sheet(2), patches: null, pending: true });
+    assert.equal(page.dataset.reopen, '1');
+    if (why === 'decline') v.update({ ...sheet(2), patches: null, pending: false });
+    if (why === 'revoke') v.revoke();
+    if (why === 'exit') { visible(false); visible(true); }
+    if (why === 'handoff') { v.freeze(); v.take(true); }
+    if (why === 'switch') v.close(true);
+    v.update(sheet(1, '遅着'));
+    assert.equal(page.dataset.reopen, undefined, why);
+    assert.deepEqual(page.svg.children.map(node => node.tag), ['image'], why);
+  }
+});
+
+test('a missing completion bounds retention and a later completion cancels the deadline', async () => {
+  const timers = new Set();
+  const { v, page, sheet, visible, decode } = viewer({
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  visible(true);
+  v.update(sheet(1, '字'));
+  await decode();
+  const pending = seq => v.update({ ...sheet(seq), patches: null, pending: true });
+  pending(2);
+  const [first] = timers;
+  pending(3);
+  assert.equal(timers.size, 1);
+  assert.ok(!timers.has(first));
+  const [expire] = timers;
+  pending(3);
+  assert.ok(timers.delete(expire));
+  expire();
+  assert.equal(page.dataset.reopen, undefined);
+  v.update(sheet(3, '次'));
+  pending(4);
+  assert.equal(timers.size, 1);
+  v.update(sheet(4, '次字'));
+  assert.equal(timers.size, 0);
+  assert.equal(page.svg.children.at(-1).textContent, '次字');
+  pending(5);
+  v.close();
+  assert.equal(timers.size, 0);
+});
+
+test('handoff waits for the line following a changed paragraph to settle, never for a different page', async () => {
+  const timers = new Set();
+  const { v, page, sheet, visible, decode } = viewer({
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  visible(true);
+  const current = sheet(1, '甲乙');
+  const row = current.patches[0].rows[0];
+  row.delta = 10;
+  row.glyphs[1][2] += 10;
+  v.update(current);
+  await decode();
+  const dl = y => ({ page: 2, commands: [18, 28, y].map(y => ({ op: 'glyphs', y })) });
+  const guard = v.take(true).get(2).openingSpacing;
+  let runs = 0;
+  const run = () => runs++;
+  assert.equal(guard.wait({ ...dl(36), page: 3 }, run), false);
+  assert.equal(guard.wait(dl(36.5), run), true);
+  assert.equal(guard.wait(dl(36.5), run), true);
+  assert.equal(timers.size, 1);
+  assert.equal(guard.wait(dl(38.01), run), false);
+  assert.equal(timers.size, 0);
+  assert.equal(runs, 0);
+});
+
+test('the handoff deadline releases only the latest staged paper, even when no correction arrives', () => {
+  let expire;
+  const { v } = viewer({ setTimeout(fn) { expire = fn; return 1; }, clearTimeout() {} });
+  const make = delta => v.constructor.spacing(2, { glyphs: [[0, 5, 18], [0, 5, 28]], delta });
+  assert.equal(make(0), null);
+  const dl = { page: 2, commands: [{ op: 'glyphs', y: 36 }] };
+  const guard = make(-10);
+  assert.equal(guard.wait(dl, () => assert.fail('stale stage')), true);
+  let runs = 0;
+  assert.equal(guard.wait(dl, () => runs++), true);
+  expire();
+  assert.equal(runs, 1);
+  assert.equal(guard.wait(dl, () => runs++), false);
 });

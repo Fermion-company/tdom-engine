@@ -160,7 +160,7 @@ function inside(p, x, y, box, delta = 0, tolerance = 0.001) {
 
 // Compare the original JOB to the actual Build glyphs, including the
 // outlines. A matching advance alone cannot prove the face or size.
-export function verifyParagraph(p, old, svg) {
+export function verifyParagraph(p, old, svg, tail = null) {
   if (!old || old.length !== p.printed.length || old.flatMap(l => l.glyphs).map(g => g.text).join('') !== p.before) return false;
   const paths = new Map(), empty = new Set();
   const split = svg.lastIndexOf('</defs>');
@@ -183,6 +183,9 @@ export function verifyParagraph(p, old, svg) {
       uses.push({x, y, d});
     } else if (x + box.right > p.x && x + box.left < p.x + p.width &&
                y + box.bottom > p.y && y + box.top < p.y + p.height) return false;
+    else if (tail && y > p.y + p.height) {
+      tail.push({ left: x + box.left, right: x + box.right, top: y + box.top, bottom: y + box.bottom });
+    }
   }
   let i = 0;
   for (const [k, row] of old.entries()) {
@@ -245,6 +248,39 @@ export function flowRisk(p, old, after, svg) {
   if (p.bodyStart < p.y && (!seen.size || p.first - seen.size * p.step - p.bodyStart > p.step)) return 'verticalGlue';
   for (const n of seen) if (n > seen.size) return 'verticalGlue';
   return null;
+}
+
+// A body ending on a footnote baseline is not a safe clipping edge.
+// Leave the separator and everything below it on the original paper.
+// Only Cairo's straight, axis-aligned rules have known bounds here.
+export function flowBottom(p, delta, svg, ink) {
+  if (!delta) return p.bottom;
+  const body = svg.slice(svg.lastIndexOf('</defs>'));
+  if (/<(?:image|rect|line|polyline|polygon|ellipse|circle|text|clipPath)\b/.test(body)) return null;
+  let bottom = p.bottom;
+  for (const [path] of body.matchAll(/<path\b[^>]*>/g)) {
+    const d = /\sd="(M [-.\d]+ [-.\d]+ L [-.\d]+ [-.\d]+)\s*"/.exec(path);
+    const m = /\btransform="matrix\(1, 0, 0, -1, ([-.\d]+), ([-.\d]+)\)"/.exec(path);
+    const radius = Number(/\bstroke-width="([.\d]+)"/.exec(path)?.[1]) / 2;
+    if (!d || !m || !(radius > 0) || !path.includes('stroke-linecap="butt"')) return null;
+    const [a, b, c, e] = d[1].match(/[-.\d]+/g).map(Number);
+    const left = +m[1] + Math.min(a, c), right = +m[1] + Math.max(a, c);
+    const top = +m[2] - b - radius;
+    if (b !== e || ![left, right, top].every(Number.isFinite)) return null;
+    if (near(left, p.x) && right < p.x + p.width && top >= p.bottom - 2 * p.step && top < p.bottom) {
+      bottom = Math.min(bottom, top - 1);
+    }
+    ink.push({ left, right, top, bottom: top + 2 * radius });
+  }
+  const end = bottom - Math.max(0, delta);
+  const start = p.y + p.height;
+  if (end <= start) return null;
+  for (const box of ink) {
+    if (box.right <= p.x || box.left >= p.x + p.width || box.top >= bottom + 0.5 || box.bottom <= start) continue;
+    if (box.top < start || box.bottom > end - 0.5 ||
+        box.left < p.x - 0.01 || box.right > p.x + p.width + 0.01) return null;
+  }
+  return bottom;
 }
 
 export function composePage(blocks) {

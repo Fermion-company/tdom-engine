@@ -438,3 +438,23 @@ test('a guarded resident can win the race with an opening sheet and still miss a
   await settle();
   assert.equal(v.appliedSrcRev, 4);
 });
+
+test('a guarded opening recovers the skipped source even when the next update has no changed pages', async t => {
+  const v = viewer(t);
+  v.reads[0].answer(doc({ guarded: true, pages: [replace(1, 'child body').displayList] }));
+  await settle();
+  v.send(update(6, 3, [replace(1, 'child revised')]));
+  await settle();
+  assert.equal(v.reads.length, 1);
+  // Revision 4 carried an edit. A refresh of revision 5 has no page delta.
+  v.send(update(8, 5, []));
+  await settle();
+  assert.equal(v.reads.length, 2);
+  v.reads[1].answer(doc({ report: { rev: 8, srcRev: 5 }, layoutRev: 8, layoutSrcRev: 5,
+    pages: [replace(1, 'child revised\nnext').displayList] }));
+  await settle();
+  assert.equal(v.provisionalDisplayLists.get(1).commands[0].text, 'child revised\nnext');
+  v.send({ kind: 'opening-settled', srcRev: 5 });
+  await settle();
+  assert.equal(v.reads.length, 2);
+});
