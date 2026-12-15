@@ -821,7 +821,23 @@ function completeClientDocumentReset(epoch) {
   if (documentReset.complete(epoch)) maybeAdoptCompletedReset(Number(epoch));
 }
 
+// The resident list can be deferred until its page is near the viewport.
+// Rebuild the shells and restore the reading position before that decision.
+function openingPosition(epoch) {
+  if (!docResync.reopen || docResync.reopen.sheet.epoch !== epoch) return null;
+  const viewport = pagesEl.getBoundingClientRect();
+  const centre = viewport.top + viewport.height / 2;
+  for (const [n, page] of pageDivs) {
+    const box = page.getBoundingClientRect();
+    if (box.height > 0 && box.top + box.height >= centre) {
+      return { n, centre, fraction: (centre - box.top) / box.height };
+    }
+  }
+  return null;
+}
+
 function adoptDoc(doc, replayingUpdate = false) {
+  const position = openingPosition(doc.documentEpoch);
   // Retire every temporary page before the first resident one can mount.
   // A paragraph may have moved to any sheet, including a different one
   // from the one waiting on a failed canonical image.
@@ -888,8 +904,12 @@ function adoptDoc(doc, replayingUpdate = false) {
     // A report already supersedes this base. Give its confirmed page set
     // shells first so distant pages use the usual deferred stages instead
     // of building the entire obsolete SVG tree as well as its replacement.
-    if (replayingUpdate && residentPageCountAuthoritative && canonical?.rev === appliedSrcRev) {
+    if (position || replayingUpdate && residentPageCountAuthoritative && canonical?.rev === appliedSrcRev) {
       for (const dl of doc.pages) ensureShell(dl.page);
+    }
+    if (position) {
+      const box = pageDivs.get(Math.min(position.n, doc.pages.length))?.getBoundingClientRect();
+      if (box) pagesEl.scrollTop += box.top + position.fraction * box.height - position.centre;
     }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }

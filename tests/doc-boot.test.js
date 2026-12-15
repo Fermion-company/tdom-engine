@@ -218,3 +218,24 @@ test('a different document retires the opening view even before the reset ack', 
   v.send({ kind: 'reopen-end' });
   assert.equal(v.reads.length, 1);
 });
+
+test('resident shells keep the page in view when removing the opening paper resets scroll', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  const el = v.pagesEl;
+  const shell = v.ensureShell;
+  v.ensureShell = n => {
+    const page = shell(n);
+    page.getBoundingClientRect = () => ({ top: (n - 1) * 820 - el.scrollTop, height: 800 });
+    return page;
+  };
+  v.ensureShell(1);
+  v.ensureShell(2);
+  el.getBoundingClientRect = () => ({ top: 0, height: 500, bottom: 500 });
+  el.scrollTop = 870;
+  Object.defineProperty(el, 'textContent', { set() { el.scrollTop = 0; } });
+  v.send({ kind: 'reopen-end' });
+  v.reads[1].answer(doc({ pages: [pageList(1), pageList(2)] }));
+  await settle();
+  assert.equal(v.pageDivs.get(2).getBoundingClientRect().top, -50);
+});
