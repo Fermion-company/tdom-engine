@@ -1,27 +1,18 @@
+import { knownPrefix, knownJoins, knownBreaks } from './reopen-context.js';
 import { printedRows } from '../reopen-preview.js';
 
 const bp = 1 / 65781.76;
 const near = (a, b) => Math.abs(a - b) <= 0.49;
 const compact = s => s.replace(/\s/g, '');
-const reference = /\\ref\{([A-Za-z0-9:._-]+)\}/g;
-const plain = s => !/[\\{}$%&#^_~\x00-\x1f]/.test(s.replace(reference, ''));
+const plain = s => !/[\\{}$%&#^_~\x00-\x1f]/.test(s.replace(/\r?\n/g, ' '));
 
-// Only literal text and proven, numeric Build references can enter a
-// speculative job. Reference values are data, never TeX from the PDF.
-function recover(line, printed) {
-  const refs = new Map();
-  let i = 0, j = 0;
-  for (const m of line.matchAll(reference)) {
-    const part = compact(line.slice(i, m.index));
-    if (!printed.startsWith(part, j)) return null;
-    j += part.length;
-    const number = /^\d+(?:\.\d+)*/.exec(printed.slice(j))?.[0];
-    if (!number || (refs.has(m[1]) && refs.get(m[1]) !== number)) return null;
-    refs.set(m[1], number);
-    j += number.length;
-    i = m.index + m[0].length;
-  }
-  return compact(line.slice(i)) === printed.slice(j) ? refs : null;
+export function paragraphRisk(edit) {
+  const { before, line, offset, now } = edit;
+  if (/\\(?:ref|eqref|pageref|cite)\b/.test(line)) return 'reference';
+  if (!plain(line) || !plain(now) || !now.trim()) return 'markup';
+  if (!knownPrefix(before.slice(0, offset))) return 'context';
+  if (!knownJoins(line, now)) return 'joining';
+  return null;
 }
 
 // Keep the original line endings for TeX. A new physical line can be a
@@ -61,7 +52,7 @@ export function paragraphEdits(edits, index, page, budget) {
     const now = pieces.join('') + book.slice(cursor, offset + line.length);
     remaining -= 2 * (line.length + now.length) + 128;
     if (remaining < 0 || line.length + now.length > Math.sqrt(budget) * 2) return null;
-    result.push({before:book, number:first, last, line, now, offset, start:edit.offset + edit.start - offset});
+    result.push({before:book, number:first, last, line, now, offset, newOffset: (edit.newOffset ?? edit.offset) - edit.offset + offset, start:edit.offset + edit.start - offset});
   }
   return result;
 }
@@ -69,17 +60,13 @@ export function paragraphEdits(edits, index, page, budget) {
 export function locateParagraph(edit, index, page, tsv, geo, size) {
   const { before: book, line, number, offset, start, end, insert } = edit;
   const now = edit.now ?? line.slice(0, start) + insert + line.slice(end);
-  if (!plain(line.replace(/\r?\n/g, ' ')) || !plain(now.replace(/\r?\n/g, ' ')) || !now.trim() ||
+  if (paragraphRisk({ ...edit, now }) ||
       book.indexOf(line) !== offset ||
       book.indexOf(line, offset + 1) !== -1 || index[number] !== page || !index.frames) return null;
   const prefix = book.slice(0, offset);
   if (!/(?:\n[ \t]*|\\begin\{document\})\r?\n$/.test(prefix) ||
       !/^\r?\n[ \t]*(?:\r?\n|\\end\{document\})/.test(book.slice(offset + line.length))) return null;
-  let depth = 0;
-  for (const m of prefix.matchAll(/%[^\n]*|\\(begin|end)\{[^}\n]+\}/g)) {
-    if (m[1]) depth += m[1] === 'begin' ? 1 : -1;
-  }
-  if (depth !== 1 || !geo || !near(geo.paperwidth, size.w) || !near(geo.paperheight, size.h) || size.rotation) return null;
+  if (!geo || !near(geo.paperwidth, size.w) || !near(geo.paperheight, size.h) || size.rotation) return null;
   const a = index.frames;
   const i = ((edit.last ?? number) + 1) * 6;
   const x = a[i + 2] * bp, width = a[i + 1] * bp, first = a[i + 3] * bp, last = a[i + 4] * bp;
@@ -107,10 +94,8 @@ export function locateParagraph(edit, index, page, tsv, geo, size) {
   const indent = Math.max(0, firstWord.x - x);
   if (!(index.x[number] >= x - 0.5 && index.x[number] <= firstWord.x + firstWord.width + firstWord.height)) return null;
   const before = printed.map(row => row.map(w => compact(w.text)).join('')).join('');
-  const refs = recover(line, before);
-  if (!refs || [...now.matchAll(reference)].some(m => !refs.has(m[1]))) return null;
-  const expand = s => compact(s.replace(reference, (_, key) => refs.get(key)));
-  const after = expand(now);
+  if (compact(line) !== before) return null;
+  const after = compact(now);
   const y = Math.min(...printed[0].map(w => w.y)) - 0.2;
   const edge = Math.max(...printed.at(-1).map(w => w.y + w.height)) + 0.2;
   if (y < top - step || edge > bottom + 0.5 || !after) return null;
@@ -121,7 +106,7 @@ export function locateParagraph(edit, index, page, tsv, geo, size) {
       if (w.y >= top && w.height <= bodyHeight + 0.49) bodyStart = Math.min(bodyStart, w.y);
     }
   }
-  return { line, now, refs, before, after, bodyStart, prefix: expand(line.slice(0, start)).length,
+  return { line, now, before, after, bodyStart, number, sourceStart: edit.newOffset ?? offset, prefix: compact(line.slice(0, start)).length,
     x, width, indent, first, last, step, y, height: edge - y, bottom, printed };
 }
 
@@ -170,10 +155,24 @@ export function verifyParagraph(p, old, svg, tail = null) {
   for (const m of defs.matchAll(/<(?:g|symbol) id="([^"]+)">\s*<path [^>]*?d="([^"]+)"/g)) {
     paths.set(m[1], m[2].trim());
   }
-  const body = svg.slice(split);
-  if (/<(?:g|use)\b[^>]*\btransform=/.test(body)) return false;
+  const body = svg.slice(split + '</defs>'.length);
+  // Limit the accepted Cairo dialect. A black outline inside an inherited
+  // clip, translucent group or coloured symbol isn't the same ink.
+  if (/<(?!\/?(?:svg|defs|symbol|g|path|use)\b|\?xml\b)/.test(svg) ||
+      /(?:style|opacity|clip-path|mask|filter|display|visibility|class|color|stroke|fill|transform)\s*=/.test(
+        defs.replace(/ fill="(?:black|#000(?:000)?|rgb\(0%, 0%, 0%\))"| (?:fill-)?opacity="1"/g, ''))) return false;
+  let count = 0;
+  for (const [tag, name] of body.matchAll(/<(\w+)\b[^>]*>/g)) {
+    if (name === 'path') continue;
+    if (name === 'use') count++;
+    if (!/^<(?:g|use)(?: (?:id|(?:xlink:)?href|x|y)="[^"]*"| fill="(?:black|#000(?:000)?|rgb\(0%, 0%, 0%\))"| (?:fill-)?opacity="1")*\s*\/?>$/.test(tag)) return false;
+  }
+  if (!rules(p, body)) return false;
+  if (paths.size + empty.size !== (defs.match(/<(?:g|symbol) id=/g)?.length ?? 0) ||
+      paths.size !== (defs.match(/<path\b/g)?.length ?? 0)) return false;
   const uses = [], boxes = new Map();
   for (const m of body.matchAll(/<use [^>]*?href="#([^"]+)" x="([^"]+)" y="([^"]+)"/g)) {
+    count--;
     if (empty.has(m[1])) continue;
     const x = +m[2], y = +m[3], d = paths.get(m[1]);
     const box = inkBox(d, boxes);
@@ -201,11 +200,11 @@ export function verifyParagraph(p, old, svg, tail = null) {
     if (n !== row.glyphs.length) return false;
     for (const g of row.glyphs) if (!uses[i] || !samePoint(g, uses[i++])) return false;
   }
-  return i === uses.length;
+  return !count && i === uses.length;
 }
 
 export function verifyChange(p, old, after) {
-  if (!after?.length || after.flatMap(l => l.glyphs).map(g => g.text).join('') !== p.after) return false;
+  if (!after?.length || after.some(r => !r.glyphs.length) || !knownBreaks(old, after) || after.flatMap(l => l.glyphs).map(g => g.text).join('') !== p.after) return false;
   const sizes = new Map(), boxes = new Map();
   const delta = after.at(-1).y - old.at(-1).y;
   for (const g of old.flatMap(l => l.glyphs)) sizes.set(g.font, g.size);
@@ -257,6 +256,20 @@ export function flowBottom(p, delta, svg, ink) {
   if (!delta) return p.bottom;
   const body = svg.slice(svg.lastIndexOf('</defs>'));
   if (/<(?:image|rect|line|polyline|polygon|ellipse|circle|text|clipPath)\b/.test(body)) return null;
+  const bottom = rules(p, body, ink);
+  if (bottom == null) return null;
+  const end = bottom - Math.max(0, delta);
+  const start = p.y + p.height;
+  if (end <= start) return null;
+  for (const box of ink) {
+    if (box.right <= p.x || box.left >= p.x + p.width || box.top >= bottom + 0.5 || box.bottom <= start) continue;
+    if (box.top < start || box.bottom > end - 0.5 ||
+        box.left < p.x - 0.01 || box.right > p.x + p.width + 0.01) return null;
+  }
+  return bottom;
+}
+
+function rules(p, body, ink) {
   let bottom = p.bottom;
   for (const [path] of body.matchAll(/<path\b[^>]*>/g)) {
     const d = /\sd="(M [-.\d]+ [-.\d]+ L [-.\d]+ [-.\d]+)\s*"/.exec(path);
@@ -266,19 +279,14 @@ export function flowBottom(p, delta, svg, ink) {
     const [a, b, c, e] = d[1].match(/[-.\d]+/g).map(Number);
     const left = +m[1] + Math.min(a, c), right = +m[1] + Math.max(a, c);
     const top = +m[2] - b - radius;
+    if (/\b(?:style|filter|mask|clip-path|marker|class)\b/.test(path) ||
+        right > p.x - 0.5 && left < p.x + p.width + 0.5 &&
+        top < p.y + p.height + 0.5 && top + 2 * radius > p.y - 0.5) return null;
     if (b !== e || ![left, right, top].every(Number.isFinite)) return null;
     if (near(left, p.x) && right < p.x + p.width && top >= p.bottom - 2 * p.step && top < p.bottom) {
       bottom = Math.min(bottom, top - 1);
     }
-    ink.push({ left, right, top, bottom: top + 2 * radius });
-  }
-  const end = bottom - Math.max(0, delta);
-  const start = p.y + p.height;
-  if (end <= start) return null;
-  for (const box of ink) {
-    if (box.right <= p.x || box.left >= p.x + p.width || box.top >= bottom + 0.5 || box.bottom <= start) continue;
-    if (box.top < start || box.bottom > end - 0.5 ||
-        box.left < p.x - 0.01 || box.right > p.x + p.width + 0.01) return null;
+    ink?.push({ left, right, top, bottom: top + 2 * radius });
   }
   return bottom;
 }
@@ -296,7 +304,8 @@ export function composePage(blocks) {
         glyphs.push([indices.get(g.d), g.x, g.y]);
       }
     }
-    rows.push({x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, glyphs});
+    const lines = after.map(r => ({ y: r.y, text: r.glyphs.map(g => g.text).join('') }));
+    rows.push({source: { file: 'root', start: p.sourceStart, end: p.sourceStart + p.now.length }, lines, x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, glyphs});
   }
   return rows;
 }

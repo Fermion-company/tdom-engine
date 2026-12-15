@@ -3849,6 +3849,7 @@ const server = http.createServer(async (req, res) => {
         }
         return json(res, { ...docPayload(), handoff: {
           stream: reopening.stream, through: reopening.through, matchingRev: reopening.matchingRev,
+          origins: reopening.origins(engine),
         } });
       }
       if (openingMirror && req.headers['x-tdom-reopen'] === '1') return json(res, { ...docPayload(), guarded: true });

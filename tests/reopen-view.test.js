@@ -61,7 +61,7 @@ test('completion while the sheet decodes leaves the resident page alone', async 
   assert.ok(!page.svg);
 });
 
-test('unsupported input removes already visible ink and no older response can revive it', async () => {
+test('unsupported input freezes already visible ink and no older response can revive it', async () => {
   const { v, page, sheet, visible, decode } = viewer();
   visible(true);
   v.update(sheet(1, 'first'));
@@ -69,9 +69,9 @@ test('unsupported input removes already visible ink and no older response can re
   assert.ok(page.svg);
   v.update({ ...sheet(2), patches: null });
   assert.equal(page.dataset.reopen, undefined);
-  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'first');
   v.update(sheet(1, 'stale'));
-  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'first');
   v.update(sheet(3, 'new'));
   assert.equal(page.svg.children.at(-1).textContent, 'new');
   v.close();
@@ -88,12 +88,12 @@ test('a stale source revision, duplicate page or out-of-page mask cannot paint',
   const duplicate = sheet(3, 'duplicate');
   duplicate.patches.push(...duplicate.patches);
   v.update(duplicate);
-  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'first');
   assert.equal(page.dataset.reopen, undefined);
   const outside = sheet(4, 'outside');
   outside.patches[0].rows[0].x = 90;
   v.update(outside);
-  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'first');
   assert.equal(page.dataset.reopen, undefined);
 });
 
@@ -105,12 +105,12 @@ test('a reconnect revokes the old row even if its completed sheet is sent again'
   v.revoke();
   v.update(sheet(1, 'X'));
   assert.equal(page.dataset.reopen, undefined);
-  assert.deepEqual(page.svg.children.map(el => el.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'X');
   v.update(sheet(2, 'Y'));
   assert.equal(page.svg.children.at(-1).textContent, 'Y');
 });
 
-test('expiration revokes ink without advancing the source sequence', async () => {
+test('expiration freezes ink without advancing the source sequence', async () => {
   const { v, page, sheet, visible, decode } = viewer();
   visible(true);
   v.update(sheet(1, 'X'));
@@ -119,7 +119,7 @@ test('expiration revokes ink without advancing the source sequence', async () =>
   v.update(sheet(1, 'X'));
   assert.equal(v.sheet.seq, 1);
   assert.equal(page.dataset.reopen, undefined);
-  assert.equal(page.svg.children.length, 1);
+  assert.equal(page.svg.children.at(-1).textContent, 'X');
 });
 
 test('switching documents surrenders the decoded backing without keeping its ink or owner', async () => {
@@ -172,7 +172,7 @@ test('a hidden page hands its verified background to the resident while the fina
   visible(false);
   const backing = v.take(true);
   assert.equal(backing.get(2), page.svg);
-  assert.deepEqual(backing.get(2).children.map(n => n.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'X');
   v.close();
   assert.equal(page.svg, null);
   assert.equal(page.reopenView, undefined);
@@ -203,7 +203,7 @@ test('a taller paragraph clips the shifted image at the body edge', async () => 
   assert.equal(page.svg.children.filter(e => e.tag === 'path').length, 3);
 });
 
-test('a paragraph that exceeds the remaining budget still leaves clean paper', async () => {
+test('a paragraph that exceeds the remaining budget leaves the last complete frame', async () => {
   const {v, page, sheet, visible, decode} = viewer();
   visible(true);
   v.update(sheet(1, 'A'));
@@ -211,7 +211,7 @@ test('a paragraph that exceeds the remaining budget still leaves clean paper', a
   v.limit = v.used() + 5;
   v.update(sheet(2, 'B'));
   assert.equal(page.dataset.reopen, undefined);
-  assert.deepEqual(page.svg.children.map(c => c.tag), ['image']);
+  assert.equal(page.svg.children.at(-1).textContent, 'A');
 });
 
 test('pending input preserves the visible paragraph without certifying it for the new sequence', async () => {
@@ -225,7 +225,7 @@ test('pending input preserves the visible paragraph without certifying it for th
   for (const seq of [2, 3]) {
     v.update({ ...sheet(seq), patches: null, pending: true });
     assert.equal(page.svg, painted);
-    assert.equal(page.dataset.reopen, '1');
+    assert.equal(page.dataset.reopen, undefined);
     assert.equal(page.svg.children[2].tag, 'svg');
   }
   v.update(sheet(2, '遅着'));
@@ -237,14 +237,14 @@ test('pending input preserves the visible paragraph without certifying it for th
   assert.equal(page.svg.children.filter(c => c.tag === 'svg').length, 0);
 });
 
-test('retained ink cannot survive a decline, revoke, viewport exit or pending handoff', async () => {
+test('a cover survives a decline, revoke, viewport exit or pending handoff but never a switch', async () => {
   for (const why of ['decline', 'revoke', 'exit', 'handoff', 'switch']) {
     const { v, page, sheet, visible, decode } = viewer();
     visible(true);
     v.update(sheet(1, '字'));
     await decode();
     v.update({ ...sheet(2), patches: null, pending: true });
-    assert.equal(page.dataset.reopen, '1');
+    assert.equal(page.dataset.reopen, undefined);
     if (why === 'decline') v.update({ ...sheet(2), patches: null, pending: false });
     if (why === 'revoke') v.revoke();
     if (why === 'exit') { visible(false); visible(true); }
@@ -252,7 +252,8 @@ test('retained ink cannot survive a decline, revoke, viewport exit or pending ha
     if (why === 'switch') v.close(true);
     v.update(sheet(1, '遅着'));
     assert.equal(page.dataset.reopen, undefined, why);
-    assert.deepEqual(page.svg.children.map(node => node.tag), ['image'], why);
+    if (why === 'switch') assert.deepEqual(page.svg.children.map(node => node.tag), ['image']);
+    else assert.equal(page.svg.children.at(-1).textContent, '字', why);
   }
 });
 
@@ -313,10 +314,10 @@ test('handoff waits for the line following a changed paragraph to settle, never 
   assert.equal(runs, 0);
 });
 
-test('the handoff deadline releases only the latest staged paper, even when no correction arrives', () => {
+test('the deadline requests exact paper and never releases an uncorrected stage', () => {
   let expire;
   const { v } = viewer({ setTimeout(fn) { expire = fn; return 1; }, clearTimeout() {} });
-  const make = delta => v.constructor.spacing(2, { glyphs: [[0, 5, 18], [0, 5, 28]], delta });
+  const make = delta => v.constructor.spacing(2, { glyphs: [[0, 5, 18], [0, 5, 28]], delta }, () => runs++);
   assert.equal(make(0), null);
   const dl = { page: 2, commands: [{ op: 'glyphs', y: 36 }] };
   const guard = make(-10);
@@ -325,5 +326,67 @@ test('the handoff deadline releases only the latest staged paper, even when no c
   assert.equal(guard.wait(dl, () => runs++), true);
   expire();
   assert.equal(runs, 1);
-  assert.equal(guard.wait(dl, () => runs++), false);
+  assert.equal(guard.wait(dl), true);
+  assert.equal(runs, 1);
+});
+
+test('a scroll waits on complete paper, including three failed fetches on return', async () => {
+  const events = {}, timers = [];
+  let rejectFetch = false, failures = 0;
+  const window = {};
+  const root = { scrollTop: 0, clientHeight: 100, scrollHeight: 300,
+    getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (k, f) => { events[k] = f; },
+    removeEventListener: k => { delete events[k]; } };
+  const shells = [0, 1, 2].map(i => ({ dataset: { page: String(i + 1) },
+    getBoundingClientRect: () => ({ top: i * 100 - root.scrollTop, bottom: (i + 1) * 100 - root.scrollTop }),
+    classList: { add() {}, remove() {} }, querySelector() { return this.openingPaper; },
+    append(svg) { svg.remove = () => {}; svg.replaceWith = () => {}; } }));
+  vm.runInNewContext(readFileSync(new URL('../web/reopen.js', import.meta.url), 'utf8'), {
+    window, URLSearchParams, document: { createElementNS: () => ({ setAttribute() {}, append() {} }) },
+    IntersectionObserver: class { constructor(fn) { this.fn = fn; } observe() {} disconnect() {} },
+    Image: class { async decode() {} },
+    setTimeout(fn) { timers.push(fn); return fn; }, clearTimeout() {},
+    fetch: async () => {
+      if (rejectFetch) { failures++; return { ok: false }; }
+      return { ok: true, json: async () => ({ image: 'abc' }) };
+    },
+  });
+  const v = new window.TdomReopenView({ stream: 'a', epoch: 2, rev: 5, pageCount: 3, seq: 1,
+    w: 60, h: 100, patches: [] }, n => shells[n - 1], () => {});
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const show = i => v.observer.fn(shells.map((target, n) => ({ target, isIntersecting: i === n })));
+  show(0);
+  await settle();
+  v.protectScroll(root);
+  root.scrollTop = 100;
+  events.scroll();
+  assert.equal(root.scrollTop, 0);
+  await settle();
+  assert.equal(root.scrollTop, 100);
+  show(1);
+  v.limit = v.used() - 1;
+  v.used();
+  assert.ok(!shells[0].openingPaper);
+  const paper = shells[1].openingPaper;
+  rejectFetch = true;
+  events.wheel({ deltaY: -100, cancelable: true, preventDefault() {} });
+  await settle();
+  while (timers.length) { timers.shift()(); await settle(); }
+  assert.equal(failures, 3);
+  assert.equal(root.scrollTop, 100);
+  assert.ok(paper && shells[1].openingPaper === paper);
+  assert.equal(v.destination, null);
+  v.close();
+  assert.deepEqual(events, {});
+});
+
+test('a newer declined edit may reflow a previously unchanged paragraph', () => {
+  const { v } = viewer({ setTimeout: () => 1, clearTimeout() {} });
+  const guard = v.constructor.spacing(2, { lines: [{ y: 100 }, { y: 115 }], delta: 0 });
+  const page = y => ({ page: 2, commands: [100, 115, 130, y].map(y => ({ op: 'glyphs', y })) });
+  assert.equal(guard.wait(page(143.5)), true);
+  assert.equal(guard.wait(page(145)), false);
+  assert.equal(guard.wait(page(143.5)), true);
+  guard.finish();
 });

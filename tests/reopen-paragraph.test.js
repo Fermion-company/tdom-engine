@@ -9,9 +9,9 @@ const geo = { paperwidth: 600, paperheight: 800, textwidth: 460, textheight: 680
 const box = { w: 600, h: 800 };
 const line = (y, t, x = 70) => '4\n5\t1\t0\t0\t0\t0\t' + x + '\t' + (y - 8) + '\t10\t11\t100\t' + t;
 const tsv = [line(100, 'AB', 80), line(115, 'CD'), line(130, 'E1')].join('\n');
-const base = 'AB CD E\\ref{item}';
+const base = 'AB CD E1';
 const document = '\\begin{document}\n\n' + base + '\n\nNext.\n\\end{document}';
-function locate({ before = document, text = 'AB CD XE\\ref{item}', words = tsv, shape = geo, page = 1 } = {}) {
+function locate({ before = document, text = 'AB CD XE1', words = tsv, shape = geo, page = 1 } = {}) {
   const [edit] = changedLines(before, before.replace(base, text), 100000);
   const index = new Int32Array(10);
   index.y = new Float32Array(10);
@@ -28,7 +28,7 @@ function rows(text = ['AB','CD','E1']) {
 const svg = (ink = rows()) => '<svg><defs><g id="glyph-1"><path d="M 0 0 L 5 -8 Z"/></g></defs>' +
   ink.flatMap(r => r.glyphs.map(g => '<use xlink:href="#glyph-1" x="'+g.x+'" y="'+g.y+'"/>')).join('') + '</svg>';
 
-test('SyncTeX and the printed words recover indentation, actual width and literal reference values', () => {
+test('SyncTeX and the printed words recover indentation, actual width and literal digits', () => {
   const p = locate();
   assert.ok(Math.abs(p.width - 460) < .001);
   assert.ok(Math.abs(p.indent - 10) < .001);
@@ -163,5 +163,17 @@ test('shifted ink may not cross the clipping edge or either horizontal margin', 
   assert.equal(flowBottom(p, 15, svg(), [ink]), 740);
   for (const change of [{bottom:725}, {left:69}, {right:531}, {top:p.y+p.height-1}]) {
     assert.equal(flowBottom(p, 15, svg(), [{...ink, ...change}]), null);
+  }
+});
+
+test('only black unclipped Build ink may be replaced, even without reflow', () => {
+  const check = image => verifyParagraph(locate(),rows(),image);
+  for (const attr of ['fill="red"', 'opacity=".5"', 'style="fill:red"', 'clip-path="url(#a)"', 'mask="url(#a)"']) {
+    assert.equal(check(svg().replace('</defs>', '</defs><g '+attr+'>').replace('</svg>', '</g></svg>')),false);
+    assert.equal(check(svg().replace('<path ', '<path '+attr+' ')),false);
+  }
+  for (const mark of ['<rect/>', '<image/>', '<line/>',
+    '<path stroke-width=".5" stroke-linecap="butt" d="M 0 0 L 30 0 " transform="matrix(1, 0, 0, -1, 200, 100)"/>']) {
+    assert.equal(check(svg().replace('</defs>','</defs>'+mark)),false);
   }
 });

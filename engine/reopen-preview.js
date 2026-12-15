@@ -31,7 +31,7 @@ export function changedLines(before, after, limit) {
           /[$%]|\\(?:footnote|section|chapter|begin|end|[()[\]])/.test(line) ||
           /\\[a-zA-Z@]*$/.test(line.slice(0, start)) ||
           edits.length >= Math.sqrt(limit) / 128 || line.length + now.length > Math.sqrt(limit) * 4) return null;
-      edits.push({ number, line, start, end: start + n, insert, before, offset });
+      edits.push({ number, line, start, end: start + n, insert, before, offset, newOffset: next });
     }
     if (a < 0) break;
     offset = a + 1;

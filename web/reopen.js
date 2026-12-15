@@ -2,9 +2,15 @@
 // Only its masks and outlines depend on the edit sequence. Resident
 // surfaces are never eligible for painting.
 window.TdomReopenView = class {
-  constructor(sheet, shell, painted) {
+  constructor(sheet, shell, painted, ask = () => {}) {
     this.sheet = this.owner = sheet;
-    this.painted = painted;
+    this.painted = () => {
+      if (this.destination && [...this.destination.pages].every(p => p.openingPaper)) {
+        this.scrollToPaper(this.destination.top);
+      }
+      painted();
+    };
+    this.ask = ask;
     this.pages = new Map();
     this.loading = new Map();
     this.parked = new Map();
@@ -14,17 +20,21 @@ window.TdomReopenView = class {
       if (this.closed) return;
       for (const { target, isIntersecting } of entries) {
         if (isIntersecting) {
-          if (this.pages.has(target)) continue;
+          if (this.pages.has(target)) {
+            this.pages.get(target).requested = false;
+            continue;
+          }
           const entry = this.parked.get(target) ?? { n: Number(target.dataset.page), tries: 0 };
           this.parked.delete(target);
           this.pages.set(target, entry);
           if (entry.image && this.paint(target, entry)) this.painted();
         } else {
           const entry = this.pages.get(target);
+          if (this.destination?.pages.has(target)) continue;
           if (entry?.timer) clearTimeout(entry.timer);
           this.pages.delete(target);
           if (entry?.image) {
-            this.unmask(target, entry);
+            this.hold(target);
             this.parked.set(target, entry);
           } else if (entry && globalThis.setTimeout) {
             // The old and new intersection sets straddle a scroll. Give
@@ -63,6 +73,70 @@ window.TdomReopenView = class {
       after && after.getBoundingClientRect().top < viewport.bottom);
   }
 
+  // Once Live has displaced the host cover, do not scroll an empty
+  // shell into it. Keep the last complete viewport while fetching the
+  // destination. A failed request leaves the reader on that viewport.
+  protectScroll(root) {
+    if (this.root || this.closed || !root.addEventListener) return;
+    this.root = root;
+    this.top = root.scrollTop;
+    this.scrolled = () => {
+      if (root.scrollTop !== this.top) this.scrollToPaper(root.scrollTop);
+    };
+    this.wheel = e => {
+      if (!e.cancelable || e.ctrlKey || e.shiftKey || !e.deltaY) return;
+      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? root.clientHeight : 1;
+      const top = (this.destination?.top ?? root.scrollTop) + e.deltaY * scale;
+      e.preventDefault();
+      this.scrollToPaper(top);
+    };
+    root.addEventListener('scroll', this.scrolled);
+    root.addEventListener('wheel', this.wheel, { passive: false });
+  }
+
+  scrollToPaper(top) {
+    const root = this.root;
+    if (this.closed || !root) return;
+    top = Math.max(0, Math.min(top, root.scrollHeight - root.clientHeight));
+    const y = root.getBoundingClientRect().top + top - root.scrollTop;
+    const pages = new Set();
+    let lo = 0, hi = this.shells.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.shells[mid].getBoundingClientRect().bottom <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    for (; lo < this.shells.length; lo++) {
+      const page = this.shells[lo];
+      if (page.getBoundingClientRect().top >= y + root.clientHeight) break;
+      pages.add(page);
+    }
+    for (const [page, entry] of this.pages) {
+      if (!entry.requested || pages.has(page)) continue;
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.image) this.parked.set(page, entry);
+      this.pages.delete(page);
+    }
+    this.destination = { top, pages };
+    for (const page of pages) {
+      if (this.pages.has(page)) continue;
+      const entry = this.parked.get(page) ?? { n: Number(page.dataset.page), tries: 0 };
+      this.parked.delete(page);
+      entry.requested = true;
+      this.pages.set(page, entry);
+      if (entry.image) this.paint(page, entry);
+    }
+    if (pages.size && [...pages].every(p => p.openingPaper)) {
+      this.destination = null;
+      for (const page of pages) this.pages.get(page).requested = false;
+      root.scrollTop = top;
+      this.top = root.scrollTop;
+    } else {
+      root.scrollTop = this.top;
+      this.pump();
+    }
+  }
+
   remove(page) {
     if (page.reopenView !== this || !page.openingPaper) return;
     page.openingPaper.remove();
@@ -74,7 +148,7 @@ window.TdomReopenView = class {
   revoke() {
     this.clearRetention();
     this.revoked = this.sheet.seq;
-    for (const [page, entry] of this.pages) this.unmask(page, entry);
+    for (const page of this.pages.keys()) this.hold(page);
     this.painted();
   }
 
@@ -83,11 +157,24 @@ window.TdomReopenView = class {
     this.retention = null;
   }
 
+  // The old frame is a cover, never evidence of the new revision.
+  hold(page) {
+    if (page.reopenView !== this || !page.openingPaper) return;
+    page.openingPaper.removeAttribute?.('data-reopen');
+    page.openingPaper.setAttribute('data-opening-hold', '');
+    delete page.dataset.reopen;
+  }
+
+  discard() {
+    for (const [page, entry] of [...this.pages, ...this.parked]) this.unmask(page, entry);
+  }
+
   unmask(page, entry) {
     if (page.reopenView !== this || !page.openingPaper) return;
     const svg = page.openingPaper;
     if (svg.replaceChildren) {
       svg.replaceChildren(svg.firstElementChild);
+      delete svg.openingRows;
       svg.removeAttribute('data-reopen');
     } else {
       const clean = this.background(entry);
@@ -111,21 +198,14 @@ window.TdomReopenView = class {
         if (entry.timer) clearTimeout(entry.timer);
         entry.timer = null;
       }
-      // Preserve only ink already on screen. Its sequence stays unchanged,
-      // so it cannot signal readiness or transfer to a new revision.
-      if (sheet.pending && page.dataset.reopen !== undefined && this.drawable(page, entry, true)) {
-        if (!this.retention && globalThis.setTimeout) {
-          this.retention = setTimeout(() => {
-            this.retention = null;
-            if (this.closed || !this.sheet.pending) return;
-            for (const [target, current] of this.pages) this.unmask(target, current);
-            this.painted();
-          }, 1500);
-        }
-      } else if (sheet.pending || !sheet.patches) this.unmask(page, entry);
-      else if (!this.paint(page, entry)) {
-        if (this.drawable(page, entry, true)) this.unmask(page, entry);
-        else this.remove(page);
+      if (!sheet.pending && sheet.patches && this.paint(page, entry)) continue;
+      if (page.provisionalDl || page.classList.contains?.('is-final')) this.remove(page);
+      else this.hold(page);
+      if (sheet.pending && page.openingPaper && !this.retention && globalThis.setTimeout) {
+        this.retention = setTimeout(() => {
+          this.retention = null;
+          if (!this.closed && this.sheet.pending) this.ask();
+        }, 1500);
       }
     }
     this.pump();
@@ -141,6 +221,7 @@ window.TdomReopenView = class {
     // Retain its backing only while visible pages don't need the room.
     for (const [page, entry] of this.parked) {
       if (bytes <= this.limit) break;
+      if (page.openingPaper?.openingRows?.length || this.destination?.pages.has(page)) continue;
       this.remove(page);
       this.parked.delete(page);
       bytes -= entry.bytes;
@@ -178,7 +259,9 @@ window.TdomReopenView = class {
       if (this.closed || page.reopenView !== this) return;
       if (img.naturalHeight && img.naturalWidth &&
           Math.abs(img.naturalWidth / img.naturalHeight - dimensions.w / dimensions.h) > 0.005) return;
-      job.reserved = Math.max(job.reserved, image.length * 2 + (img.naturalWidth || 0) * (img.naturalHeight || 0) * 4);
+      if (img.naturalWidth && img.naturalHeight) {
+        job.reserved = image.length * 2 + img.naturalWidth * img.naturalHeight * 4;
+      }
       if (this.used() > this.limit) return;
       const entry = this.pages.get(page);
       if (!entry) {
@@ -196,6 +279,9 @@ window.TdomReopenView = class {
     finally {
       this.loading.delete(page);
       const entry = this.pages.get(page);
+      if (!this.closed && entry?.requested && !entry.image && entry.tries >= 3) {
+        this.scrollToPaper(this.top);
+      }
       if (!this.closed && entry && !entry.image && entry.tries < 3 && globalThis.setTimeout) {
         entry.timer = setTimeout(() => { entry.timer = null; this.pump(); }, 100 * entry.tries);
       }
@@ -276,8 +362,10 @@ window.TdomReopenView = class {
     const old = page.openingPaper;
     const svg = old?.replaceChildren ? old : this.background(entry);
     if (old === svg) this.unmask(page, entry);
+    svg.removeAttribute?.('data-opening-hold');
+    svg.openingRows = patches.find(p => p.page === entry.n)?.rows;
     svg.setAttribute('data-reopen', seq);
-    for (const row of patches.find(p => p.page === entry.n)?.rows ?? []) {
+    for (const row of svg.openingRows ?? []) {
       const { x, y, width, height, delta, bottom, text, paths, glyphs } = row;
       svg.append(this.make('rect', { x, y, width, height: delta ? bottom - y : height, fill: 'white' }));
       if (delta) {
@@ -309,38 +397,39 @@ window.TdomReopenView = class {
     return true;
   }
 
-  // A first resident list can have the right paragraph but compress the
-  // gap below it. Give the corrected list one bounded chance to overtake
-  // it while the verified, same-source paper is still visible.
-  static spacing(page, row) {
-    if (!row?.delta) return null;
-    const lines = [...new Set(row.glyphs.map(g => g[2]))].sort((a, b) => a - b);
+  // A clock can request exact pixels, never approve an incorrect baseline.
+  static spacing(page, row, ask = () => {}) {
+    if (!row?.delta && !row?.lines?.length) return null;
+    const lines = row.lines?.map(l => l.y) ?? [...new Set(row.glyphs.map(g => g[2]))].sort((a,b) => a-b);
     const last = lines.at(-1);
     const step = lines.length > 1 ? last - lines.at(-2) : Math.abs(row.delta);
     if (!(step > 0)) return null;
-    let timer, retry, done = false;
-    const finish = (resume = true) => {
+    let timer, done = false;
+    const finish = () => {
       done = true;
       if (timer) clearTimeout(timer);
-      const ready = retry;
-      timer = retry = null;
-      if (resume && ready) ready();
     };
     return {
       finish,
-      wait(dl, ready) {
+      wait(dl) {
         if (done || dl.page !== page) return false;
-        let next = Infinity;
-        for (const cmd of dl.commands) {
-          if (cmd.op === 'glyphs' && cmd.y > last + step / 2) next = Math.min(next, cmd.y);
-        }
-        const gap = Math.abs(next - last - step);
-        if (gap <= 0.5 || gap >= step / 2) {
-          finish(false);
+        const following = dl.commands.filter(c => c.op === 'glyphs' && c.y > last + step / 2);
+        const next = following.reduce((a,c) => !a || c.y < a.y ? c : a, null);
+        // A declined edit may itself add another line after the last
+        // verified one. Check the adjacent baselines on both sides of
+        // that boundary, even if the held frame had no height change.
+        const matches = next && Math.abs(next.y - last - step) <= 0.5 && dl.commands.every(c => {
+          if (c.op !== 'glyphs') return true;
+          if (c.line != null && c.src === next.src && c.line === next.line) return Math.abs(c.y - next.y) <= 0.5;
+          const offset = (c.y - last) / step;
+          return offset < -0.5 || offset >= 2.5 || Math.abs(c.y - last - Math.round(offset) * step) <= 0.5;
+        });
+        if (matches) {
+          if (timer) clearTimeout(timer);
+          timer = null;
           return false;
         }
-        retry = ready;
-        timer ??= setTimeout(finish, 4000);
+        timer ??= setTimeout(() => { if (!done) ask(); }, 4000);
         return true;
       },
     };
@@ -348,6 +437,11 @@ window.TdomReopenView = class {
 
   freeze() {
     this.closed = true;
+    if (this.root) {
+      this.root.removeEventListener('scroll', this.scrolled);
+      this.root.removeEventListener('wheel', this.wheel);
+      this.root = this.destination = null;
+    }
     this.clearRetention();
     this.observer.disconnect();
     if (this.settling) clearTimeout(this.settling);
@@ -358,21 +452,20 @@ window.TdomReopenView = class {
     for (const entry of this.pages.values()) if (entry.timer) clearTimeout(entry.timer);
   }
 
-  // A sheet can leave and re-enter the viewport during a handoff. Its
-  // decoded background remains useful, but offscreen ink never transfers.
-  take(keepInk) {
+  // An unconfirmed frame stays together until the visible replacement
+  // group is ready. Never use one of its rows as a resident list.
+  take(confirmed, ask) {
     const papers = new Map();
-    for (const [page, entry] of this.parked) {
-      if (page.openingPaper && page.reopenView === this) papers.set(entry.n, page.openingPaper);
-    }
-    for (const [page, entry] of this.pages) {
-      if (!page.openingPaper || page.reopenView !== this) continue;
-      if (!keepInk || page.dataset.reopen !== String(this.sheet.seq)) this.unmask(page, entry);
-      else {
-        const row = this.sheet.patches?.find(p => p.page === entry.n)?.rows[0];
-        page.openingPaper.openingSpacing = this.constructor.spacing(entry.n, row);
+    for (const [page, entry] of [...this.parked, ...this.pages]) {
+      const svg = page.openingPaper;
+      if (!svg || page.reopenView !== this) continue;
+      const current = confirmed && page.dataset.reopen === String(this.sheet.seq);
+      this.hold(page);
+      if (svg.openingRows?.length) {
+        if (!current) papers.atomic = true;
+        svg.openingSpacing = this.constructor.spacing(entry.n, svg.openingRows[0], ask);
       }
-      papers.set(entry.n, page.openingPaper);
+      papers.set(entry.n, svg);
     }
     return papers;
   }

@@ -39,13 +39,18 @@ export async function readSheets(input, file, source, cwd = path.dirname(file), 
   if (!select) index.y = new Float32Array(lines);
   index.frames = select ? {} : new Int32Array(lines * 6);
   const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
+  let post = false;
   let tag, carry = '', sheet = 0, header = '';
   const reader = createGunzip();
   reader.setEncoding('utf8');
   if (typeof input.pipe === 'function') input.on('error', error => reader.destroy(error)).pipe(reader);
   else reader.end(input);
+  async function* chunks() {
+    yield* reader;
+    yield '\n';
+  }
   try {
-    for await (const chunk of reader) {
+    for await (const chunk of chunks()) {
       const block = carry + chunk;
       const end = block.lastIndexOf('\n') + 1;
       carry = block.slice(end);
@@ -61,7 +66,11 @@ export async function readSheets(input, file, source, cwd = path.dirname(file), 
         tag = +m[1];
       }
       if (tag) sheet = indexSheets(rows, tag, index, sheet, index.y);
-      if (/^Post scriptum:\s*\n\S/m.test(rows)) return null;
+      const after = post ? 0 : rows.indexOf('Post scriptum:');
+      if (after >= 0) {
+        if (rows.slice(post ? 0 : after + 'Post scriptum:'.length).trim()) return null;
+        post = true;
+      }
     }
     if (!tag || !/^Magnification:1000\r?$/m.test(header) || !/^Unit:1\r?$/m.test(header) ||
         !/^X Offset:0\r?$/m.test(header) || !/^Y Offset:0\r?$/m.test(header)) return null;
@@ -178,14 +187,20 @@ export class ReopenPaper {
       byPage.get(n).push(edit);
     }
     const patches = [];
-    for (const [page, edits] of byPage) {
+    let remaining = Math.floor(budget / 16) - 4;
+    for (const [page, edits] of [...byPage].sort(([a], [b]) => a - b)) {
       const entry = await this.page(page);
       if (!entry || this.seq !== seq || this.closed) return null;
       const rows = await typeset({ page, size: this.papers[page - 1], entry, edits, sheets, budget,
         signal: this.signal, current: () => !this.closed && this.seq === seq });
       if (this.closed || this.seq !== seq) return null;
       if (!rows) return null;
-      patches.push({ page, rows });
+      // An upstream line break invalidates every downstream Build anchor.
+      if (patches.length + 1 < byPage.size && rows.some(row => row.delta)) return null;
+      const patch = { page, rows };
+      remaining -= JSON.stringify(patch).length * 2 + (patches.length ? 2 : 0);
+      if (remaining < 0) return null;
+      patches.push(patch);
     }
     return patches;
   }

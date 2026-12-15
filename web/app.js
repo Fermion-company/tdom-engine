@@ -713,11 +713,17 @@ function requestResident(msg) {
     appliedReportRev = owner.report;
   }
   if (owner.failed) {
-    docResync.reopen?.freeze?.();
+    const failed = docResync.reopen;
+    failed?.freeze?.();
     if (!owner.covered && embeddedHost) {
       owner.covered = true;
       window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
         action: 'opening-failed', viewport: embeddedViewport(), documentEpoch: owner.epoch }, '*');
+      // The host deactivates this frame on a terminal open failure.
+      // A retryable timeout or disconnect never reaches this branch.
+      const discard = () => { if (owner === docResync.handoff) failed?.discard?.(); };
+      if (globalThis.requestAnimationFrame) requestAnimationFrame(() => requestAnimationFrame(discard));
+      else discard();
     }
   }
   if (owner.probe != null) clearTimeout(owner.probe);
@@ -742,12 +748,11 @@ function acceptsResident(doc, read) {
 function backPendingPages(papers, resident = false) {
   if (!papers?.size) return;
   const waiting = new Map();
-  const endSpacing = (page, resume) => {
+  const endSpacing = page => {
     const spacing = page.openingSpacing;
     if (!spacing) return;
     delete page.openingSpacing;
-    if (resume) queueMicrotask(() => spacing.finish());
-    else spacing.finish(false);
+    spacing.finish();
   };
   // A resident may defer an offscreen page indefinitely. Its opening
   // backing is needed only until the page leaves the visible viewport.
@@ -758,10 +763,11 @@ function backPendingPages(papers, resident = false) {
       const r = viewport && page.getBoundingClientRect();
       const away = r && viewport.height > 0 && r.height > 0 &&
         (r.bottom <= viewport.top || r.top >= viewport.bottom);
-      if (away || page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
+      if (away && !svg.openingRows?.length || page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
         svg.remove();
+        delete page.openingCover;
         waiting.delete(page);
-        endSpacing(page, away);
+        endSpacing(page);
       } else if (page.classList.contains('awaiting-canonical')) page.classList.remove('awaiting-canonical');
     }
     if (!waiting.size) {
@@ -777,6 +783,7 @@ function backPendingPages(papers, resident = false) {
     if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
     svg.removeAttribute?.('data-reopen');
     svg.setAttribute('data-opening-hold', '');
+    page.openingCover = svg;
     if (svg.openingSpacing) page.openingSpacing = svg.openingSpacing;
     page.append(svg);
     page.classList.remove('awaiting-canonical');
@@ -788,17 +795,35 @@ function backPendingPages(papers, resident = false) {
     observer?.disconnect();
     visibility?.disconnect();
     for (const [page, svg] of waiting) {
-      endSpacing(page, false);
+      endSpacing(page);
+      delete page.openingCover;
       svg.remove();
     }
     waiting.clear();
     docResync.backing = null;
   };
-  if (waiting.size) docResync.backing.unmask = (sameSource = false) => {
+  if (!waiting.size) return;
+  let atomic = papers.atomic;
+  docResync.backing.blocks = (committing, stages, sight) => {
+    if (!atomic) return false;
+    const ready = new Set(committing.map(s => s.dl.page));
+    // The next report can replace *only* the destination stage. The
+    // source cover belongs to the viewport, not to that report.
     for (const [page, svg] of waiting) {
-      if (sameSource && page.openingSpacing) continue;
-      endSpacing(page, true);
-      if (svg.children.length > 1) svg.replaceChildren(svg.firstElementChild);
+      if (svg.openingRows?.length && svg.isConnected && !page.provisionalDl &&
+          !page.classList.contains('is-final') && !ready.has(Number(page.dataset.page))) return true;
+    }
+    if (committing.length === stages.length) return false;
+    const visible = sight ?? pagesInSight();
+    return stages.some(s => visible.has(s.dl.page) && !ready.has(s.dl.page));
+  };
+  docResync.backing.unmask = (sameSource = false, reset = false) => {
+    if (sameSource) return;
+    for (const [page, svg] of waiting) {
+      if (reset) {
+        endSpacing(page);
+        if (svg.children.length > 1) svg.replaceChildren(svg.firstElementChild);
+      } else if (svg.openingRows?.length) atomic = true;
     }
   };
 }
@@ -876,7 +901,8 @@ async function boot(epoch = null, delay = 50) {
       const { epoch, stream, rev, guarded } = sheet;
       if (doc.guarded) documentReset.openingFence = epoch;
       const owner = docResync.handoff = { epoch, stream, rev, guarded, requireProof: doc.guarded, report: 0, through: 0, failures: 0 };
-      docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.());
+      docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.(),
+        () => { if (owner === docResync.handoff) void boot(epoch); });
       docResync.boot = null;
       bootComplete = true;
       for (const msg of read.events) receivePreviewEvent(msg);
@@ -909,6 +935,7 @@ async function boot(epoch = null, delay = 50) {
     const owner = docResync.handoff;
     if (owner?.failed && ++owner.failures >= 4) {
       docResync.boot = null;
+      docResync.reopen?.discard?.();
       const papers = docResync.reopen?.take?.(false);
       finishOpening();
       backPendingPages(papers);
@@ -949,7 +976,7 @@ function beginClientDocumentReset(epoch) {
   finishOpening(true);
   docResync.aheadOfReset = null;
   documentReset.openingFence = null;
-  docResync.backing?.unmask();
+  docResync.backing?.unmask(false, true);
   cancelDocBoot();
   cancelLayoutRead();
   deferredDirectPresentationEvents.length = 0;
@@ -1016,24 +1043,38 @@ function openingPosition(epoch) {
 // Carry the row only if both the applied source and the printed page
 // confirm it. A row that moved must never appear on two sheets.
 function canCarryOpeningRows(doc, sheet) {
-  if (!sheet?.patches?.length || doc.canonical?.error) return false;
-  const rev = doc.report.srcRev;
-  if (doc.handoff && (doc.handoff.through !== sheet.seq || doc.handoff.matchingRev !== rev)) return false;
-  if (rev === sheet.rev && !doc.pages.some(page => page.commands?.some(c => c.op === 'glyphs'))) return true;
-  if (!doc.handoff) return false;
-  const compact = str => str.replace(/\s+/gu, '');
-  return sheet.patches.every(({ page, rows }) => {
-    const dl = doc.pages[page - 1];
-    if (dl?.page !== page) return false;
-    const text = compact(dl.commands.filter(c => c.op === 'glyphs').map(c => c.text ?? '').join(''));
-    return rows.every(row => compact(row.text) && text.includes(compact(row.text)));
-  });
+  const hand = doc.handoff;
+  if (!sheet?.patches?.length || doc.canonical?.error || hand?.stream !== sheet.stream ||
+      hand?.through !== sheet.seq || hand.matchingRev !== doc.report.srcRev || !hand.origins) return false;
+  const compact = text => text.replace(/\s+/gu, '');
+  return sheet.patches.every(({page, rows}) => rows.every(row => {
+    const source = row.source;
+    if (source?.file !== 'root' || !row.lines?.length || typeof doc.source !== 'string' ||
+        !Number.isSafeInteger(source.start) || !Number.isSafeInteger(source.end) ||
+        source.start < 0 || source.start >= source.end || source.end > doc.source.length ||
+        compact(doc.source.slice(source.start, source.end)) !== row.text) return false;
+    const hits = hand.origins.filter(o => o.file === source.file && o.start === source.start && o.end === source.end);
+    if (hits.length !== 1 || !hits[0].id) return false;
+    const lines = new Map();
+    for (const dl of doc.pages) for (const c of dl.commands) {
+      if (c.src !== hits[0].id || c.op !== 'glyphs') continue;
+      if (dl.page !== page || c.line == null || !Number.isFinite(c.y) || typeof c.text !== 'string') return false;
+      if (!lines.has(c.line)) lines.set(c.line, { y: c.y, text: '' });
+      const line = lines.get(c.line);
+      if (Math.abs(line.y - c.y) > 0.5) return false;
+      line.text += compact(c.text);
+    }
+    return lines.size === row.lines.length && [...lines.values()].every((l,i) =>
+      Math.abs(l.y - row.lines[i].y) <= 0.5 && l.text === row.lines[i].text);
+  }));
 }
 
 function adoptDoc(doc, replayingUpdate = false) {
   const position = openingPosition(doc.documentEpoch);
   const sameSource = !replayingUpdate && canCarryOpeningRows(doc, docResync.reopen?.sheet);
-  const backing = docResync.reopen?.take?.(sameSource);
+  const backing = docResync.reopen?.take?.(sameSource, () => {
+    if (documentReset.adoptedEpoch === doc.documentEpoch) requestCanonicalDisplay({ residentImpossible: true });
+  });
   docResync.backing?.();
   finishOpening();
   directEditClickEpoch++;
@@ -1092,6 +1133,11 @@ function adoptDoc(doc, replayingUpdate = false) {
   if (layoutRev !== null) appliedRev = Math.max(appliedRev, layoutRev);
   residentPageCountAuthoritative =
     currentCanonicalPageCount(canonical, null, documentReset.adoptedEpoch, appliedSrcRev) === doc.pages.length;
+  if (backing?.size) {
+    const count = Math.max(doc.pages.length, canonical?.pageCount ?? 0, ...backing.keys());
+    for (let n = 1; n <= count; n++) ensureShell(n);
+    backPendingPages(backing, true);
+  }
   if (previewPolicy === 'structured') {
     // A report already supersedes this base. Give its confirmed page set
     // shells first so distant pages use the usual deferred stages instead
@@ -1105,7 +1151,6 @@ function adoptDoc(doc, replayingUpdate = false) {
     }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }
-  if (previewPolicy === 'structured') backPendingPages(backing, true);
   // a canonical compile older than the document state cannot vouch for any
   // page — show provisional until the fresh one lands (reload after
   // convergence has canonical.rev === srcRev: exact from frame one)
@@ -1668,6 +1713,10 @@ function tryCommitProvisionalStages() {
   const viewAnchor = captureViewAnchor(new Set([...stages.map(stage => stage.dl.page), ...provisionalRemovedPages]));
   committing = keepViewAnchorLine(viewAnchor, committing, stageReady);
   if (!committing.length) return traceStage('hold', null, { why: 'view-anchor' });
+  if (docResync.backing?.blocks(committing, stages, sight)) {
+    requestCanonicalDisplay({ residentImpossible: true });
+    return;
+  }
   if (viewAnchorWait && committing.some(stage => stage.dl.page === viewAnchorWait.page)) clearViewAnchorWait();
   if (committing !== stages && !sight) sight = pagesInSight();
   const nextLists = viewAnchor && provisionalAnchorLists(viewAnchor, committing);
@@ -1731,6 +1780,7 @@ function tryCommitProvisionalStages() {
     div.provisionalEpoch = (div.provisionalEpoch ?? 0) + 1;
     retirePendingFormulas(div);
     div.provisionalSnapshot = snapshot;
+    delete div.openingCover;
     div.provisionalDl = dl;
     div.dataset.prov = '1';
     div.dataset.provRev = String(sourceRev);
@@ -2815,7 +2865,7 @@ function renderPage(dl, flash, mayDefer = false) {
     if (families.some(family => !readyFonts.has(family))) {
       return traceStage('fonts-waiting', dl.page, { families: families.filter(family => !readyFonts.has(family)) });
     }
-    if (div?.openingSpacing?.wait(dl, ready)) return;
+    if (div?.openingSpacing?.wait(dl)) return;
     // Font promises can resolve while the SVG is still detached. Its
     // pending markers must be cleared here as well as in injectFonts().
     staging.querySelectorAll('text[data-font-pending]').forEach(node => node.removeAttribute('data-font-pending'));
@@ -4050,7 +4100,7 @@ function activePaperGeometry(page = null) {
 
 function prepareOpaqueShell(div) {
   if (!div || !usesCanonicalSurface()) return;
-  div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
+  if (!div.openingCover) div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
   div.querySelectorAll('.chunkwin, .tdom-staged-furniture').forEach((element) => element.remove());
   delete div.stagedFurniture;
   div.classList.remove('patched', 'fading', 'withdrawn-slot-h', 'withdrawn-slot-f');
@@ -4058,7 +4108,7 @@ function prepareOpaqueShell(div) {
   delete div.dataset.provNativeHold;
   div.paintedResidentPage = null;
   const current = div.querySelector('img.canon');
-  div.classList.toggle('awaiting-canonical', !current);
+  div.classList.toggle('awaiting-canonical', !current && !div.openingCover);
   // Never stretch old exact pixels to a new compile's paper size. Existing
   // images carry their committed dimensions; a brand-new shell may use the
   // current canonical size until its first image arrives.
@@ -11813,7 +11863,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         });
       }
       return required.every(([, page]) =>
-        Boolean(page.querySelector('svg') ||
+        Boolean(!page.openingCover && page.querySelector('svg') ||
           page.classList.contains('is-final') && page.querySelector('img.canon')?.complete)
       );
     };
@@ -11822,6 +11872,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return true;
       if (!outer.every(outerSheetDecoded)) return true;
       return required.some(([n, page]) => {
+        if (page.openingCover) return true;
         if (page.reopenView) return page.dataset.reopen !== String(page.reopenView.sheet.seq);
         if (provisionalRemovedPages.has(n)) return true;
         const dirtyRev = pageDirtyRev.get(n) ?? 0;
@@ -11928,6 +11979,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         const visible = visiblePageSnapshot();
         const pending = presentationPending(visible.required, visible.outer);
         const ready = previewReady(visible.required, visible.outer);
+        if (ready) docResync.reopen?.protectScroll(pagesEl);
         const firstPaperPainted = !ready && bootComplete && documentReset.acceptsReady(documentReset.adoptedEpoch) &&
           visible.required.length > 0 && visible.required.every(([, page]) => {
             if (!page.classList.contains('is-final') || page.dataset.canonFallback === '1') return false;

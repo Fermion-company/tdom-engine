@@ -2,13 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
-import { paragraphEdits, locateParagraph } from './reopen-paragraph.js';
+import { paragraphEdits, locateParagraph, paragraphRisk } from './reopen-paragraph.js';
 
 function jobBody(p, text) {
   const sp = n => Math.round(n * 65781.76) + 'sp';
-  const defs = [...p.refs].map(([label, value]) =>
-    '\\expandafter\\def\\csname r@' + label + '\\endcsname{{' + value + '}{0}{}{}{}}');
-  return Buffer.from([...defs, '\\hsize=' + sp(p.width) + '\\linewidth=\\hsize\\parindent=' + sp(p.indent) +
+  return Buffer.from(['\\hsize=' + sp(p.width) + '\\linewidth=\\hsize\\parindent=' + sp(p.indent) +
     '\\relax', text].join('\n'));
 }
 
@@ -87,6 +85,8 @@ export async function typesetReopen(engine, previous, request) {
   if (!group) return decline('paragraph');
   const paragraphs = [];
   for (const edit of group) {
+    const reason = paragraphRisk(edit);
+    if (reason) return decline(reason);
     const p = locateParagraph(edit, sheets, page, entry.tsv, engine.geometry, size);
     if (!p) return decline('location');
     paragraphs.push(p);

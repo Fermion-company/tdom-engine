@@ -93,3 +93,31 @@ test('simultaneous requests share a render and never evict a pending page', asyn
   assert.equal(calls.length, 10);
   assert.equal(p.pending.size, 0);
 });
+
+test('a SyncTeX offset after the footer invalidates the whole index even across inflater buffers', async () => {
+  const header = 'Input:1:a.tex\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\n{1\nx1,1:5,6\n}1\n';
+  const post = 'Post scriptum:\n';
+  const aligned = header + '!'.repeat(16383 - header.length - post.length) + '\n' + post;
+  const scan = str => readSheets(gzipSync(str), path.resolve('a.tex'), 'abc');
+  for (const offset of [-5, 0, 2]) {
+    const body = aligned.replace('!!!!!!!!', '!'.repeat(8 + offset));
+    assert.equal((await scan(body))[1], 1);
+    assert.equal(await scan(body + 'X Offset:10bp'), null);
+    assert.equal(await scan(body + '\nY Offset:5bp\r\n'), null);
+  }
+});
+
+test('a reflow upstream invalidates the entire set of edited pages', async () => {
+  const source = '\\begin{document}\na\n\nb\n\\end{document}';
+  const sheets = { 2: 1, 4: 2, y: { 2: 100, 4: 200 } };
+  const p = new ReopenPaper({ source, sheets, papers: [{}, {}], pageCount: 2 });
+  p.seq = 1;
+  p.page = async () => ({});
+  const now = source.replace('\na\n', '\nax\n').replace('\nb\n', '\nby\n');
+  const tryRows = (a, b) => p.patchesFor(now, 1, ({page}) => [{ delta: page === 1 ? a : b }]);
+  for (const d of [-12, 12]) {
+    assert.equal(await tryRows(d, 0), null);
+    assert.equal((await tryRows(0, d)).length, 2);
+  }
+  p.close();
+});

@@ -27,7 +27,7 @@ export class ReopenSession {
   }
 
   expand(value) {
-    if (typeof value === 'string') return value;
+    if (typeof value === 'string') return value.length * 2 <= budget / 8 ? value : null;
     const { start, end, text } = value ?? {};
     if (typeof this.base !== 'string' || typeof text !== 'string' || !Number.isSafeInteger(start) ||
         !Number.isSafeInteger(end) || start < 0 || end < start || end > this.base.length ||
@@ -80,6 +80,10 @@ export class ReopenSession {
       const typeset = this.typeset && (args => this.typeset({ ...args, rev: this.rev,
         decline: why => { reason = why; return null; } }));
       patches = await this.paper.patchesFor(this.source, request.seq, typeset);
+      if (patches && JSON.stringify(patches).length * 2 > budget / 16) {
+        patches = null;
+        reason = 'budget';
+      }
     }
     catch { /* never change the result of /open or /edit */ }
     this.busy = false;
@@ -87,8 +91,23 @@ export class ReopenSession {
     if (!currentPreview(this, request)) return void this.paint();
     this.pending = false;
     this.outcome = { seq: request.seq, result: patches ? (patches.length ? 'placed' : 'unchanged') : reason ?? 'unsupported' };
+    this.targets = patches?.flatMap(p => (p.rows ?? []).map(row => row.source).filter(Boolean));
     this.patches = patches;
     this.notify({ kind: 'reopen', sheet: this.sheet() });
+  }
+
+  // Only root ranges from the same certified source can be mapped back
+  // to resident block identities. Never export project paths to the view.
+  origins(engine) {
+    if (engine.srcRev !== this.matchingRev || !this.targets?.length || !engine.blocks) return [];
+    const spans = [];
+    for (const block of engine.blocks) {
+      if (block.file || block.sourceParts) continue;
+      for (const target of this.targets) {
+        if (target.start >= block.start && target.end <= block.end) spans.push({ ...target, id: block.id });
+      }
+    }
+    return spans;
   }
 
   invalidate(through = Math.max(0, this.seq)) {

@@ -151,3 +151,17 @@ test('a live host can renew a slow open, without producing a preview or moving i
   assert.equal(events.at(-1).through, 0);
   assert.equal(await session.receive({ stream: 'a', keepalive: true }), false);
 });
+
+test('origin metadata requires the sealed root source, never an included file', () => {
+  const { session } = preview();
+  const root = { file: 'root', start: 4, end: 7 };
+  session.targets = [root];
+  session.matchingRev = 9;
+  const block = { start: 2, end: 9, id: 'b1' };
+  const origins = (extra, srcRev = 9) => session.origins({ srcRev, blocks: [{ ...block, ...extra }] });
+  assert.deepEqual(origins({}), [{ ...root, id: 'b1' }]);
+  assert.deepEqual(origins({}, 8), []);
+  for (const extra of [{ file: 'child.tex' }, { sourceParts: [{}] }, { start: 6 }, { end: 6 }]) {
+    assert.deepEqual(origins(extra), []);
+  }
+});

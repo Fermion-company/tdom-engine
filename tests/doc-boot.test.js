@@ -279,11 +279,22 @@ test('a dropped end notification still gives the complete resident snapshot on s
 
 test('keep a confirmed row during font loading only on its actual resident page', t => {
   const v = viewer(t);
-  const sheet = { seq: 2, rev: 2, patches: [{ page: 1, rows: [{ text: 'alpha 訳注' }] }] };
-  const commands = [{ op: 'glyphs', text: 'alpha' }, { op: 'glyphs', text: '訳注' }];
-  const current = doc({ report: { srcRev: 4 }, handoff: { through: 2, matchingRev: 4 },
+  const source = { file: 'root', start: 0, end: 8 };
+  const row = { source, text: 'alpha訳注', lines: [{ y: 24, text: 'alpha訳注' }] };
+  const sheet = { stream: 'a', seq: 2, rev: 2, patches: [{ page: 1, rows: [row] }] };
+  const commands = ['alpha', '訳注'].map(text => ({ op: 'glyphs', text, src: 'body', line: 1, y: 24 }));
+  const current = doc({ source: 'alpha 訳注', report: { srcRev: 4 },
+    handoff: { stream: 'a', through: 2, matchingRev: 4, origins: [{ ...source, id: 'body' }] },
     pages: [pageList(1, commands), pageList(2)] });
   assert.equal(v.canCarryOpeningRows(current, sheet), true);
+  for (const change of [{ line: 2 }, { y: 25 }, { src: 'other' }, { text: 'unrelatedalpha訳注other' }]) {
+    const lines = [commands[0], { ...commands[1], ...change }];
+    assert.equal(v.canCarryOpeningRows({ ...current, pages: [pageList(1, lines)] }, sheet), false);
+  }
+  for (const change of [{ start: 1 }, { end: 7 }, { file: 'child' }]) {
+    const origins = [{ ...source, ...change, id: 'body' }];
+    assert.equal(v.canCarryOpeningRows({ ...current, handoff: { ...current.handoff, origins } }, sheet), false);
+  }
   assert.equal(v.canCarryOpeningRows({ ...current, pages: [pageList(1), pageList(2, commands)] }, sheet), false);
   assert.equal(v.canCarryOpeningRows({ ...current, report: { srcRev: 5 } }, sheet), false);
   assert.equal(v.canCarryOpeningRows(current, { ...sheet, seq: 1 }), false);
@@ -457,4 +468,27 @@ test('a guarded opening recovers the skipped source even when the next update ha
   v.send({ kind: 'opening-settled', srcRev: 5 });
   await settle();
   assert.equal(v.reads.length, 2);
+});
+
+test('a dropped report cannot split a moved paragraph from its source cover', t => {
+  const v = viewer(t);
+  const source = v.ensureShell(1);
+  source.dataset.prov = '1';
+  const svg = { openingRows: [{ text: 'sample' }], isConnected: true,
+    setAttribute() {}, remove() { this.isConnected = false; } };
+  const papers = new Map([[1, svg]]);
+  papers.atomic = true;
+  v.backPendingPages(papers, true);
+  const cover = vm.runInContext('docResync.backing', v);
+  const here = { dl: pageList(1) }, there = { dl: pageList(2) };
+  const visible = new Set([1, 2]);
+  assert.equal(cover.blocks([there], [here, there], visible), true);
+  cover.unmask();
+  assert.equal(cover.blocks([there], [there], visible), true);
+  assert.equal(cover.blocks([here], [here, there], visible), true);
+  assert.equal(cover.blocks([here, there], [here, there], visible), false);
+  assert.equal(source.openingCover, svg);
+  cover();
+  assert.equal(source.openingCover, undefined);
+  assert.equal(svg.isConnected, false);
 });
