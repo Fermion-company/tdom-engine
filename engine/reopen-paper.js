@@ -1,0 +1,170 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { lstat, realpath, unlink } from 'node:fs/promises';
+import { totalmem } from 'node:os';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
+import { createGunzip } from 'node:zlib';
+import { execFile } from './proc.js';
+import { isPathInside } from './project-inputs.js';
+import { parsePdfPageGeometries } from './checkpoint/canonical.js';
+import { pdfPageSvgArgs } from './checkpoint/util/svg.js';
+import { changedLines, indexSheets, matchRows, previewBudget } from './reopen-preview.js';
+
+const budget = previewBudget(totalmem());
+const run = promisify(execFile);
+const sha = data => createHash('sha256').update(data).digest('hex');
+
+// The host has checked the Build manifest. Bind the bytes actually read by
+// Poppler to that same proof, even if a new Build replaces the cache.
+async function snapshot(root, artifact, target, signal) {
+  const file = artifact.filePath;
+  if (!isPathInside(root, file) || !(await lstat(file)).isFile() ||
+      !isPathInside(await realpath(root), await realpath(file))) throw new Error('unavailable artifact');
+  const hash = createHash('sha256');
+  const input = createReadStream(file);
+  input.on('data', chunk => hash.update(chunk));
+  await pipeline(input, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal });
+  if (hash.digest('hex') !== artifact.sha256) throw new Error('changed artifact');
+}
+
+// Keep an index, never a whole decompressed SyncTeX file. Relative input
+// names are reported from the Build cwd, not the root file's directory.
+export async function readSheets(input, file, source, cwd = path.dirname(file)) {
+  let lines = 2;
+  for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
+  if (lines * 8 > budget / 8) return null;
+  const index = new Int32Array(lines);
+  index.y = new Float32Array(lines);
+  const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
+  let tag, carry = '', sheet = 0, header = '';
+  const reader = createGunzip();
+  reader.setEncoding('utf8');
+  if (typeof input.pipe === 'function') input.on('error', error => reader.destroy(error)).pipe(reader);
+  else reader.end(input);
+  try {
+    for await (const chunk of reader) {
+      const block = carry + chunk;
+      const end = block.lastIndexOf('\n') + 1;
+      carry = block.slice(end);
+      if (carry.length > budget / 64) return null;
+      const rows = block.slice(0, end);
+      if (!sheet) {
+        header += rows;
+        if (header.length > budget / 32) return null;
+      }
+      for (const m of rows.matchAll(/^Input:(\d+):(.+)$/gm)) {
+        if (normal(m[2]) !== normal(file)) continue;
+        if (tag && tag !== +m[1]) return null;
+        tag = +m[1];
+      }
+      if (tag) sheet = indexSheets(rows, tag, index, sheet, index.y);
+      if (/^Post scriptum:\s*\n\S/m.test(rows)) return null;
+    }
+    if (!tag || !/^Magnification:1000\r?$/m.test(header) || !/^Unit:1\r?$/m.test(header) ||
+        !/^X Offset:0\r?$/m.test(header) || !/^Y Offset:0\r?$/m.test(header)) return null;
+    return index;
+  } finally {
+    input.destroy?.();
+  }
+}
+
+export async function reopenPaper(work, file, proof, cwd, signal, render = run) {
+  const source = proof?.source;
+  if (typeof source !== 'string' || source.length * 2 > budget / 8 || sha(source) !== proof.rootHash ||
+      !/\.tex$/i.test(file) || !isPathInside(cwd, file)) return null;
+  const pdf = path.join(work, 'reopen-' + randomUUID() + '.pdf');
+  const trace = pdf + '.synctex.gz';
+  try {
+    await snapshot(cwd, proof.pdf, pdf, signal);
+    await snapshot(cwd, proof.synctex, trace, signal);
+    const limit = Math.max(1, Math.floor(budget / 8192));
+    const { stdout } = await render('pdfinfo', ['-f', '1', '-l', String(limit), pdf],
+      { signal, timeout: 5000, maxBuffer: Math.floor(budget / 16) });
+    const pageCount = Number(/^Pages:\s*(\d+)/m.exec(stdout)?.[1]);
+    if (!(pageCount >= 1 && pageCount <= limit)) throw new Error('invalid page count');
+    const papers = parsePdfPageGeometries(stdout, pageCount);
+    if (papers.length !== pageCount || papers.some(p => !p || p.rotation || !(p.w > 0 && p.h > 0))) {
+      throw new Error('unsupported geometry');
+    }
+    const sheets = await readSheets(createReadStream(trace, { signal }), file, source, cwd);
+    if (!sheets || signal.aborted) throw new Error('unavailable source map');
+    return new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
+  } catch {
+    await unlink(pdf).catch(() => {});
+    return null;
+  } finally { await unlink(trace).catch(() => {}); }
+}
+
+export class ReopenPaper {
+  constructor({ source, pdf, papers, pageCount, sheets, signal, render = run }) {
+    Object.assign(this, { source, pdf, papers, pageCount, sheets, signal, render });
+    this.pages = new Map();
+    this.pending = new Map();
+    this.queue = Promise.resolve();
+    this.closed = false;
+  }
+
+  close() {
+    this.closed = true;
+    this.pages.clear();
+    this.sheets = null;
+    this.source = '';
+    if (this.pdf) void this.queue.then(() => unlink(this.pdf)).catch(() => {});
+  }
+
+  // Evict only completed images. Queue requests separately so a change
+  // in the viewport cannot evict still-pending visible pages.
+  page(n) {
+    if (this.closed || !Number.isSafeInteger(n) || n < 1 || n > this.pageCount) return null;
+    if (this.pages.has(n)) return this.pages.get(n);
+    if (this.pending.has(n)) return this.pending.get(n);
+    if (this.pending.size >= Math.max(2, Math.floor(budget / 2 ** 22))) return null;
+    const task = this.queue.then(async () => {
+      if (this.closed) return null;
+      const options = { maxBuffer: Math.floor(budget / 16), timeout: 5000, signal: this.signal };
+      const { stdout: image } = await this.render('pdftocairo', pdfPageSvgArgs(n, this.pdf, '-'), { ...options, encoding: 'buffer' });
+      if (this.closed) return null;
+      const { stdout: tsv } = await this.render('pdftotext', ['-tsv', '-f', String(n), '-l', String(n), this.pdf, '-'], options);
+      const bytes = image.length * 3 + tsv.length * 2;
+      if (this.closed || bytes > budget / 8) return null;
+      const entry = { image: image.toString('base64'), tsv, bytes };
+      let total = bytes;
+      for (const old of this.pages.values()) total += old.bytes;
+      for (const [page, old] of this.pages) {
+        if (total <= budget / 4) break;
+        this.pages.delete(page);
+        total -= old.bytes;
+      }
+      this.pages.set(n, entry);
+      return entry;
+    }).catch(() => null).finally(() => this.pending.delete(n));
+    this.queue = task.then(() => {});
+    this.pending.set(n, task);
+    return task;
+  }
+
+  async patchesFor(text, seq) {
+    if (this.closed || this.seq !== seq) return null;
+    const changes = changedLines(this.source, text, budget / 4);
+    if (!changes) return null;
+    const byPage = new Map();
+    for (const edit of changes) {
+      const n = this.sheets[edit.number];
+      edit.baseline = this.sheets.y[edit.number];
+      if (!(n > 0 && n <= this.pageCount && edit.baseline > 0)) return null;
+      if (!byPage.has(n)) byPage.set(n, []);
+      byPage.get(n).push(edit);
+    }
+    const patches = [];
+    for (const [page, edits] of byPage) {
+      const entry = await this.page(page);
+      if (!entry || this.seq !== seq || this.closed) return null;
+      const rows = matchRows(entry.tsv, edits);
+      if (!rows) return null;
+      patches.push({ page, rows });
+    }
+    return patches;
+  }
+}

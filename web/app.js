@@ -692,7 +692,8 @@ function bootSuffix(doc, read) {
 }
 
 async function boot(epoch = null, delay = 50) {
-  if (docResync.stopped || docResync.boot || (documentReset.pending && !documentReset.canAdopt(epoch))) return;
+  const mirror = docResync.openingEpoch === epoch && documentReset.pending?.hostAcknowledged;
+  if (docResync.stopped || docResync.boot || (documentReset.pending && !mirror && !documentReset.canAdopt(epoch))) return;
   pauseDocResync();
   cancelLayoutRead();
   // Two MiB per GiB exposed by the browser. Without a device hint use
@@ -703,10 +704,41 @@ async function boot(epoch = null, delay = 50) {
   bootComplete = false;
   let doc, suffix;
   try {
-    const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal });
+    const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal,
+      headers: embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
     if (!response.ok) throw new Error('document unavailable');
     doc = await response.json();
     if (docResync.boot !== read) return;
+    if (doc.reopen && !read.invalid && (!serverBootId || doc.boot === serverBootId) &&
+        doc.reopen.epoch === doc.documentEpoch && documentReset.adoptPreview(doc.documentEpoch)) {
+      const sheet = doc.reopen;
+      serverBootId = doc.boot;
+      docResync.openingEpoch = null;
+      if (docResync.reopen?.sheet.stream === sheet.stream) docResync.reopen.update(sheet);
+      else {
+        docResync.reopen?.close();
+        cancelObsoleteOpaqueBatches();
+        if (shipWaveBatch) cancelShipWaveBatch(shipWaveBatch);
+        shipPages.clear();
+        clearCanonicalAnchorPreview();
+        pageDirtyRev.clear();
+        canonical = committedCanonicalGeneration = null;
+        mode = previewPolicy = 'structured';
+        document.body.classList.toggle('is-opaque-document', false);
+        geometry = { paperwidth: sheet.w, paperheight: sheet.h };
+        openingPreview = true;
+        openingEdited = false;
+        appliedSrcRev = sheet.rev;
+        pagesEl.textContent = '';
+        pagesEl.append(outerBeforeEl, outerAfterEl);
+        pageDivs.clear();
+        docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.());
+      }
+      docResync.boot = null;
+      bootComplete = true;
+      for (const msg of read.events) receivePreviewEvent(msg);
+      return;
+    }
     if ((doc.mode === 'opaque' || doc.previewPolicy === 'canonical-anchor') &&
         doc.canonical?.id && doc.canonical.rev === (doc.report.srcRev ?? doc.report.rev)) {
       await ensurePresentedDomSnapshot(doc.canonical.id, doc.canonical.rev, Number(doc.documentEpoch));
@@ -742,11 +774,15 @@ async function boot(epoch = null, delay = 50) {
 }
 
 function maybeAdoptCompletedReset(epoch) {
-  if (documentReset.canAdopt(epoch)) void boot(epoch);
+  if (documentReset.canAdopt(epoch) ||
+      docResync.openingEpoch === epoch && documentReset.pending?.hostAcknowledged) void boot(epoch);
 }
 
 function beginClientDocumentReset(epoch) {
   if (!documentReset.begin(epoch)) return false;
+  docResync.openingEpoch = null;
+  docResync.reopen?.close();
+  docResync.reopen = null;
   cancelDocBoot();
   cancelLayoutRead();
   deferredDirectPresentationEvents.length = 0;
@@ -786,6 +822,12 @@ function completeClientDocumentReset(epoch) {
 }
 
 function adoptDoc(doc, replayingUpdate = false) {
+  // Retire every temporary page before the first resident one can mount.
+  // A paragraph may have moved to any sheet, including a different one
+  // from the one waiting on a failed canonical image.
+  docResync.reopen?.close();
+  docResync.reopen = null;
+  docResync.openingEpoch = null;
   directEditClickEpoch++;
   cancelDirectOpenings();
   closeDirectEditor();
@@ -3127,6 +3169,7 @@ function releaseHeldPatches(frozen = false) {
 // of pages no later report sends. The held patches go, and the lists are
 // owed until /doc brings them.
 function streamReconnected() {
+  if (docResync.reopen && !docResync.boot) return void boot();
   if (docResync.boot) docResync.boot.invalid = true;
   cancelLayoutRead();
   dropHeldPatches();
@@ -3278,6 +3321,8 @@ function pauseDocResync() {
 }
 function teardownDocRecovery() {
   docResync.stopped = true;
+  docResync.reopen?.close();
+  docResync.reopen = null;
   cancelDocBoot();
   cancelLayoutRead();
   dropHeldPatches();
@@ -11524,6 +11569,14 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return false;
       if (!outer.every(outerSheetDecoded)) return false;
       if (required.some(([, page]) => page.dataset.canonFallback === '1')) return false;
+      const view = required.find(([, page]) => page.reopenView)?.[1].reopenView;
+      if (view) {
+        const { sheet } = view;
+        return sheet.epoch === documentReset.adoptedEpoch && !!sheet.patches &&
+          required.every(([, page]) => page.reopenView === view &&
+            page.dataset.reopen === String(sheet.seq) && !!page.querySelector('svg[data-reopen]') &&
+            !page.classList.contains('is-final') && !page.classList.contains('awaiting-canonical'));
+      }
       if (usesCanonicalSurface()) {
         return required.every(([, page]) => {
           const shipping = presentedShippingPageState(page);
@@ -11547,6 +11600,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return true;
       if (!outer.every(outerSheetDecoded)) return true;
       return required.some(([n, page]) => {
+        if (page.reopenView) return page.dataset.reopen !== String(page.reopenView.sheet.seq);
         if (provisionalRemovedPages.has(n)) return true;
         const dirtyRev = pageDirtyRev.get(n) ?? 0;
         if (page.classList.contains('is-final')) {
@@ -11720,6 +11774,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         postEmbedSnapshot();
       });
     };
+    docResync.painted = scheduleEmbedSnapshot;
     pagesEl.addEventListener('focusin', scheduleEmbedSnapshot);
     pagesEl.addEventListener('focusout', scheduleEmbedSnapshot);
     const pageEntryFor = (n) => {
@@ -12238,7 +12293,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // (a handoff naming the reader's source line goes to that line on this
       // paper, wherever a repaginating edit has put it: handoffLinePlace)
       let line = handoff ? handoffLinePlace(data) : null;
-      if (handoff && data.sourceAnchor?.text) {
+      if (handoff && data.sourceAnchor?.text && !entry[1].reopenView) {
         const job = stageHandoffContent(data);
         if (documentReset.pending || job && job.result === undefined) return;
         if (job?.result) {
@@ -12306,7 +12361,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       }
       if (d.activationId && d.activationId !== embedActivationId) return;
       if (d.action === 'reset-ack') {
-        if (documentReset.acknowledge(d.documentEpoch)) {
+        if (documentReset.acknowledge(d.documentEpoch) || docResync.openingEpoch === Number(d.documentEpoch)) {
           maybeAdoptCompletedReset(Number(d.documentEpoch));
         }
       } else if (d.action === 'zoom-in') setZoom(zoom * 1.1);
@@ -12617,6 +12672,24 @@ window.tdomTeardown = () => {
 };
 function receivePreviewEvent(msg) {
   try {
+    if (msg.kind === 'reopen') {
+      if (msg.sheet?.epoch !== msg.documentEpoch) return;
+      if (docResync.reopen) docResync.reopen.update(msg.sheet);
+      else if (documentReset.pending?.epoch === msg.documentEpoch) {
+        docResync.openingEpoch = msg.documentEpoch;
+        maybeAdoptCompletedReset(msg.documentEpoch);
+      }
+      return;
+    }
+    if (docResync.reopen && msg.documentEpoch === docResync.reopen.sheet.epoch) {
+      if (msg.kind === 'reopen-end' && (!msg.stream || msg.stream === docResync.reopen.sheet.stream)) {
+        void boot();
+        return;
+      }
+      if (msg.kind !== 'update' || !(msg.report?.srcRev > docResync.reopen.sheet.rev)) return;
+      docResync.reopen.close();
+      docResync.reopen = null;
+    }
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;

@@ -1,0 +1,117 @@
+import { textSplice } from './text-splice.js';
+import { documentBounds } from './segmenter.js';
+
+export const previewBudget = bytes => Math.floor(bytes / 256);
+
+export function currentPreview(live, request) {
+  return !!live && live.epoch === request.epoch && live.stream === request.stream && live.seq === request.seq;
+}
+
+const special = /[\\{}$%&#^_~\r\n]/;
+export function changedLines(before, after, limit) {
+  if ((before.length + after.length) * 2 > limit) return null;
+  if (before === after) return [];
+  const { body, hasBegin } = documentBounds(before);
+  if (!hasBegin) return null;
+  // Keep only the changed lines. Splitting a whole book costs far more
+  // than its text when it contains many short lines.
+  const edits = [];
+  let offset = 0, next = 0, number = 1;
+  while (offset <= before.length) {
+    const a = before.indexOf('\n', offset), b = after.indexOf('\n', next);
+    if ((a < 0) !== (b < 0)) return null;
+    const line = before.slice(offset, a < 0 ? undefined : a);
+    const now = after.slice(next, b < 0 ? undefined : b);
+    if (line !== now) {
+      const [start, n, insert] = textSplice(line, now);
+      if (offset + start < body.start || offset + start + n > body.end ||
+          !line.trim() || special.test(insert) || special.test(line.slice(start, start + n)) ||
+          /[$%]|\\(?:footnote|section|chapter|begin|end|[()[\]])/.test(line) ||
+          /\\[a-zA-Z@]*$/.test(line.slice(0, start)) ||
+          edits.length >= Math.sqrt(limit) / 128 || line.length + now.length > Math.sqrt(limit) * 4) return null;
+      edits.push({ number, line, start, end: start + n, insert, before, offset });
+    }
+    if (a < 0) break;
+    offset = a + 1;
+    next = b + 1;
+    number++;
+  }
+  return edits;
+}
+
+// A line that spans sheets cannot identify its own page. Record a
+// baseline as well: the same spelling elsewhere is not a source anchor.
+export function indexSheets(rows, tag, index, sheet = 0, y = null) {
+  const re = new RegExp('^\\{(\\d+)\\r?$|^[xgk]' + Number(tag) + ',(\\d+)(?:,\\d+)?:-?\\d+,(-?\\d+)', 'gm');
+  for (const m of rows.matchAll(re)) {
+    if (m[1]) sheet = Number(m[1]);
+    else {
+      const line = +m[2];
+      if (line > 0 && line < index.length) {
+        index[line] = !sheet || index[line] && index[line] !== sheet ? -1 : sheet;
+        if (y && !y[line]) y[line] = +m[3] * 72 / (72.27 * 65536);
+      }
+    }
+  }
+  return sheet;
+}
+
+function printedRows(tsv) {
+  const rows = [];
+  let row;
+  for (const record of tsv.split('\n')) {
+    const [level, , , , , , x, y, width, height, , text] = record.split('\t');
+    if (level === '4') rows.push(row = []);
+    if (level !== '5' || !row) continue;
+    if (!text || ![x, y, width, height].map(Number).every(Number.isFinite) || !(width > 0 && height > 0)) return null;
+    row.push({ x: +x, y: +y, width: +width, height: +height, text });
+  }
+  return rows;
+}
+
+// Match a whole printed row, left to right, just once. Do not try
+// every suffix of repeated words against every suffix of the source.
+function findSpan(rows, { line, start, end, insert, before, offset, baseline }) {
+  let best;
+  for (const row of rows) {
+    if (!row.length) continue;
+    const first = row[0], last = row.at(-1);
+    if (baseline != null && !(first.y <= baseline && baseline <= first.y + first.height)) continue;
+    const pos = line.indexOf(first.text);
+    if (pos < 0 || pos > start) continue;
+    let at = pos, top = first.y, bottom = top + first.height, right = first.x;
+    for (const word of row) {
+      while (line[at] === ' ') at++;
+      if (word.x < right - 0.5 || !line.startsWith(word.text, at) || special.test(word.text)) {
+        at = -1;
+        break;
+      }
+      at += word.text.length;
+      top = Math.min(top, word.y);
+      bottom = Math.max(bottom, word.y + word.height);
+      right = word.x + word.width;
+    }
+    if (at < end) continue;
+    const literal = line.slice(pos, at);
+    const book = before ?? line;
+    if (best || book.indexOf(literal) !== (offset ?? 0) + pos ||
+        book.indexOf(literal, (offset ?? 0) + pos + 1) !== -1) return null;
+    best = { x: first.x, y: top, width: last.x + last.width - first.x, height: bottom - top,
+      text: line.slice(pos, start) + insert + line.slice(end, at) };
+  }
+  return best ?? null;
+}
+
+export function matchRows(tsv, changes) {
+  if (!changes) return null;
+  const rows = printedRows(tsv);
+  if (!rows) return null;
+  const patches = [];
+  for (const change of changes) {
+    const box = findSpan(rows, change);
+    if (!box || patches.some(p => p.x < box.x + box.width && box.x < p.x + p.width &&
+        p.y < box.y + box.height && box.y < p.y + p.height)) return null;
+    patches.push(box);
+  }
+  return patches;
+}

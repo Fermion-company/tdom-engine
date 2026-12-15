@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ReopenSession } from '../engine/reopen-session.js';
+import { OpenRequestCache } from '../engine/open-request-cache.js';
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+function preview() {
+  const events = [], jobs = [];
+  const paper = { papers: [{ w: 600, h: 800 }], pageCount: 1, close() { this.closed = true; },
+    patchesFor(source, seq) { return new Promise(resolve => jobs.push({ source, seq, resolve })); } };
+  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, publish: event => events.push(event), load: async () => paper });
+  const send = (seq, source, stream = 'a') => session.receive({ stream, seq, source });
+  return { session, paper, events, jobs, send };
+}
+
+test('separate opening requests retain their final result and failure', async () => {
+  const cache = new OpenRequestCache();
+  let resume, sent = false;
+  const result = cache.run('a', 'first', () => new Promise(resolve => { resume = resolve; }));
+  const edit = result.then(() => { sent = true; });
+  await assert.rejects(cache.run('b', 'other', () => { throw new Error('bad lease'); }), /bad lease/);
+  assert.equal(sent, false);
+  resume('final');
+  await edit;
+  assert.equal(await cache.run('a', 'first', () => 'again'), 'final');
+  assert.equal(await cache.run('b', 'other', () => 'retry'), 'retry');
+});
+
+test('coalesce the latest text without accepting or editing the authoritative stream', async () => {
+  const { session, events, send, jobs } = preview();
+  assert.ok(await send(0, 'base'));
+  assert.ok(await send(1, 'base1'));
+  assert.ok(await send(2, 'base12'));
+  assert.equal(await send(3, 'wrong', 'other'), false);
+  assert.equal(await send(1, 'old'), false);
+  assert.equal(jobs.length, 1);
+  jobs[0].resolve(['old']);
+  await turn();
+  assert.equal(jobs[1].source, 'base12');
+  jobs[1].resolve(['new']);
+  await turn();
+  assert.deepEqual(events.filter(e => e.sheet.patches).map(e => e.sheet.seq), [2]);
+  session.close();
+});
+
+test('handoff is finite and cannot be extended by unrelated background work', async () => {
+  const { session, send, events, jobs, paper } = preview();
+  await send(0, 'latest');
+  session.opened('old');
+  assert.ok(session.resident);
+  session.close();
+  session.close();
+  jobs[0].resolve(['late']);
+  await turn();
+  assert.equal(paper.closed, true);
+  assert.equal(session.sheet(), null);
+  assert.equal(events.filter(e => e.kind === 'reopen-end').length, 1);
+  assert.equal(await send(1, 'late'), false);
+});
+
+test('child input invalidates the entire mirror and late pixels cannot restore it', async () => {
+  const { session, send, jobs, events } = preview();
+  await send(0, 'root');
+  assert.equal(await send(1, null), false);
+  jobs[0].resolve(['old']);
+  await turn();
+  assert.equal(session.sheet(), null);
+  assert.equal(events.at(-1).kind, 'reopen-end');
+  assert.equal(events.at(-2).sheet.patches, null);
+});
+
+test('viewer errors cannot reject a completed open or delay the next document', async () => {
+  const { session, send, paper } = preview();
+  session.publish = () => { throw new Error('disconnected'); };
+  assert.ok(await send(0, 'source'));
+  assert.doesNotThrow(() => session.opened('source'));
+  assert.equal(paper.closed, true);
+});

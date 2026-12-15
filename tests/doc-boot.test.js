@@ -164,3 +164,57 @@ test('recovery does not compete with boot, and teardown retires a pending answer
   await settle();
   assert.deepEqual(v.reports, []);
 });
+
+function openingViewer(t) {
+  const v = viewer(t);
+  v.window.TdomReopenView = class {
+    constructor(sheet) { this.sheet = sheet; v.ensureShell(1); }
+    update(sheet) { this.sheet = sheet; }
+    close() { this.closed = true; }
+  };
+  const sheet = { stream: 'first', epoch: 2, rev: 2, seq: 0, w: 600, h: 800 };
+  v.reads[0].answer({ documentEpoch: 2, boot: 'server', reopen: sheet });
+  return { v, sheet };
+}
+
+test('edits outrunning the opening sheet replay, then one resident read takes over', async t => {
+  const { v, sheet } = openingViewer(t);
+  v.send({ kind: 'reopen', sheet: { ...sheet, seq: 1 } });
+  await settle();
+  const view = vm.runInContext('docResync.reopen', v);
+  const page = v.pageDivs.get(1);
+  assert.equal(view.sheet.seq, 1);
+  v.send({ kind: 'reset' });
+  v.send(update(6, 2, [replace(1, 'old')]));
+  assert.deepEqual(v.reports, []);
+  v.send({ kind: 'reopen-end' });
+  assert.equal(v.reads.length, 2);
+  v.reads[1].answer(doc({ report: { rev: 7, srcRev: 3 }, layoutRev: 7, layoutSrcRev: 3 }));
+  await settle();
+  assert.equal(view.closed, true);
+  assert.notEqual(v.pageDivs.get(1), page);
+  assert.deepEqual(v.reports, [7]);
+  v.send({ kind: 'reopen', sheet: { ...sheet, seq: 2 } });
+  assert.equal(view.sheet.seq, 1);
+});
+
+test('reconnecting after a lost handoff fetches the resident document', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  v.stream.onopen();
+  assert.equal(v.reads.length, 2);
+  v.reads[1].answer(doc());
+  await settle();
+  assert.equal(vm.runInContext('docResync.reopen', v), null);
+  assert.deepEqual(v.reports, [5]);
+});
+
+test('a different document retires the opening view even before the reset ack', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  const view = vm.runInContext('docResync.reopen', v);
+  v.send({ kind: 'reset-pending', documentEpoch: 3 });
+  assert.equal(view.closed, true);
+  v.send({ kind: 'reopen-end' });
+  assert.equal(v.reads.length, 1);
+});

@@ -65,6 +65,7 @@ import {
 } from './engine/project-bibliography.js';
 import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
+import { ReopenSession } from './engine/reopen-session.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
 import { eventBacklog, EVENT_RETRY_MS } from './engine/event-backlog.js';
@@ -464,7 +465,10 @@ const sampleFile = /^[a-z0-9-]+\.tex$/i.test(process.env.TDOM_SAMPLE || '')
   ? process.env.TDOM_SAMPLE
   : 'stress-test-ja.tex';
 const sample = readFileSync(path.join(ROOT, 'samples', sampleFile), 'utf8');
-let lastReport = await engine.open(sample);
+// A host that requests the opening mirror supplies its own document.
+const openingMirror = process.env.TDOM_REOPEN_PREVIEW === '1' && engine.coldPreviewEnabled;
+let reopening = null;
+let lastReport = openingMirror ? null : await engine.open(sample);
 // Last browser-side atomic presentation certificate.  This is diagnostics,
 // not authority: the renderer reports it only after every visible page in a
 // shipping wave has decoded and the DOM swap has survived two animation
@@ -487,7 +491,7 @@ let activeProject = {
   overlays: new Map(),
   bibliography: describeExternalBibliography(sample, path.join(ROOT, 'samples')),
 };
-console.log(
+if (lastReport) console.log(
   `[tdom] engine resident (${backend}): ${lastReport.stats.pageCount} pages, ` +
     `${lastReport.stats.blocksTotal} blocks, initial build ${(lastReport.stats.totalUs / 1000).toFixed(0)}ms`
 );
@@ -832,6 +836,10 @@ function withEngine(fn) {
     // The reset event lets the child resnapshot the last state it can
     // honestly render; its ready gate still keeps the host's static PDF up
     // when no complete exact page exists.
+    if (reopening && pendingDocumentReset?.epoch === reopening.epoch) {
+      reopening.failed = true;
+      reopening.close();
+    }
     completeDocumentReset();
     throw error;
   });
@@ -1141,6 +1149,7 @@ async function runEdit(body, receivedAt = performance.now()) {
     }
     throw err;
   }
+  if (reopening?.resident) reopening.close();
   if (inputUnchanged) return { status: 200, json: body.slim === true ? editAnswer(lastReport) : lastReport };
   // when this keystroke reached the server and left the engine (epoch ms)
   lastReport.timing = {
@@ -2113,6 +2122,8 @@ function broadcast(payload) {
 let pendingDocumentReset = null;
 
 function beginDocumentReset(reason) {
+  reopening?.close();
+  reopening = null;
   documentEpoch += 1;
   firstPaperDom = null;
   documentStartSrcRev = null;
@@ -3364,6 +3375,7 @@ const server = http.createServer(async (req, res) => {
     if (
       req.method === 'GET' &&
       (url.pathname === '/app.js' ||
+        url.pathname === '/reopen.js' ||
         url.pathname === '/reset-coordinator.js' ||
         url.pathname === '/opaque-editor-coordinator.js' ||
         url.pathname === '/math-macro-projection.cjs' ||
@@ -3394,6 +3406,7 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
         boot: BOOT_ID,
         port: PORT,
+        ...(openingMirror ? { reopenPreview: 1 } : {}),
         busy: engineBusy > 0 || furniturePending,
         queued: engineBusy,
         busyMs: engineBusy > 0 ? Date.now() - engineBusySince : 0,
@@ -3775,7 +3788,27 @@ const server = http.createServer(async (req, res) => {
       });
       return json(res, { scheduled: true, srcRev: engine.srcRev });
     }
-    if (req.method === 'GET' && url.pathname === '/doc') return json(res, docPayload());
+    if (req.method === 'POST' && url.pathname === '/reopen' && openingMirror) {
+      const body = JSON.parse(await readBody(req));
+      const session = reopening;
+      if (!session || session.stream !== body.stream) return json(res, { waiting: true });
+      const ready = await session.receive(body);
+      return json(res, { ready: ready && session === reopening && !session.closed });
+    }
+    if (req.method === 'GET' && url.pathname === '/reopen-page') {
+      const session = reopening;
+      if (!session?.paper || url.searchParams.get('stream') !== session.stream ||
+          Number(url.searchParams.get('epoch')) !== session.epoch) return json(res, {}, 404);
+      const entry = await session.paper.page(Number(url.searchParams.get('page')));
+      if (!entry || session.closed || session !== reopening) return json(res, {}, 404);
+      return json(res, { image: entry.image, bytes: entry.bytes });
+    }
+    if (req.method === 'GET' && url.pathname === '/doc') {
+      const sheet = req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
+      if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, reopen: sheet });
+      if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed)) return json(res, {}, 503);
+      return json(res, docPayload());
+    }
     if (req.method === 'GET' && url.pathname === '/templates') return json(res, listTemplates());
     if (req.method === 'POST' && url.pathname === '/templates') {
       const body = JSON.parse(await readBody(req));
@@ -4506,6 +4539,11 @@ const server = http.createServer(async (req, res) => {
           editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
+          if (openingMirror && compactResponse && projectRoot && !context.overlays.size &&
+              typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
+            reopening = new ReopenSession({ stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
+              file: filePath, cwd: docDir, work: engine.workDir, publish: broadcast });
+          }
           await engine.setDocumentContext({
             docDir: context.docDir,
             sourceDir: context.sourceDir,
@@ -4602,6 +4640,7 @@ const server = http.createServer(async (req, res) => {
           // next queued open can reset it again.
           completeDocumentReset(resetEpoch);
           documentStartSrcRev = engine.srcRev;
+          reopening?.opened(text);
           // The host needs the stream and adoption result. Its viewer fetches
           // the lists independently from /doc, so avoid building them here.
           const response = compactResponse ? {
