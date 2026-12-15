@@ -3835,7 +3835,9 @@ const server = http.createServer(async (req, res) => {
       const sheet = req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
       if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, guarded: true, reopen: sheet });
       if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed ||
-          reopening?.resident)) return json(res, {}, 503);
+          reopening?.resident)) {
+        return json(res, reopening?.failed ? { failedStream: reopening.stream } : {}, 503);
+      }
       if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
         return json(res, { ...docPayload(), handoff: { stream: reopening.stream, through: reopening.through } });
       }

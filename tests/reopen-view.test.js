@@ -44,7 +44,10 @@ test('loading a background cannot bring back a superseded keystroke', async () =
   v.update(sheet(4));
   assert.equal(page.svg.children.length, 1);
   visible(false);
-  assert.ok(!page.svg);
+  assert.equal(page.dataset.reopen, undefined);
+  assert.equal(page.svg.children.length, 1);
+  visible(true);
+  assert.equal(page.dataset.reopen, '4');
 });
 
 test('completion while the sheet decodes leaves the resident page alone', async () => {

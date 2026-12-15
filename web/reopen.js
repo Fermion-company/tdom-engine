@@ -7,18 +7,34 @@ window.TdomReopenView = class {
     this.painted = painted;
     this.pages = new Map();
     this.loading = new Map();
+    this.parked = new Map();
     this.limit = sheet.budget ?? (globalThis.navigator?.deviceMemory || 1) * 2 ** 22;
     this.parallel = Math.max(1, Math.floor(Math.sqrt(this.limit / 2 ** 23)));
     this.observer = new IntersectionObserver(entries => {
       if (this.closed) return;
       for (const { target, isIntersecting } of entries) {
         if (isIntersecting) {
-          if (!this.pages.has(target)) this.pages.set(target, { n: Number(target.dataset.page), tries: 0 });
+          if (this.pages.has(target)) continue;
+          const entry = this.parked.get(target) ?? { n: Number(target.dataset.page), tries: 0 };
+          this.parked.delete(target);
+          this.pages.set(target, entry);
+          if (entry.image && this.paint(target, entry)) this.painted();
         } else {
           const entry = this.pages.get(target);
           if (entry?.timer) clearTimeout(entry.timer);
           this.pages.delete(target);
-          this.remove(target);
+          if (entry?.image) {
+            this.unmask(target, entry);
+            this.parked.set(target, entry);
+          } else if (entry && globalThis.setTimeout) {
+            // The old and new intersection sets straddle a scroll. Give
+            // the viewport a chance to settle before dropping its cover.
+            if (this.settling) clearTimeout(this.settling);
+            this.settling = setTimeout(() => {
+              this.settling = null;
+              if (!this.closed) this.painted();
+            }, 100);
+          }
         }
       }
       this.pump();
@@ -86,6 +102,15 @@ window.TdomReopenView = class {
     let bytes = 0;
     for (const job of this.loading.values()) bytes += job.reserved || 0;
     for (const entry of this.pages.values()) bytes += entry.bytes || 0;
+    for (const entry of this.parked.values()) bytes += entry.bytes;
+    // An offscreen page can return before another decode finishes.
+    // Retain its backing only while visible pages don't need the room.
+    for (const [page, entry] of this.parked) {
+      if (bytes <= this.limit) break;
+      this.remove(page);
+      this.parked.delete(page);
+      bytes -= entry.bytes;
+    }
     return bytes;
   }
 
@@ -210,6 +235,7 @@ window.TdomReopenView = class {
   freeze() {
     this.closed = true;
     this.observer.disconnect();
+    if (this.settling) clearTimeout(this.settling);
     for (const job of this.loading.values()) {
       job.controller?.abort();
       if (job.img) job.img.src = '';
@@ -237,5 +263,6 @@ window.TdomReopenView = class {
       delete page.reopenView;
     }
     this.pages.clear();
+    this.parked.clear();
   }
 };

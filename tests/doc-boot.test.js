@@ -265,3 +265,14 @@ test('a guarded resident read needs the right stream and the complete applied pr
   assert.equal(view.closed, true);
   assert.deepEqual(v.reports, [5]);
 });
+
+test('a dropped end notification still gives the complete resident snapshot on settlement', async t => {
+  const { v } = openingViewer(t);
+  await settle();
+  v.send({ kind: 'opening-settled' });
+  assert.equal(v.reads.length, 2);
+  v.reads[1].answer(doc());
+  await settle();
+  assert.equal(vm.runInContext('docResync.reopen', v), null);
+  assert.deepEqual(v.reports, [5]);
+});

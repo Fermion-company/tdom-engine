@@ -769,6 +769,11 @@ function backPendingPages(papers) {
     waiting.clear();
     docResync.backing = null;
   };
+  if (waiting.size) docResync.backing.unmask = () => {
+    for (const svg of waiting.values()) {
+      if (svg.children.length > 1) svg.replaceChildren(svg.firstElementChild);
+    }
+  };
 }
 
 async function boot(epoch = null, delay = 50) {
@@ -787,7 +792,15 @@ async function boot(epoch = null, delay = 50) {
     const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal,
       headers: docResync.handoff ? { 'X-Tdom-Resident': docResync.handoff.stream } :
         embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
-    if (!response.ok) throw new Error('document unavailable');
+    if (!response.ok) {
+      if (response.status === 503 && docResync.handoff && response.json) {
+        const status = await response.json();
+        if (docResync.boot === read && status.failedStream === docResync.handoff?.stream && status.failedStream) {
+          requestResident({ documentEpoch: docResync.handoff.epoch, stream: status.failedStream, failed: true });
+        }
+      }
+      throw new Error('document unavailable');
+    }
     doc = await response.json();
     if (docResync.boot !== read) return;
     if (!acceptsResident(doc, read)) throw new Error('opening edits outstanding');
@@ -841,7 +854,9 @@ async function boot(epoch = null, delay = 50) {
     const owner = docResync.handoff;
     if (owner?.failed && ++owner.failures >= 4) {
       docResync.boot = null;
+      const papers = docResync.reopen?.take?.(false);
       finishOpening();
+      backPendingPages(papers);
       return;
     }
     read.invalid = true;
@@ -11696,6 +11711,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const view = required.find(([, page]) => page.reopenView)?.[1].reopenView;
       if (view) {
         const { sheet } = view;
+        if (view.settling) return false;
         return sheet.epoch === documentReset.adoptedEpoch && !!sheet.patches &&
           required.every(([, page]) => page.reopenView === view &&
             page.dataset.reopen === String(sheet.seq) && !!page.querySelector('svg[data-reopen]') &&
@@ -12808,11 +12824,12 @@ function receivePreviewEvent(msg) {
       return;
     }
     if (docResync.handoff && msg.documentEpoch === docResync.handoff.epoch) {
-      if (msg.kind === 'reopen-end' || msg.kind === 'update') requestResident(msg);
+      if (msg.kind === 'reopen-end' || msg.kind === 'update' || msg.kind === 'opening-settled' ||
+          msg.kind === 'reset') requestResident(msg);
       return;
     }
     if (docResync.backing && msg.documentEpoch === documentReset.adoptedEpoch &&
-        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) docResync.backing();
+        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) docResync.backing.unmask();
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;
