@@ -114,7 +114,14 @@ export function locateParagraph(edit, index, page, tsv, geo, size) {
   const y = Math.min(...printed[0].map(w => w.y)) - 0.2;
   const edge = Math.max(...printed.at(-1).map(w => w.y + w.height)) + 0.2;
   if (y < top - step || edge > bottom + 0.5 || !after) return null;
-  return { line, now, refs, before, after, prefix: expand(line.slice(0, start)).length,
+  const bodyHeight = Math.max(...printed[0].map(w => w.height));
+  let bodyStart = y;
+  for (const row of rows) {
+    for (const w of row) {
+      if (w.y >= top && w.height <= bodyHeight + 0.49) bodyStart = Math.min(bodyStart, w.y);
+    }
+  }
+  return { line, now, refs, before, after, bodyStart, prefix: expand(line.slice(0, start)).length,
     x, width, indent, first, last, step, y, height: edge - y, bottom, printed };
 }
 
@@ -122,21 +129,60 @@ function samePoint(a, b) {
   return near(a.x, b.x) && near(a.y, b.y) && a.d === b.d;
 }
 
+// Cairo emits absolute M/L/C paths. Their control hull also bounds
+// overhangs and descenders that are absent from the word advances.
+function inkBox(d, cache) {
+  if (cache.has(d)) return cache.get(d);
+  if (!d || !/^[MLCZ0-9. -]+$/.test(d)) return null;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  let n = 0;
+  for (const m of d.matchAll(/-?[\d.]+/g)) {
+    const v = Number(m[0]);
+    if (!Number.isFinite(v)) return null;
+    if (n++ % 2) {
+      top = Math.min(top, v);
+      bottom = Math.max(bottom, v);
+    } else {
+      left = Math.min(left, v);
+      right = Math.max(right, v);
+    }
+  }
+  if (!n || n % 2) return null;
+  const box = {left, top, right, bottom};
+  cache.set(d, box);
+  return box;
+}
+
+function inside(p, x, y, box, delta = 0, tolerance = 0.001) {
+  return x + box.left >= p.x - tolerance && x + box.right <= p.x + p.width + tolerance &&
+    y + box.top >= p.y && y + box.bottom <= p.y + p.height + delta;
+}
+
 // Compare the original JOB to the actual Build glyphs, including the
 // outlines. A matching advance alone cannot prove the face or size.
 export function verifyParagraph(p, old, svg) {
   if (!old || old.length !== p.printed.length || old.flatMap(l => l.glyphs).map(g => g.text).join('') !== p.before) return false;
-  const paths = new Map();
+  const paths = new Map(), empty = new Set();
   const split = svg.lastIndexOf('</defs>');
   if (split < 0) return false;
-  for (const m of svg.slice(0, split).matchAll(/<(?:g|symbol) id="([^"]+)">\s*<path [^>]*?d="([^"]+)"/g)) {
+  const defs = svg.slice(0, split);
+  for (const m of defs.matchAll(/<(?:g|symbol) id="([^"]+)">\s*<\/(?:g|symbol)>/g)) empty.add(m[1]);
+  for (const m of defs.matchAll(/<(?:g|symbol) id="([^"]+)">\s*<path [^>]*?d="([^"]+)"/g)) {
     paths.set(m[1], m[2].trim());
   }
   const body = svg.slice(split);
   if (/<(?:g|use)\b[^>]*\btransform=/.test(body)) return false;
-  const uses = [];
+  const uses = [], boxes = new Map();
   for (const m of body.matchAll(/<use [^>]*?href="#([^"]+)" x="([^"]+)" y="([^"]+)"/g)) {
-    if (+m[3] >= p.y && +m[3] <= p.y + p.height) uses.push({x:+m[2], y:+m[3], d:paths.get(m[1])});
+    if (empty.has(m[1])) continue;
+    const x = +m[2], y = +m[3], d = paths.get(m[1]);
+    const box = inkBox(d, boxes);
+    if (!box || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (y >= p.y && y <= p.y + p.height) {
+      if (!inside(p, x, y, box)) return false;
+      uses.push({x, y, d});
+    } else if (x + box.right > p.x && x + box.left < p.x + p.width &&
+               y + box.bottom > p.y && y + box.top < p.y + p.height) return false;
   }
   let i = 0;
   for (const [k, row] of old.entries()) {
@@ -157,12 +203,17 @@ export function verifyParagraph(p, old, svg) {
 
 export function verifyChange(p, old, after) {
   if (!after?.length || after.flatMap(l => l.glyphs).map(g => g.text).join('') !== p.after) return false;
-  const sizes = new Map();
+  const sizes = new Map(), boxes = new Map();
+  const delta = after.at(-1).y - old.at(-1).y;
   for (const g of old.flatMap(l => l.glyphs)) sizes.set(g.font, g.size);
   for (const [k, row] of after.entries()) {
     if (!near(row.y, p.first + k * p.step)) return false;
     for (const g of row.glyphs) {
-      if (!g.d || !(g.x >= p.x - 0.49 && g.x < p.x + p.width) || sizes.get(g.font) !== g.size) return false;
+      // New paths are not clipped to the eraser. Allow ordinary lateral
+      // side bearings within the same tolerance as the Build word check.
+      const box = inkBox(g.d, boxes);
+      if (!box || g.x < p.x - 0.49 || g.x >= p.x + p.width ||
+          !inside(p, g.x, g.y, box, delta, 0.49) || sizes.get(g.font) !== g.size) return false;
     }
   }
   let at = 0;
@@ -174,6 +225,26 @@ export function verifyChange(p, old, after) {
         row.glyphs.some((g, j) => !samePoint(g, next[j]) || g.font !== next[j].font || g.text !== next[j].text)) return false;
   }
   return true;
+}
+
+// A change in height can split an otherwise intact paragraph or change
+// the stretch of earlier vertical glue. Leave two lines at the foot and
+// require a continuous run of body baselines after any opening headings.
+export function flowRisk(p, old, after, svg) {
+  if (old.length === after.length) return null;
+  const delta = after.at(-1).y - old.at(-1).y;
+  if (p.y + p.height + Math.max(0, delta) + 2 * p.step > p.bottom) return 'pageEnd';
+  const seen = new Set();
+  for (const m of svg.slice(svg.lastIndexOf('</defs>')).matchAll(/<use [^>]*?\sy="([^"]+)"/g)) {
+    const y = +m[1];
+    if (y < p.bodyStart || y >= p.y) continue;
+    const n = Math.round((p.first - y) / p.step);
+    if (n < 1 || !near(y, p.first - n * p.step)) return 'verticalGlue';
+    seen.add(n);
+  }
+  if (p.bodyStart < p.y && (!seen.size || p.first - seen.size * p.step - p.bodyStart > p.step)) return 'verticalGlue';
+  for (const n of seen) if (n > seen.size) return 'verticalGlue';
+  return null;
 }
 
 export function composePage(blocks) {

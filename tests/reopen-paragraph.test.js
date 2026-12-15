@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { changedLines, indexSheets } from '../engine/reopen-preview.js';
-import { paragraphEdits, locateParagraph, verifyParagraph, verifyChange, composePage } from '../engine/checkpoint/reopen-paragraph.js';
+import { paragraphEdits, locateParagraph, verifyParagraph, verifyChange, flowRisk, composePage } from '../engine/checkpoint/reopen-paragraph.js';
 
 const sp = bp => Math.round(bp * 65781.76);
 const geo = { paperwidth: 600, paperheight: 800, textwidth: 460, textheight: 680,
@@ -90,4 +90,54 @@ test('two edits in one multiline paragraph use one complete JOB pair', () => {
   assert.equal(block.last, 4);
   assert.equal(paragraphEdits(edits, {3:1,4:2}, 1, 100000), null);
   assert.equal(paragraphEdits(edits, index, 1, 1024), null);
+});
+
+test('a taller paragraph must leave room for a page break and bottom inserts', () => {
+  const p = locate(), old = rows(), longer = rows(['AB','CD','XE','1']);
+  const end = p.y + p.height + p.step;
+  assert.equal(flowRisk({...p,bottom:end + 0.5}, old, longer, svg()), 'pageEnd');
+  assert.equal(flowRisk({...p,bottom:end + 2*p.step + 1}, old, longer, svg()), null);
+  assert.equal(flowRisk({...p,bottom:end}, old, rows(), svg()), null);
+});
+
+test('height changes require uninterrupted body baselines above the edit', () => {
+  const old = rows(), longer = rows(['AB','CD','XE','1']), shorter = rows(['AB','CDE1']);
+  const prior = (ys, header = '') => {
+    const words = [header, ...ys.map(y => line(y,'A')),tsv].join('\n');
+    const picture = svg([...ys.map(y => ({glyphs:[{x:70,y}]})),...old]);
+    return [locate({words}),picture];
+  };
+  for (const changed of [shorter,longer]) {
+    for (const [ys,risk] of [[[70,85],null],[[70],'verticalGlue'],[[70,83],'verticalGlue']]) {
+      const [p, picture] = prior(ys);
+      assert.equal(flowRisk(p, old, changed, picture), risk);
+      assert.equal(flowRisk(p, old, old, picture), null);
+    }
+    const [p, picture] = prior([85],line(69,'Title').replace('\t11\t','\t19\t'));
+    assert.equal(flowRisk(p, old, changed, picture), null);
+  }
+});
+
+test('the white rectangle covers the actual ink without trimming neighbouring lines', () => {
+  const p = locate();
+  // An advance can end inside the frame while the outline extends past it.
+  const overhang = rows();
+  for (const row of overhang) for (const glyph of row.glyphs) glyph.d = 'M -1 0 L 5 -8 Z';
+  assert.equal(verifyParagraph(p, overhang, svg(overhang).replace('M 0 0', 'M -1 0')), false);
+  for (const y of [91, 140]) {
+    const next = svg().replace('</svg>', '<use xlink:href="#glyph-1" x="73" y="' + y + '"/></svg>')
+      .replace('M 0 0', 'M 0 2');
+    const ink = rows();
+    for (const row of ink) for (const glyph of row.glyphs) glyph.d = 'M 0 2 L 5 -8 Z';
+    assert.equal(verifyParagraph(p, ink, next), false);
+  }
+  const after = rows(['AB','CD','XE1']);
+  const last = after.at(-1).glyphs.at(-1);
+  last.x = p.x + p.width - 4.97;
+  assert.ok(verifyChange(p, rows(), after));
+  last.x += 0.5;
+  assert.equal(verifyChange(p, rows(), after), false);
+  last.x -= 0.5;
+  after.at(-1).glyphs[0].d = 'M 0 5 L 5 -8 Z';
+  assert.equal(verifyChange(p,rows(),after), false);
 });

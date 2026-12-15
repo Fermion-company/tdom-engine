@@ -4,7 +4,7 @@ import { normalizeGalleyFonts } from './font-registry.js';
 import { noteFontOutlines, noteGlyphIndices } from './font-outlines.js';
 import { runOutlinePieces } from './fidelity.js';
 import { miniUnits } from './stream.js';
-import { verifyParagraph, verifyChange, composePage } from './reopen-paragraph.js';
+import { verifyParagraph, verifyChange, flowRisk, composePage } from './reopen-paragraph.js';
 
 function lines(p, galley, fonts, registerFont) {
   normalizeGalleyFonts(galley, { registerFont, diagnostics: [] });
@@ -54,6 +54,8 @@ function prove({blocks, image, budget}) {
     if (!verifyParagraph(p, old, svg)) return { reason:'original' };
     const after = lines(p, results[1], fonts, registerFont);
     if (!verifyChange(p, old, after)) return { reason:'changed' };
+    const reason = flowRisk(p, old, after, svg);
+    if (reason) return { reason };
     checked.push({p, old, after});
   }
   const rows = composePage(checked);
