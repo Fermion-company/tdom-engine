@@ -31,10 +31,7 @@ async function next(engine, peer, fork, payload, signal, remaining) {
   if (signal.aborted || timeout <= 0) throw new Error('expired');
   children.set(id, 0);
   const result = Promise.all([
-    awaitWaiter(waiters, galley, timeout).then(g => {
-      if (g.decline) throw new Error(g.decline);
-      return g;
-    }),
+    awaitWaiter(waiters, galley, timeout),
     awaitWaiter(waiters, continuation, timeout),
   ]);
   signal.addEventListener('abort', cancel, { once: true });
