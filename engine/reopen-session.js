@@ -1,5 +1,6 @@
 import { totalmem } from 'node:os';
 import { previewBudget, currentPreview } from './reopen-preview.js';
+import { readState } from './checkpoint/reopen-state.js';
 import { reopenPaper } from './reopen-paper.js';
 
 const budget = previewBudget(totalmem());
@@ -7,8 +8,9 @@ const budget = previewBudget(totalmem());
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
-  constructor({ stream, epoch, rev, file, cwd, work, publish, base, typeset, load = reopenPaper }) {
+  constructor({ stream, epoch, rev, file, cwd, work, publish, base, typeset, savedOnly = false, load = reopenPaper }) {
     Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, base, typeset, load });
+    this.savedOnly = savedOnly;
     this.controller = new AbortController();
     this.seq = -1;
     this.sealed = 0;
@@ -24,6 +26,30 @@ export class ReopenSession {
     const { epoch, stream, seq, rev, patches } = this;
     const { papers, pageCount } = this.paper;
     return { epoch, stream, seq, rev, guarded: true, budget, patches, pending: this.pending, papers, pageCount, w: papers[0].w, h: papers[0].h };
+  }
+
+  // The host keeps its PDF surface and its ordinary viewport. The live
+  // iframe only transports the verified rows during its staging phase.
+  surface() {
+    if (!this.savedOnly || this.closed) return null;
+    const { stream, epoch, seq, pending, patches } = this;
+    const patch = patches?.[0];
+    const size = patch && this.paper?.papers[patch.page - 1];
+    return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0 };
+  }
+
+  updateViewer() {
+    if (this.savedOnly) this.notify({ kind: 'opening-patch', surface: this.surface() });
+    else this.notify({ kind: 'reopen', sheet: this.sheet() });
+  }
+
+  async prepare(proof) {
+    const { signal } = this.controller;
+    const saved = this.savedOnly && await readState(this.cwd, this.file, proof, signal);
+    if ((this.savedOnly && !saved) || signal.aborted) return null;
+    const paper = await this.load(this.work, this.file, proof, this.cwd, signal);
+    if (paper && saved) paper.saved = saved;
+    return paper;
   }
 
   expand(value) {
@@ -58,15 +84,31 @@ export class ReopenSession {
     this.patches = null;
     if (!this.paper) {
       if (proof) proof = { ...proof, source: this.expand(proof.source) };
-      const loading = this.loading ??= this.load(this.work, this.file, proof, this.cwd, this.controller.signal);
+      if (this.savedOnly) {
+        if (proof) this.initialProof = proof;
+        if (!this.loading && source === this.initialProof?.source) {
+          this.pending = false;
+          this.patches = [];
+          this.updateViewer();
+          return true;
+        }
+      }
+      const loading = this.loading ??= this.prepare(proof ?? this.initialProof);
       const paper = await loading;
-      if (!paper || this.closed) return false;
+      if (this.closed) return false;
+      if (!paper) {
+        if (!this.savedOnly) return false;
+        this.outcome = { seq, result: 'no-state' };
+        this.pending = false;
+        this.updateViewer();
+        return true;
+      }
       this.paper = paper;
     }
     if (this.seq !== seq) return false;
     this.pending = true;
     this.paper.seq = seq;
-    this.notify({ kind: 'reopen', sheet: this.sheet() });
+    this.updateViewer();
     if (!this.busy) void this.paint();
     return true;
   }
@@ -93,7 +135,7 @@ export class ReopenSession {
     this.outcome = { seq: request.seq, result: patches ? (patches.length ? 'placed' : 'unchanged') : reason ?? 'unsupported' };
     this.targets = patches?.flatMap(p => (p.rows ?? []).map(row => row.source).filter(Boolean));
     this.patches = patches;
-    this.notify({ kind: 'reopen', sheet: this.sheet() });
+    this.updateViewer();
   }
 
   // Only root ranges from the same certified source can be mapped back
@@ -119,7 +161,8 @@ export class ReopenSession {
     this.seq = this.through;
     this.pending = false;
     this.patches = null;
-    if (this.paper) this.notify({ kind: 'reopen', sheet: { ...this.sheet(), revoked: true } });
+    if (this.savedOnly) this.updateViewer();
+    else if (this.paper) this.notify({ kind: 'reopen', sheet: { ...this.sheet(), revoked: true } });
     this.release();
   }
 
@@ -143,7 +186,10 @@ export class ReopenSession {
   }
 
   close() {
-    if (this.failed) return this.abort();
+    if (this.failed) {
+      if (this.savedOnly) this.invalidate();
+      return this.abort();
+    }
     if (this.resident && !(this.sealed >= this.through)) return;
     this.resident = false;
     this.release();
@@ -161,7 +207,7 @@ export class ReopenSession {
     this.closed = true;
     clearTimeout(this.deadline);
     this.controller.abort();
-    this.typeset = this.source = this.base = this.patches = null;
+    this.typeset = this.source = this.base = this.initialProof = this.patches = null;
     if (this.paper) this.paper.close();
     else this.loading?.then(paper => paper?.close()).catch(() => {});
     this.loading = this.paper = null;

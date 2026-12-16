@@ -2,9 +2,9 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { statSync } from 'node:fs';
 import { normalizeGalleyFonts } from './font-registry.js';
 import { noteFontOutlines, noteGlyphIndices } from './font-outlines.js';
-import { runOutlinePieces } from './fidelity.js';
+import { lineFidelity, runOutlinePieces } from './fidelity.js';
 import { miniUnits } from './stream.js';
-import { verifyParagraph, verifyChange, flowRisk, flowBottom, composePage } from './reopen-paragraph.js';
+import { verifyParagraph, verifyChange, restoredInkFits, flowRisk, flowBottom, composePage } from './reopen-paragraph.js';
 
 function lines(p, galley, fonts, registerFont) {
   normalizeGalleyFonts(galley, { registerFont, diagnostics: [] });
@@ -12,6 +12,7 @@ function lines(p, galley, fonts, registerFont) {
   const rows = [];
   for (const unit of units) {
     const y = p.first + unit.yRel - units[0].yRel;
+    if (p.restored && lineFidelity(unit.ln, fonts, galley.backend).exact) return null;
     const glyphs = [];
     for (const r of unit.ln.runs) {
       // LuaTeX-ja inserts zero-width struts between glyphs.
@@ -54,7 +55,10 @@ function prove({blocks, image, budget}) {
     const after = lines(p, results[1], fonts, registerFont);
     const tail = after && old.length !== after.length ? [] : null;
     if (!verifyParagraph(p, old, svg, tail)) return { reason:'original' };
-    if (!verifyChange(p, old, after)) return { reason:'changed' };
+    if (p.restored) {
+      if (!restoredInkFits(p, old, after)) return { reason: 'extent' };
+      p.after = after.flatMap(r => r.glyphs.map(g => g.text)).join('');
+    } else if (!verifyChange(p, old, after)) return { reason:'changed' };
     const reason = flowRisk(p, old, after, svg);
     if (reason) return { reason };
     const bottom = tail ? flowBottom(p, after.at(-1).y - old.at(-1).y, svg, tail) : p.bottom;

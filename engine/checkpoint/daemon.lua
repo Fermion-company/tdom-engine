@@ -3841,6 +3841,24 @@ function tdom_wait()
             end
           end, '', 10000000)
         end
+        -- Negative continuation slots below -1 belong to the opening
+        -- preview only. Ordinary JOB and STEP never enter the restore path.
+        if newckpt < -1 and id:match('^reopen%-') then
+          if flags:find('P', 1, true) then
+            local ok, result = pcall(function()
+              local dir = debug.getinfo(tdom_wait, 'S').source:match('^@(.*[/])')
+              return dofile(dir .. 'reopen-state.lua').restore(body)
+            end)
+            if not ok then
+              local reason = tostring(result):match('seed$') and 'seed' or 'readback'
+              local message = '{"decline":"' .. reason .. '"}'
+              conn:send('GALLEY ' .. id .. ' ' .. #message .. '\n' .. message)
+              fk._exit(0)
+            end
+            body, JOB.body = result, result
+          end
+          JOB.outlines = flags:find('O', 1, true) ~= nil
+        end
         inject_job(body, false)
         return -- resume TeX: typeset, report, then \TDOMloop brings us back
       elseif pid then

@@ -8,7 +8,18 @@ export function currentPreview(live, request) {
 }
 
 const special = /[\\{}$%&#^_~\r\n]/;
-export function changedLines(before, after, limit) {
+// Preserve every label token. A complete local decoration is allowed
+// only in the new text, after the authenticated prefix is available.
+function localEdit(line, now, start, end) {
+  const ref = /\\(?:eqref|ref)\{[a-zA-Z0-9:._-]+\}/g;
+  const before = [...line.matchAll(ref)], after = [...now.matchAll(ref)];
+  if (before.length !== after.length || before.some((m, i) =>
+    m[0] !== after[i][0] || start < m.index + m[0].length && end > m.index)) return false;
+  const visible = now.replace(ref, '').replace(/\\(?:textbf|emph)\{([^{}\\$%&#^_~]+)\}/g, '$1');
+  return !special.test(line.replace(ref, '')) && !special.test(visible) && !/[\u0000-\u001f]/.test(now);
+}
+
+export function changedLines(before, after, limit, saved = false) {
   let remaining = limit;
   if (before === after) return [];
   const { body, hasBegin } = documentBounds(before);
@@ -27,7 +38,7 @@ export function changedLines(before, after, limit) {
       if (remaining < 0) return null;
       const [start, n, insert] = textSplice(line, now);
       if (offset + start < body.start || offset + start + n > body.end ||
-          !line.trim() || special.test(insert) || special.test(line.slice(start, start + n)) ||
+          !line.trim() || (saved ? !localEdit(line, now, start, start + n) : special.test(insert) || special.test(line.slice(start, start + n))) ||
           /[$%]|\\(?:footnote|section|chapter|begin|end|[()[\]])/.test(line) ||
           /\\[a-zA-Z@]*$/.test(line.slice(0, start)) ||
           edits.length >= Math.sqrt(limit) / 128 || line.length + now.length > Math.sqrt(limit) * 4) return null;

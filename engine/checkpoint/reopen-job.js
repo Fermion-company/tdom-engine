@@ -1,3 +1,4 @@
+import { restoredJobs } from './reopen-run.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
@@ -66,7 +67,7 @@ async function draw(workerData, signal) {
 }
 
 export async function typesetReopen(engine, previous, request) {
-  const { signal, current, rev, page, entry, edits, sheets, size, budget, decline } = request;
+  const { signal, current, rev, page, entry, edits, sheets, size, budget, decline, saved } = request;
   const started = performance.now();
   const live = () => !engine.closed && !signal.aborted && current() &&
     (!engine.canonical.buildLease || engine.canonical.buildLease === request.importLease);
@@ -85,9 +86,9 @@ export async function typesetReopen(engine, previous, request) {
   if (!group) return decline('paragraph');
   const paragraphs = [];
   for (const edit of group) {
-    const reason = paragraphRisk(edit);
+    const reason = !saved && paragraphRisk(edit);
     if (reason) return decline(reason);
-    const p = locateParagraph(edit, sheets, page, entry.tsv, engine.geometry, size);
+    const p = locateParagraph(edit, sheets, page, entry.tsv, engine.geometry, size, !!saved);
     if (!p) return decline('location');
     paragraphs.push(p);
   }
@@ -97,6 +98,17 @@ export async function typesetReopen(engine, previous, request) {
   const claim = { kind: 'reopen', startedAt: Date.now() };
   engine.buildLeasePreviewJobs.add(claim);
   try {
+    if (saved) {
+      try {
+        const blocks = await restoredJobs(engine, root, saved, paragraphs, signal, owned, paragraphJob);
+        if (!owned()) return decline('superseded');
+        const result = await draw({ blocks, image: entry.image, budget }, signal);
+        return owned() && result?.rows || decline(result?.reason ?? 'worker');
+      } catch (err) {
+        return decline(/^(?:seed|readback|input|prefix|state|entry|lineage|boundary|range|job|expired|superseded)$/.test(err.message)
+          ? err.message : 'replay');
+      }
+    }
     const blocks = [];
     let remaining = budget / 8;
     for (const p of paragraphs) {

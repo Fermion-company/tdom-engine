@@ -171,7 +171,7 @@ export class ReopenPaper {
 
   async patchesFor(text, seq, typeset) {
     if (this.closed || this.seq !== seq) return null;
-    const changes = changedLines(this.source, text, budget / 4);
+    const changes = changedLines(this.source, text, budget / 4, !!this.saved);
     if (!changes) return null;
     if (!changes.length) return [];
     if (!typeset) return null;
@@ -186,12 +186,13 @@ export class ReopenPaper {
       if (!byPage.has(n)) byPage.set(n, []);
       byPage.get(n).push(edit);
     }
+    if (this.saved && byPage.size !== 1) return null;
     const patches = [];
     let remaining = Math.floor(budget / 16) - 4;
     for (const [page, edits] of [...byPage].sort(([a], [b]) => a - b)) {
       const entry = await this.page(page);
       if (!entry || this.seq !== seq || this.closed) return null;
-      const rows = await typeset({ page, size: this.papers[page - 1], entry, edits, sheets, budget,
+      const rows = await typeset({ page, saved: this.saved, size: this.papers[page - 1], entry, edits, sheets, budget,
         signal: this.signal, current: () => !this.closed && this.seq === seq });
       if (this.closed || this.seq !== seq) return null;
       if (!rows) return null;

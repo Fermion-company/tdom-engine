@@ -57,10 +57,10 @@ export function paragraphEdits(edits, index, page, budget) {
   return result;
 }
 
-export function locateParagraph(edit, index, page, tsv, geo, size) {
+export function locateParagraph(edit, index, page, tsv, geo, size, restored = false) {
   const { before: book, line, number, offset, start, end, insert } = edit;
   const now = edit.now ?? line.slice(0, start) + insert + line.slice(end);
-  if (paragraphRisk({ ...edit, now }) ||
+  if ((!restored && paragraphRisk({ ...edit, now })) ||
       book.indexOf(line) !== offset ||
       book.indexOf(line, offset + 1) !== -1 || index[number] !== page || !index.frames) return null;
   const prefix = book.slice(0, offset);
@@ -94,7 +94,7 @@ export function locateParagraph(edit, index, page, tsv, geo, size) {
   const indent = Math.max(0, firstWord.x - x);
   if (!(index.x[number] >= x - 0.5 && index.x[number] <= firstWord.x + firstWord.width + firstWord.height)) return null;
   const before = printed.map(row => row.map(w => compact(w.text)).join('')).join('');
-  if (compact(line) !== before) return null;
+  if (!restored && compact(line) !== before) return null;
   const after = compact(now);
   const y = Math.min(...printed[0].map(w => w.y)) - 0.2;
   const edge = Math.max(...printed.at(-1).map(w => w.y + w.height)) + 0.2;
@@ -106,7 +106,7 @@ export function locateParagraph(edit, index, page, tsv, geo, size) {
       if (w.y >= top && w.height <= bodyHeight + 0.49) bodyStart = Math.min(bodyStart, w.y);
     }
   }
-  return { line, now, before, after, bodyStart, number, sourceStart: edit.newOffset ?? offset, prefix: compact(line.slice(0, start)).length,
+  return { line, now, before, after, offset, restored, bodyStart, number, sourceStart: edit.newOffset ?? offset, prefix: compact(line.slice(0, start)).length,
     x, width, indent, first, last, step, y, height: edge - y, bottom, printed };
 }
 
@@ -201,6 +201,19 @@ export function verifyParagraph(p, old, svg, tail = null) {
     for (const g of row.glyphs) if (!uses[i] || !samePoint(g, uses[i++])) return false;
   }
   return !count && i === uses.length;
+}
+
+// A restored prefix can load faces absent from the old paragraph.
+// The PDF overlay leaves a transparent gutter for lateral bearings.
+export function restoredInkFits(p, old, after) {
+  if (!after?.length || !old?.length) return false;
+  const boxes = new Map();
+  const dy = after.at(-1).y - old.at(-1).y;
+  return after.every((row, n) => row.glyphs.length &&
+    near(row.y, p.first + n * p.step) && row.glyphs.every(g => {
+      const box = inkBox(g.d, boxes);
+      return box && near(g.y, row.y) && inside(p, g.x, g.y, box, dy, 0.49);
+    }));
 }
 
 export function verifyChange(p, old, after) {

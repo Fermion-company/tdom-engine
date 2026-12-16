@@ -848,8 +848,9 @@ async function boot(epoch = null, delay = 50) {
       } :
         embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
     if (!response.ok) {
-      if (response.status === 503 && docResync.handoff && response.json) {
+      if (response.status === 503 && response.json) {
         const status = await response.json();
+        if (docResync.boot === read && status.opening) forwardOpening(status.opening);
         if (docResync.boot === read && status.failedStream === docResync.handoff?.stream && status.failedStream) {
           requestResident({ documentEpoch: docResync.handoff.epoch, stream: status.failedStream, failed: true });
         }
@@ -12898,6 +12899,11 @@ function resolveStreamLists(msg) {
   return true;
 }
 let sse = null;
+function forwardOpening(surface) {
+  if (!embeddedHost || !surface || surface.epoch < (documentReset.pending?.epoch ?? documentReset.adoptedEpoch)) return;
+  window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+    action: 'opening-patch', documentEpoch: surface.epoch, surface }, '*');
+}
 function openEventStream() {
   const stream = new EventSource('/events?lists=cut');
   sse = stream;
@@ -12916,6 +12922,7 @@ function openEventStream() {
       const tracing = Array.isArray(globalThis.__tdomStageTrace);
       if (tracing) traceStage('event', null, { bytes: ev.data.length });
       const msg = JSON.parse(ev.data);
+      if (msg.kind === 'opening-patch') return forwardOpening(msg.surface);
       if (!resolveStreamLists(msg)) {
         // Not reachable while both ends keep to the stream's order. If it
         // ever is, nothing built on this event can be trusted: take a new

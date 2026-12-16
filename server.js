@@ -3437,7 +3437,7 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
         boot: BOOT_ID,
         port: PORT,
-        ...(openingMirror ? { reopenPreview: 1, reopenOutcome: reopening?.outcome } : {}),
+        ...(openingMirror ? { reopenPreview: 2, reopenState: 1, reopenOutcome: reopening?.outcome } : {}),
         busy: engineBusy > 0 || furniturePending,
         queued: engineBusy,
         busyMs: engineBusy > 0 ? Date.now() - engineBusySince : 0,
@@ -3835,11 +3835,11 @@ const server = http.createServer(async (req, res) => {
       return json(res, { image: entry.image, bytes: entry.bytes });
     }
     if (req.method === 'GET' && url.pathname === '/doc') {
-      const sheet = req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
+      const sheet = !reopening?.savedOnly && req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
       if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, guarded: true, reopen: sheet });
       if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed ||
           reopening?.resident)) {
-        return json(res, reopening?.failed ? { failedStream: reopening.stream } : {}, 503);
+        return json(res, reopening?.failed ? { failedStream: reopening.stream } : { opening: reopening?.surface() }, 503);
       }
       if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
         // A prefix the closed stream cannot satisfy must not trigger
@@ -4585,11 +4585,11 @@ const server = http.createServer(async (req, res) => {
           editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
-          if (openingMirror && compactResponse && projectRoot && !context.overlays.size &&
+          if (openingMirror && body.reopenState === 1 && compactResponse && projectRoot && !context.overlays.size &&
               typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
             const previousRoot = engine.checkpoints?.get(0);
             const importLease = requestedImport && engine.canonical.buildLease;
-            owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
+            owner = reopening = new ReopenSession({ savedOnly: true, base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, publish: broadcast,
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot) });
           }
