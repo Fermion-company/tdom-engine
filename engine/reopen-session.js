@@ -82,6 +82,9 @@ export class ReopenSession {
     this.seq = seq;
     this.source = source;
     this.patches = null;
+    // (owed from here: a /doc poll while the paper loads must not read this
+    // seq as settled without a patch, the host keeps a seq's settled state)
+    this.pending = true;
     if (!this.paper) {
       if (proof) proof = { ...proof, source: this.expand(proof.source) };
       if (this.savedOnly) {

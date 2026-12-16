@@ -165,3 +165,21 @@ test('origin metadata requires the sealed root source, never an included file', 
     assert.deepEqual(origins(extra), []);
   }
 });
+
+test('a text still waiting for the saved paper reads as owed, not as settled without a patch', async () => {
+  const events = [];
+  let resolve;
+  const paper = { papers: [{ w: 600, h: 800 }], pageCount: 1, close() {},
+    patchesFor: () => new Promise(() => {}) };
+  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, savedOnly: true, publish: event => events.push(event) });
+  session.prepare = () => new Promise(r => { resolve = r; });
+  const sent = session.receive({ stream: 'a', seq: 2, source: 'base12' });
+  // (the frame's /doc poll during the load forwards this surface; the host
+  // ignores later news of a seq it was told had settled)
+  const { seq, pending, patch } = session.surface();
+  assert.deepEqual([seq, pending, patch], [2, true, undefined]);
+  resolve(paper);
+  assert.ok(await sent);
+  assert.deepEqual(events.map(e => [e.surface.seq, e.surface.pending]), [[2, true]]);
+  session.abort();
+});

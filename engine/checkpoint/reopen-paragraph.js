@@ -310,15 +310,20 @@ export function composePage(blocks) {
     const {x, y, width, height, bottom} = p;
     const delta = after.at(-1).y - old.at(-1).y;
     if (y < (rows.at(-1)?.end ?? 0) || y + height + delta > bottom || blocks.length > 1 && !near(delta, 0)) return null;
-    const paths = [], indices = new Map(), glyphs = [];
+    // (each outline's font size: the host draws it as text of that size,
+    // which the rasterizer thickens as it does the PDF's own text)
+    const paths = [], sizes = [], indices = new Map(), glyphs = [];
     for (const {glyphs: line} of after) {
       for (const g of line) {
-        if (!indices.has(g.d)) indices.set(g.d, paths.push(g.d) - 1);
+        if (!indices.has(g.d)) {
+          indices.set(g.d, paths.push(g.d) - 1);
+          sizes.push(g.size);
+        }
         glyphs.push([indices.get(g.d), g.x, g.y]);
       }
     }
     const lines = after.map(r => ({ y: r.y, text: r.glyphs.map(g => g.text).join('') }));
-    rows.push({source: { file: 'root', start: p.sourceStart, end: p.sourceStart + p.now.length }, lines, x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, glyphs});
+    rows.push({source: { file: 'root', start: p.sourceStart, end: p.sourceStart + p.now.length }, lines, x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, sizes, glyphs});
   }
   return rows;
 }

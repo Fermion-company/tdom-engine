@@ -73,6 +73,7 @@ test('height changes move only ink below the patch inside the body', () => {
     assert.ok(row.y<100 && row.y+row.height>130);
     assert.equal(row.glyphs.length,after.flatMap(r=>r.glyphs).length);
     assert.equal(row.paths.length,1);
+    assert.deepEqual(row.sizes,[10]);
   }
   assert.equal(composePage([{p,old:rows(),after:rows()},{p,old:rows(),after:rows()}]), null);
 });

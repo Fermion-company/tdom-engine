@@ -2710,6 +2710,51 @@ function stageFurnitureSlot(div, which, slot, paper) {
   return layer;
 }
 
+// A sheet whose list does not describe its head or foot yet (display-list.js
+// hfUnknown: the engine's opening, a header job still running) shows them
+// from the exact page it last had, as the PDF before the handoff did, until
+// the list or this revision's exact page brings its own. Not where the engine
+// noted that what they are made from changed after that page (hfSince), nor
+// on a sheet of another size. (The reopened book's folio went for half a
+// minute after the handoff.) The bands, in paper units: none when the sheet
+// has nothing to take from that page.
+function retainedFurnitureRects(div, rev = Number(div?.dataset.canonPresentedRev)) {
+  const dl = div?.provisionalDl;
+  const W = Number(geometry?.paperwidth), H = Number(geometry?.paperheight);
+  const rects = [];
+  if (!dl?.hfUnknown || div.classList.contains('is-final') || !Number.isFinite(rev) ||
+      Number(dl.hfSince) > rev || !(W > 0 && H > 0) ||
+      Math.abs((Number(div.dataset.canonPaperW) || W) - W) >= 0.5 ||
+      Math.abs((Number(div.dataset.canonPaperH) || H) - H) >= 0.5) return rects;
+  const top = 72 + (geometry.topmargin ?? 0) + (geometry.headheight ?? 0) + (geometry.headsep ?? 0);
+  const bottom = top + (geometry.textheight ?? 0);
+  const listed = listFurniture(dl, geometry);
+  for (const which of new Set(String(dl.hfUnknown))) {
+    if (listed[which]) continue;
+    const band = which === 'h' ? [0, 0, W, top] : which === 'f' ? [0, bottom, W, H] : null;
+    if (band && band[3] > band[1]) rects.push(...subtractBodyInk(band, dl));
+  }
+  return rects;
+}
+
+function showRetainedFurniture(div) {
+  if (!div) return;
+  const rects = div.querySelector(':scope > img.canon') ? retainedFurnitureRects(div) : [];
+  div.classList.toggle('retained-slots', rects.length > 0);
+  if (rects.length) {
+    div.style?.setProperty?.('--retained-slot-clip', furnitureClipPath(rects,
+      [0, 0, Number(geometry.paperwidth), Number(geometry.paperheight)]));
+  } else div.style?.removeProperty?.('--retained-slot-clip');
+}
+
+// The exact page that is to show those bands is still decoding (the current
+// generation's: updateCanonState stages it on a sheet without one): the
+// host's cover stays until it is up, or the folio blinks out at the switch.
+function awaitsRetainedFurniture(div) {
+  return Boolean(div?.dataset.canonPending) && !div.querySelector(':scope > img.canon') &&
+    retainedFurnitureRects(div, Number(canonical?.rev)).length > 0;
+}
+
 function updateOwedFurnitureClip(div, img, stage) {
   // (an unedited opening shows exactly what v0.1.32 shows; an edit during it
   // withdraws what it changed, B1)
@@ -2731,10 +2776,14 @@ function updateOwedFurnitureClip(div, img, stage) {
   const before = old && listFurniture(old, oldGeo);
   const exactBody = old ?? div.provisionalDl ?? {};
   let changed = false;
+  // (a list that does not describe a slot yet, display-list.js hfUnknown,
+  // has nothing to put there: what is on it stays until the list that does
+  // comes, showRetainedFurniture, the reopened book's folio blinked out)
+  const unknown = String(next?.hfUnknown ?? '');
   for (const which of ['h', 'f']) {
     const current = after?.[which];
     const mounted = painted?.[which];
-    const replacesMounted = Boolean(next && current?.paint !== mounted?.paint);
+    const replacesMounted = Boolean(next && current?.paint !== mounted?.paint && (current || !unknown.includes(which)));
     div.classList.toggle(`withdrawn-slot-${which}`, replacesMounted && Boolean(mounted));
     const layer = stageFurnitureSlot(div, which, replacesMounted ? current : null, nextPaper);
     if (current?.generation != null && current.generation === id) attested[which] = current;
@@ -2976,7 +3025,10 @@ function commandMarkup(cmd) {
     const glyphs = [...String(cmd.text)];
     const placed = Array.isArray(cmd.xs) && cmd.xs.length === glyphs.length
       ? glyphs.map((ch, k) => `<tspan x="${cmd.xs[k]}">${escapeXml(ch)}</tspan>`).join('') : escapeXml(cmd.text);
-    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${cmd.color || '#1a1a1a'}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
+    // (a list leaves TeX's black out, display-list.js: the PDF's black, so
+    // the line weighs what it does on the PDF before and after it)
+    const fill = cmd.color || (cmd.fam ? '#000000' : '#1a1a1a');
+    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${fill}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
   }
   if (cmd.op === 'outline') {
     // Glyphs drawn from the font TeX used: the paths pdftocairo writes for
@@ -2992,7 +3044,7 @@ function commandMarkup(cmd) {
       `${cmd.mtext ? ' data-math="1"' : ` data-text="${escapeXml(String(cmd.text ?? ''))}"`} data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}">${glyphs}${rules}</g>`;
   }
   if (cmd.op === 'rule' && cmd.w > 0 && cmd.h > 0) {
-    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#1a1a1a'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
+    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#000000'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
   }
   if (cmd.op === 'editbox') {
     return `<rect class="tdom-edit-hit" x="${cmd.x}" y="${cmd.y}" width="${Math.max(cmd.w, 0.5)}" height="${Math.max(cmd.h, 0.5)}" fill="transparent" data-src="${cmd.src}" data-edit="${escapeXml(cmd.edit)}"/>`;
@@ -5557,6 +5609,7 @@ function updateCanonState(n) {
     );
     div.classList.toggle('is-final', targetPresented);
     div.classList.remove('is-partial', 'phantom');
+    showRetainedFurniture(div);
     if (targetPresented) tryApplyPendingCanonicalAnchor();
     return;
   }
@@ -5691,6 +5744,7 @@ function updateCanonState(n) {
   // Page-count metadata alone cannot retire ink. The canonical generation
   // barrier removes surplus pages only after its surviving pages commit.
   div.classList.remove('phantom');
+  showRetainedFurniture(div);
 }
 
 function updateBadge() {
@@ -11863,7 +11917,10 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           );
         });
       }
-      return required.every(([, page]) =>
+      // (a hidden shell is no paper, even with a head or foot staged on it:
+      // the host's cover went and the sheet stayed white until its list came)
+      return required.every(([, page]) => !page.classList.contains('awaiting-canonical') &&
+        !awaitsRetainedFurniture(page) &&
         Boolean(!page.openingCover && page.querySelector('svg') ||
           page.classList.contains('is-final') && page.querySelector('img.canon')?.complete)
       );
@@ -11972,9 +12029,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     // decoded canonical, Build or last-good image. An empty shell is a place,
     // not paper: the host keeps its cover over it (tex64-internal #121).
     const previewPainted = (required, outer = []) => (required.length > 0 || outer.length > 0) &&
-      outer.every(outerSheetDecoded) && required.every(([, page]) =>
-        Boolean(page.querySelector('svg')) ||
-        [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0));
+      outer.every(outerSheetDecoded) && required.every(([, page]) => !page.classList.contains('awaiting-canonical') &&
+        (Boolean(page.querySelector('svg')) ||
+          [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0)));
     const postEmbedSnapshot = () => {
       try {
         const visible = visiblePageSnapshot();

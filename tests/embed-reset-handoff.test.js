@@ -19,7 +19,9 @@ const EMBED = span('    const syncSheetOf =', '    const paperPageElement =') +
   span('    const viewportCenter =', '    const postEmbedSnapshot =') +
   '\nthis.viewportCenter = viewportCenter; this.syncTopPage = syncTopPage; this.previewPainted = previewPainted;' +
   '\nthis.visiblePageSnapshot = visiblePageSnapshot; this.previewReady = previewReady; this.inViewport = inViewport;' +
-  '\nthis.outerSheetDecoded = outerSheetDecoded; this.holdsCentre = holdsCentre; this.holdsPoint = holdsPoint;';
+  '\nthis.outerSheetDecoded = outerSheetDecoded; this.holdsCentre = holdsCentre; this.holdsPoint = holdsPoint;' +
+  // (a page whose retained head and foot are still decoding: tests/retained-furniture.test.js)
+  '\nfunction awaitsRetainedFurniture() { return false; }';
 
 const PITCH = 820; // each sheet 800 high, 20 apart, 600 wide
 
@@ -141,6 +143,21 @@ test('the frame says whether the sheets it shows have paper on them', () => {
   shell.querySelectorAll = (selector) => (selector === 'img' ? [{ complete: true, naturalWidth: 600 }] : []);
   assert.equal(viewer.previewPainted(entry), true, 'a decoded canonical or Build image');
   assert.equal(viewer.previewPainted([]), false, 'nothing in sight is nothing painted');
+});
+
+test('a hidden shell with a head or foot staged on it is no paper to hand over to', () => {
+  // (the reopened book: the host's cover went at the switch and the sheet
+  // stayed white until its list came, about a second)
+  const viewer = outerViewer({ before: 0, afterFrom: 4, pages: 3, live: 3 });
+  const shell = viewer.pageDivs.get(2);
+  const entry = [[2, shell]];
+  shell.classList.add('awaiting-canonical');
+  shell.querySelector = (selector) => (selector === 'svg' ? {} : null);
+  assert.equal(viewer.previewPainted(entry), false);
+  assert.equal(viewer.previewReady(entry), false);
+  shell.classList.remove('awaiting-canonical');
+  assert.equal(viewer.previewPainted(entry), true, 'its list committed');
+  assert.equal(viewer.previewReady(entry), true);
 });
 
 test('paint is measured on the sheets in view: a Build sheet is no first live page', () => {

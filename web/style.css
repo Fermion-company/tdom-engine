@@ -483,6 +483,20 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
 }
 .page.is-final > svg,
 .page.is-final > .chunkwin { opacity: 0; }
+/* a page whose list does not describe its head or foot yet shows them from
+   the exact page it last had (app.js showRetainedFurniture) */
+.page.retained-slots:not(.is-final) > img.canon {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+  z-index: 5;
+  pointer-events: none;
+  user-select: none;
+  clip-path: var(--retained-slot-clip) !important;
+}
 /* a canonical page kept for its body with a head or foot that is no longer
    the page's: those slots are taken off the image, and the page's own layer
    shows there, above it (app.js showListSlots) */
