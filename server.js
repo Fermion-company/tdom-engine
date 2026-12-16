@@ -1565,6 +1565,13 @@ function acceptStreamEdit(body, res) {
   }
   if (Number.isFinite(Number(body.clientEditAtEpochMs))) stream.clientEditAtEpochMs = Number(body.clientEditAtEpochMs);
   const pending = stream.root.pending || stream.touched.size || stream.removed.size;
+  // What the host held back while this stream's open took over the last
+  // Build has waited through that open already (canonical.openingCatchup).
+  // The first request typed after the open ends the run of held ones.
+  if (stream.openedOnBuild != null) {
+    if (body.heldForOpen !== true) stream.openedOnBuild = null;
+    else if (pending) engine.canonical.grantOpeningCatchup(stream.openedOnBuild);
+  }
   if (pending) scheduleStreamBatch(stream);
   else if (stream.opening?.resident && !stream.scheduled) {
     // Even an empty edit can be the last mirrored edit. Queue its
@@ -4701,8 +4708,9 @@ const server = http.createServer(async (req, res) => {
             layoutSrcRev: engine.srcRev,
             report: { srcRev: lastReport?.srcRev },
           } : docPayload();
-          return JSON.stringify({ ...response, canonicalBuild: importStatus,
-            editStream: openEditStream(text, context.overlays) });
+          const editStreamId = openEditStream(text, context.overlays);
+          if (importStatus?.adopted) editStream.openedOnBuild = importStatus.id;
+          return JSON.stringify({ ...response, canonicalBuild: importStatus, editStream: editStreamId });
         }));
       } catch (error) {
         if (error?.code === 'OPEN_REQUEST_ID_CONFLICT') {

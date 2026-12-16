@@ -337,6 +337,17 @@ export class CanonicalRenderer {
     // broadcast because the viewer can escalate a soft demand only after
     // observing those newly landed canonical pixels.
     this.coldBaselineCatchup = null; // {baselineId, rev, inputEpoch, source}
+    // A document reopened onto the Build of its last session took that
+    // Build's duration as the cost of a compile which never ran here, and
+    // "now" as its end. What was typed while it opened then waited the idle
+    // window and the cost cooldown of that phantom compile before its first
+    // paper started: 23 s on a 196-page book, 12 to 16 s later than the open
+    // which compiles the typed text itself (tex64-internal #152). The first
+    // pending job behind such an open starts within openingCatchupMs of its
+    // first reservation, once. Every other gate of #drain still applies.
+    this.openingCatchup = null; // {baselineId, inputEpoch, since}
+    this.openingCatchupSpent = null; // the generation whose allowance was used
+    this.openingCatchupMs = Number(process.env.TDOM_CANON_OPEN_CATCHUP ?? 5000);
     this.idSeq = 0;
     this.last = null; // last GOOD compile: {id, rev, srcHash, pdf, pageCount, paper, passes, ms}
     this.lastError = null; // {rev, message}
@@ -987,6 +998,7 @@ export class CanonicalRenderer {
   #registerGeneration(generation, { promote = true } = {}) {
     if (this.coldBaselineCatchup &&
         generation.id !== this.coldBaselineCatchup.baselineId) this.coldBaselineCatchup = null;
+    if (this.openingCatchup && generation.id !== this.openingCatchup.baselineId) this.openingCatchup = null;
     this.generations.set(generation.id, generation);
     // An export snapshot that a rebind overtook is retained for its caller
     // but never promoted: canonical must not move to an older revision.
@@ -1638,7 +1650,11 @@ export class CanonicalRenderer {
     // child file restored to its compiled bytes): the last generation is the
     // exact compile of this revision and is rebound to it right here, so the
     // edit response and the next anchor see canonical.rev === srcRev.
-    if (!this.buildLease && this.#reconcile(source, rev)) return;
+    if (!this.buildLease && this.#reconcile(source, rev)) {
+      // What was typed during the open cancelled out: nothing to catch up.
+      this.openingCatchup = null;
+      return;
+    }
     // engine.open() schedules the opened source before its boot walk, and the
     // walk ends by scheduling the same revision again. That second call must
     // neither queue a second compile of the same bytes behind the running
@@ -1674,6 +1690,11 @@ export class CanonicalRenderer {
     if (this.coldBaselineCatchup && !this.#hasColdBaselineCatchup(this.pendingJob)) {
       this.coldBaselineCatchup = null;
     }
+    // The allowance runs from this first reservation; later edits join the
+    // same pending job and never restart it.
+    const opening = this.#openingCatchupFor(this.pendingJob);
+    if (opening) opening.since ??= now;
+    else this.openingCatchup = null;
     if (!this.#hasDisplayDemand(this.pendingJob)) this.displayDemand = null;
     // Authority re-arms the idle gate, but never the oldest edit's deadline.
     // When canonical is the display, re-arming on every keystroke starved it:
@@ -1789,6 +1810,29 @@ export class CanonicalRenderer {
       job.rev === credit.rev && job.inputEpoch === credit.inputEpoch && job.source === credit.source);
   }
 
+  #openingCatchupFor(job) {
+    const credit = this.openingCatchup;
+    return job && credit && this.last?.id === credit.baselineId && this.inputEpoch === credit.inputEpoch &&
+      job.inputEpoch === credit.inputEpoch ? credit : null;
+  }
+
+  /**
+   * The host held edits back while the document opened onto `baselineId`, a
+   * Build generation adopted by that open, and the edit path has now accepted
+   * them. Their first compile may start within openingCatchupMs of its
+   * reservation (delayFor). Granted once per adopted generation; it ends with
+   * that compile's start, a newer generation, changed inputs, a reset, or the
+   * edits cancelling out. It starts nothing by itself.
+   */
+  grantOpeningCatchup(baselineId) {
+    if (this.disposed || this.resetting || !(this.openingCatchupMs >= 0) || !this.last ||
+        this.last.id !== baselineId || !this.last.importedBuildProfile ||
+        this.openingCatchupSpent === baselineId) return false;
+    if (this.openingCatchup?.baselineId === baselineId) return true;
+    this.openingCatchup = { baselineId, inputEpoch: this.inputEpoch, since: null };
+    return true;
+  }
+
   #clearDisplayDemand(job) {
     if (this.#hasDisplayDemand(job)) this.displayDemand = null;
     if (this.lastDisplayDemandRev === job.rev && this.displayDemandInputEpoch === job.inputEpoch) {
@@ -1882,7 +1926,11 @@ export class CanonicalRenderer {
     if (!this.last?.ms) return Math.max(0, Math.min(this.debounceMs - elapsed, stale)); // fast first baseline
     if (failedBehind) return Math.max(0, Math.min(this.idleMs - elapsed, stale));
     const cooldown = Math.min(this.typesetEstimateMs() * this.cooldownFactor, this.cooldownCapMs);
-    return Math.max(0, Math.min(this.idleMs - elapsed, stale), cooldown - since);
+    const wait = Math.max(0, Math.min(this.idleMs - elapsed, stale), cooldown - since);
+    // (what was typed while the document opened onto its last Build)
+    const opening = this.#openingCatchupFor(job);
+    if (!opening || opening.since === null) return wait;
+    return Math.min(wait, Math.max(0, opening.since + this.openingCatchupMs - now));
   }
 
   /**
@@ -2010,6 +2058,10 @@ export class CanonicalRenderer {
       }
     }
     if (this.#hasColdBaselineCatchup(job)) this.coldBaselineCatchup = null;
+    if (this.openingCatchup) {
+      this.openingCatchupSpent = this.openingCatchup.baselineId;
+      this.openingCatchup = null;
+    }
     this.pendingJob = null;
     if (this.#generationCurrent(this.last, job.source)) {
       // the newest source is already compiled (an export ran it, or the
@@ -3520,6 +3572,7 @@ export class CanonicalRenderer {
       this.inputInvalidations.delete(this.inputInvalidations.keys().next().value);
     }
     this.coldBaselineCatchup = null;
+    this.openingCatchup = null;
     this.displayDemand = null;
     this.activeDisplayDemandIds.clear();
     this.residentImpossibleDemandIds.clear();
@@ -3543,6 +3596,7 @@ export class CanonicalRenderer {
     this.timerDueAt = 0;
     this.pendingJob = null;
     this.coldBaselineCatchup = null;
+    this.openingCatchup = null;
     this.displayDemand = null;
     this.displayDemandEpoch = null;
     this.lastDisplayDemandRev = -1;
@@ -3602,6 +3656,7 @@ export class CanonicalRenderer {
     this.timerDueAt = 0;
     this.pendingJob = null;
     this.coldBaselineCatchup = null;
+    this.openingCatchup = null;
     this.displayDemand = null;
     this.displayDemandEpoch = null;
     this.lastDisplayDemandRev = -1;
