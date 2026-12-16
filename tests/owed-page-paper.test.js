@@ -424,6 +424,38 @@ test('a carried list offscreen keeps its old ink only until the group switches',
   assert.deepEqual(v.front(5), [11, 12]);
 });
 
+test('a deletion before the pasted tail arrives cannot leave deleted text after a failed build', () => {
+  const v = reflow(pairs, { height: 3260 });
+  const inserted = Array.from({ length: 6 }, (_, i) => [17 + i, 8]);
+  const pasted = [...pairs.slice(0, 8), ...inserted, ...pairs.slice(8)];
+  v.send(pasted, [5, 6, 7, 8]);
+  assert.equal(v.pageTopologyCount, 14);
+  assert.equal(v.pageDivs.size, 8);
+  Object.assign(v.canonical, { error: 'failed', errorRev: v.appliedSrcRev });
+  v.appliedSrcRev++;
+
+  // The retracted tail was never mounted. Only the edit group links
+  // sheet 2's deleted paragraphs to the sheets that can switch first.
+  const after = pasted.slice(5);
+  const lists = sheets(after);
+  lists[1].commands.push({ op: 'pending-exact', src: 'b8' });
+  const patches = [1, 2, 3, 4, 12].map(n => ({ type: 'replace-page', displayList: lists[n - 1] }));
+  patches.push({ type: 'remove-pages', from: 13 });
+  const removed = new Set(pasted.slice(0, 5).map(([id]) => 'b' + id));
+  v.stageProvisionalPatches(patches, true, lists.length, removed, 3);
+  v.advance(0);
+  assert.equal(v.pageTopologyCount, 12);
+  assert.equal(v.provisionalRemovedPages.size, 0);
+  v.advance(300);
+  v.send(after, [9, 10, 11]);
+  assert.deepEqual(v.front(1), [6, 7]);
+  assert.deepEqual(v.front(2), []);
+  v.advance(120000);
+  assert.deepEqual(v.front(2), []);
+  v.send(after, [2]);
+  assert.deepEqual(v.front(2), [8]);
+});
+
 test('a failed build warms the destination before the held source, once each', () => {
   const v = reflow(pairs, { height: 2440 });
   const after = [...pairs.slice(2), [17, 4], [18, 4], [19, 8]];

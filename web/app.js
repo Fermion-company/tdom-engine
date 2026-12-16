@@ -1443,8 +1443,13 @@ function tryCommitProvisionalStages() {
     // A late last sheet alone doesn't end an insertion's visible wait.
     for (const [n] of provisionalStages) {
       const div = pageDivs.get(n);
-      if (div?.heldBody && (provisionalRemovedPages.size || !sight.has(n) ||
-          committing.some(stage => !paperOfAnotherPage(div[div.heldBody], stage.dl)))) releaseHeldBody(div);
+      if (!div?.heldBody) continue;
+      // A removed paragraph has no destination to match. Once another
+      // sheet of its edit switches, the old copy must go with it.
+      const edit = pageEditGroup.get(n);
+      if (provisionalRemovedPages.size || !sight.has(n) ||
+          committing.some(stage => (edit !== undefined && pageEditGroup.get(stage.dl.page) === edit) ||
+            !paperOfAnotherPage(div[div.heldBody], stage.dl))) releaseHeldBody(div);
     }
   }
   for (const stage of committing) {
