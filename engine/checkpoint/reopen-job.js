@@ -1,15 +1,9 @@
-import { restoredJobs } from './reopen-run.js';
+import { replayAhead, restoredJobs } from './reopen-run.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
-import { paragraphEdits, locateParagraph, paragraphRisk } from './reopen-paragraph.js';
-
-function jobBody(p, text) {
-  const sp = n => Math.round(n * 65781.76) + 'sp';
-  return Buffer.from(['\\hsize=' + sp(p.width) + '\\linewidth=\\hsize\\parindent=' + sp(p.indent) +
-    '\\relax', text].join('\n'));
-}
+import { paragraphEdits, locateParagraph } from './reopen-paragraph.js';
 
 // A detached JOB never consumes checkpoint zero, gets no continuation and
 // cannot preempt the walk. The only shared state is the daemon reply table.
@@ -66,11 +60,13 @@ async function draw(workerData, signal) {
   }
 }
 
-export async function typesetReopen(engine, previous, request) {
-  const { signal, current, rev, page, entry, edits, sheets, size, budget, decline, saved } = request;
+// The checkpoint the opening document's blocks are typeset from, once the
+// new root stands. Everything made for the open is made while `owned()`:
+// this open, this root.
+async function openingRoot(engine, previous, { signal, current, rev, importLease }) {
   const started = performance.now();
   const live = () => !engine.closed && !signal.aborted && current() &&
-    (!engine.canonical.buildLease || engine.canonical.buildLease === request.importLease);
+    (!engine.canonical.buildLease || engine.canonical.buildLease === importLease);
   let root;
   while (live() && performance.now() - started < 15000) {
     const ck = engine.checkpoints.get(0);
@@ -81,56 +77,58 @@ export async function typesetReopen(engine, previous, request) {
     await delay(20, null, { signal });
   }
   const owned = () => live() && engine.opening?.rev === rev && engine.checkpoints.get(0) === root;
-  if (!root || !owned() || engine.mode !== 'structured' || engine.previewPolicy !== 'structured') return decline('checkpoint');
+  if (!root || !owned() || engine.mode !== 'structured' || engine.previewPolicy !== 'structured') return null;
+  return { root, owned };
+}
+
+// A deferred import holds its own lease until /open returns. Waiting
+// for it would make the preview wait for the full document. The server
+// passes only the exact lease it verified for this reset.
+async function claimed(engine, run) {
+  const claim = { kind: 'reopen', startedAt: Date.now() };
+  engine.buildLeasePreviewJobs.add(claim);
+  try {
+    return await run();
+  } finally {
+    engine.buildLeasePreviewJobs.delete(claim);
+  }
+}
+
+// Before a keystroke: a child led in front of the caret's block.
+export async function skimReopen(engine, previous, request) {
+  const { signal, replay, offset } = request;
+  const opening = await openingRoot(engine, previous, request).catch(() => null);
+  if (!opening) return null;
+  return claimed(engine, () => replayAhead(engine, opening.root, replay, offset, signal, opening.owned));
+}
+
+// The paragraphs of one page that were typed in, each typeset twice in the
+// state the record leads to: as the paper has it, and as it reads now. The
+// first must be the paper's own ink, glyph for glyph, for the second to be
+// shown in its place (reopen-outlines.js).
+export async function typesetReopen(engine, previous, request) {
+  const { signal, page, entry, edits, sheets, size, budget, decline, saved, replay } = request;
+  if (!saved || !replay) return decline('state');
+  const opening = await openingRoot(engine, previous, request).catch(() => null);
+  if (!opening) return decline('checkpoint');
+  const { root, owned } = opening;
   const group = paragraphEdits(edits, sheets, page, budget);
   if (!group) return decline('paragraph');
   const paragraphs = [];
   for (const edit of group) {
-    const reason = !saved && paragraphRisk(edit);
-    if (reason) return decline(reason);
-    const p = locateParagraph(edit, sheets, page, entry.tsv, engine.geometry, size, !!saved);
+    const p = locateParagraph(edit, sheets, page, entry.tsv, engine.geometry, size, true);
     if (!p) return decline('location');
     paragraphs.push(p);
   }
-  // A deferred import holds its own lease until /open returns. Waiting
-  // for it would make the preview wait for the full document. The server
-  // passes only the exact lease it verified for this reset.
-  const claim = { kind: 'reopen', startedAt: Date.now() };
-  engine.buildLeasePreviewJobs.add(claim);
-  try {
-    if (saved) {
-      try {
-        const blocks = await restoredJobs(engine, root, saved, paragraphs, signal, owned, paragraphJob);
-        if (!owned()) return decline('superseded');
-        const result = await draw({ blocks, image: entry.image, budget }, signal);
-        return owned() && result?.rows || decline(result?.reason ?? 'worker');
-      } catch (err) {
-        return decline(/^(?:seed|readback|input|prefix|state|entry|lineage|boundary|range|job|expired|superseded)$/.test(err.message)
-          ? err.message : 'replay');
-      }
+  return claimed(engine, async () => {
+    try {
+      const blocks = await restoredJobs(engine, root, replay, paragraphs, signal, owned, paragraphJob);
+      if (!owned()) return decline('superseded');
+      const result = await draw({ blocks, image: entry.image, budget }, signal);
+      return owned() && result?.rows || decline(result?.reason ?? 'worker');
+    } catch (err) {
+      return decline(/^(?:input|prefix|state|incomplete|environment|lineage|boundary|range|job|expired|superseded)$/.test(err.message)
+        ? err.message : 'replay');
     }
-    const blocks = [];
-    let remaining = budget / 8;
-    for (const p of paragraphs) {
-      const results = [];
-      for (const text of [p.line, p.now]) {
-        if (!owned()) return decline('superseded');
-        const g = await paragraphJob(engine, root, jobBody(p, text), signal);
-        if (!g || g.closure !== 'native' || g.gfx || g.tdomTate || g.tdomOpenEnv || g.tdomGroupDelta ||
-            g.floats?.length || !g.items?.length || g.items.some(item => !['box','glue','kern','pen'].includes(item.k))) {
-          return decline('job');
-        }
-        remaining -= JSON.stringify(g).length * 2;
-        if (remaining < 0) return decline('budget');
-        results.push(g);
-      }
-      blocks.push({p, results});
-    }
-    if (!owned()) return decline('superseded');
-    const result = await draw({ blocks, image: entry.image, budget }, signal);
-    if (!owned()) return decline('superseded');
-    return result?.rows ?? decline(result?.reason ?? 'worker');
-  } finally {
-    engine.buildLeasePreviewJobs.delete(claim);
-  }
+  });
 }

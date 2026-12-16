@@ -66,6 +66,7 @@ import {
 import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
+import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
 import { eventBacklog, EVENT_RETRY_MS } from './engine/event-backlog.js';
@@ -468,6 +469,12 @@ const sample = readFileSync(path.join(ROOT, 'samples', sampleFile), 'utf8');
 // A host that requests the opening mirror supplies its own document.
 const openingMirror = process.env.TDOM_REOPEN_PREVIEW === '1' && engine.coldPreviewEnabled;
 let reopening = null;
+// What is kept for the next session lies in the work directory this server
+// was given, not in the one a second instance is moved to (claimWorkDir):
+// that one goes with its process.
+const keptHome = path.isAbsolute(workDirName) ? workDirName : path.join(ROOT, workDirName);
+const keeper = openingMirror
+  ? new ReopenKeeper({ snapshot: () => engine.reopenSnapshot(), work: keptHome }) : null;
 let lastReport = openingMirror ? null : await engine.open(sample);
 // Last browser-side atomic presentation certificate.  This is diagnostics,
 // not authority: the renderer reports it only after every visible page in a
@@ -2147,6 +2154,8 @@ function broadcastAtLists({ pieces, lists }, before = '', after = '') {
   return { plain, bytes };
 }
 function broadcast(payload) {
+  // (the paper kept for the next session follows what the viewers are told)
+  if (payload.kind === 'update') keeper?.touch();
   const event = { documentEpoch, ...payload };
   const cut = cutAtLists(event);
   if (cut) broadcastAtLists(cut);
@@ -2200,7 +2209,10 @@ engine.onDocumentResetComplete = ({ report, error } = {}) => {
   completeDocumentReset();
 };
 
-engine.onOpeningSettled = () => broadcast({ kind: 'opening-settled', srcRev: engine.srcRev });
+engine.onOpeningSettled = () => {
+  keeper?.touch();
+  broadcast({ kind: 'opening-settled', srcRev: engine.srcRev });
+};
 
 // async patches (TikZ renders, late chain discoveries) from the checkpoint engine
 engine.onAsyncPatches = (partial) => {
@@ -2369,6 +2381,7 @@ engine.onCanonical = (info) => {
   if (terminalAnchorLineage && info.id !== terminalAnchorLineage.baseGeneration) {
     terminalAnchorLineage = null;
   }
+  if (!info.error) keeper?.touch();
   broadcast({ kind: 'canonical', canonical: info, mode: engine.mode });
   if (anchorFocus && !info.error && info.rev === engine.srcRev) {
     try { prefetchWarmAnchorProof(anchorFocus.offset, anchorFocus.filePath); } catch { /* best effort */ }
@@ -3444,7 +3457,7 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
         boot: BOOT_ID,
         port: PORT,
-        ...(openingMirror ? { reopenPreview: 2, reopenState: 1, reopenOutcome: reopening?.outcome } : {}),
+        ...(openingMirror ? { reopenPreview: 2, reopenState: 2, reopenOutcome: reopening?.outcome } : {}),
         busy: engineBusy > 0 || furniturePending,
         queued: engineBusy,
         busyMs: engineBusy > 0 ? Date.now() - engineBusySince : 0,
@@ -4592,13 +4605,14 @@ const server = http.createServer(async (req, res) => {
           editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
-          if (openingMirror && body.reopenState === 1 && compactResponse && projectRoot && !context.overlays.size &&
+          if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot && !context.overlays.size &&
               typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
             const previousRoot = engine.checkpoints?.get(0);
             const importLease = requestedImport && engine.canonical.buildLease;
             owner = reopening = new ReopenSession({ savedOnly: true, base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
-              file: filePath, cwd: docDir, work: engine.workDir, publish: broadcast,
-              typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot) });
+              file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
+              typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),
+              ahead: request => engine.skimReopen({ ...request, importLease }, previousRoot) });
           }
           await engine.setDocumentContext({
             docDir: context.docDir,
@@ -4754,6 +4768,12 @@ async function shutdown(signal) {
   }, 5000);
   watchdog.unref?.();
   try {
+    // (a paper that settled a moment ago is still kept: closed right after
+    // the last key, the document opens next time on what was on screen)
+    if (keeper) {
+      await Promise.race([keeper.run(), new Promise(resolve => setTimeout(resolve, 1500).unref())]);
+      keeper.close();
+    }
     closeBibliographyWatchers();
     activeProject.preambleInputs?.close();
     if (engine.close) await engine.close();

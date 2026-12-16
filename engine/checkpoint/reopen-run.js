@@ -1,19 +1,33 @@
 import { randomUUID } from 'node:crypto';
+import { totalmem } from 'node:os';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
 import { digest } from './reopen-state.js';
+import { jobBodyOf } from './reopen-record.js';
 
 let ticket = -2;
+const STEP_MS = 2500;
+// A replay that has not reached its block by now is given up for this text;
+// the ordinary open, which typesets the same blocks, is not far behind it.
+const REPLAY_MS = Number(process.env.TDOM_REOPEN_REPLAY_MS) > 0 ? Number(process.env.TDOM_REOPEN_REPLAY_MS) : 15000;
+// How many children one open may leave parked along the record: by the
+// machine's memory (a parked child shares its pages with the one it was
+// forked from until either writes them).
+const PARKED = Math.max(2, Math.min(12, Math.floor(totalmem() / 2 ** 31)));
+// A run leaves a child parked at these distances before its end: a paragraph
+// a little above the one typed in is then a short run away, not the whole
+// way from the top.
+const MARK_BACK = [16, 64, 256, 1024];
 
 // STEP advances just this disposable child. No ordinary checkpoint key
 // or chain lock is used. The parent is never a target of cancellation.
-async function next(engine, peer, fork, payload, restore, signal, remaining) {
+async function next(engine, peer, fork, payload, signal, remaining) {
   const id = 'reopen-' + randomUUID(), slot = ticket--;
   const galley = 'galley:' + id, continuation = 'opening:' + slot;
   const waiters = engine.waiters, children = engine.renderPids ??= new Map();
   const cancel = () => {
     for (const key of [galley, continuation]) rejectWaiter(waiters, key, new Error('expired'));
   };
-  const timeout = Math.min(2500, remaining);
+  const timeout = Math.min(STEP_MS, remaining);
   if (signal.aborted || timeout <= 0) throw new Error('expired');
   children.set(id, 0);
   const result = Promise.all([
@@ -25,11 +39,11 @@ async function next(engine, peer, fork, payload, restore, signal, remaining) {
   ]);
   signal.addEventListener('abort', cancel, { once: true });
   try {
-    peer.send((fork ? 'JOB ' : 'STEP ') + id + ' ' + slot + ' ' + payload.length + ' - B 0' + (restore ? ' P' : '') + '\n');
+    peer.send((fork ? 'JOB ' : 'STEP ') + id + ' ' + slot + ' ' + payload.length + ' - B 0 S\n');
     peer.sendRaw(payload);
     const [g, child] = await result;
     if (fork ? child === peer : child !== peer) throw new Error('lineage');
-    if (g.had_error || g.error || signal.aborted) {
+    if (g.had_error || g.error || g.closure === 'error' || signal.aborted) {
       child.send('DIE\n');
       throw new Error('prefix');
     }
@@ -54,60 +68,186 @@ async function next(engine, peer, fork, payload, restore, signal, remaining) {
   }
 }
 
-function prefix(saved, i, text) {
-  const { source, job, pre } = saved.jobs[i];
-  const b = saved.blocks[i];
-  const original = pre.replace('[BLOCK]', () => b.text);
-  if (digest(b.text) !== source || digest(original) !== job) throw new Error('input');
-  if (text == null) return original;
-  if (!pre.includes('[BLOCK]')) throw new Error('state');
-  return pre.replace('[BLOCK]', () => text);
+// What the record sent TeX for block `i`, and what it would have sent for
+// another text of that block. A body is used only when it is, byte for byte,
+// the one the record was made from.
+export function recordedBody(saved, i, text = null) {
+  const job = saved.jobs[i];
+  if (!job) throw new Error('incomplete');
+  if (job.raw != null) {
+    if (text != null) throw new Error('state');
+    if (!job.checked && digest(job.raw) !== job.job) throw new Error('input');
+    job.checked = true;
+    return job.raw;
+  }
+  const own = recordedText(saved, i);
+  if (!job.checked && (digest(own) !== job.source || digest(jobBodyOf(job.pre, own, job.post)) !== job.job)) {
+    throw new Error('input');
+  }
+  job.checked = true;
+  return jobBodyOf(job.pre, text ?? own, job.post);
 }
 
-export async function restoredJobs(engine, root, saved, paragraphs, signal, current, job) {
-  const started = performance.now();
-  const locate = p => saved.blocks.findIndex(b => b.start <= p.offset && p.offset + p.line.length <= b.end);
-  const targets = paragraphs.map(locate);
-  const point = saved.points.findLast(p => p.start <= targets[0]);
-  if (!point || targets.some(i => i < point.start || i >= point.end)) throw new Error('boundary');
-  const first = point.base;
-  const indices = [];
-  for (let i = 0; i < first; i++) indices.push(i);
-  for (let i = point.start; i <= targets.at(-1); i++) indices.push(i);
-  let peer = root, cursor = 0;
-  const blocks = [];
-  try {
-    for (const i of indices) {
-      if (!current()) throw new Error('superseded');
-      let input = prefix(saved, i);
-      if (i === point.start) {
-        const values = point.delta;
-        input = point.seed + ' ' + Buffer.byteLength(values) + '\n' + values + input;
-      }
-      if (i === targets[cursor]) {
-        if (i === point.start) throw new Error('entry');
-        const p = paragraphs[cursor++];
-        const block = saved.blocks[i];
-        if (block.text.trim() !== p.line.trim() || !block.text.includes(p.line)) throw new Error('range');
-        const text = block.text.replace(p.line, () => p.now);
-        const results = [];
-        for (const raw of [input, prefix(saved, i, text)]) {
-          if (!current()) throw new Error('superseded');
-          const g = await job(engine, peer, Buffer.from(raw), signal);
-          if (g?.closure !== 'native' || g.gfx || g.tdomTate || g.tdomOpenEnv || g.tdomGroupDelta ||
-              g.floats?.length || !g.items?.length || g.items.some(it => !['box','glue','pen','kern'].includes(it.k))) {
-            throw new Error('job');
-          }
-          results.push(g);
-        }
-        blocks.push({ p, results });
-        if (cursor === targets.length) return blocks;
-      }
-      peer = await next(engine, peer, peer === root, Buffer.from(input), i === point.start, signal,
-        2500 - (performance.now() - started));
-    }
-    throw new Error('incomplete');
-  } finally {
-    if (peer !== root) peer.send('DIE\n');
+export function recordedText(saved, i) {
+  const job = saved.jobs[i];
+  const text = job?.raw == null ? saved.files[job?.file]?.text : null;
+  if (typeof text !== 'string') throw new Error('state');
+  return text.slice(job.start, job.end);
+}
+
+// The disposable children of one open: each a descendant of checkpoint zero
+// that the record's bodies have advanced to stand in front of one block.
+// The first keystroke in a paragraph pays for the blocks between the nearest
+// of them and that paragraph; the next ones find a child already there. A
+// child is forked from, never moved, once it stands where it was asked for:
+// typing returns to where it has been.
+export class ReopenReplay {
+  constructor(saved, limit = PARKED) {
+    this.saved = saved;
+    this.limit = Math.max(1, limit);
+    this.root = null;
+    this.parked = [];
+    this.queue = Promise.resolve();
+    this.wanted = 0;
+    this.clock = 0;
+    this.ms = 0;
+    this.steps = 0;
   }
+
+  drop() {
+    for (const entry of this.parked) entry.peer.send('DIE\n');
+    this.parked = [];
+    this.root = null;
+  }
+
+  #release(entry) {
+    const i = this.parked.indexOf(entry);
+    if (i < 0) return;
+    this.parked.splice(i, 1);
+    entry.peer.send('DIE\n');
+  }
+
+  // The least recently used go first.
+  #trim(keep) {
+    while (this.parked.length > this.limit) {
+      let oldest = null;
+      for (const entry of this.parked) if (entry !== keep && (!oldest || entry.used < oldest.used)) oldest = entry;
+      if (!oldest) return;
+      this.#release(oldest);
+    }
+  }
+
+  // One use of the children at a time: a request waits for the one before
+  // it. `ahead`: a run that only goes in front of the typing, and stops
+  // where it is when a request waits (`yields`).
+  exclusive(fn, ahead = false) {
+    if (!ahead) this.wanted++;
+    const run = this.queue.then(fn);
+    this.queue = run.then(() => {}, () => {});
+    return ahead ? run : run.finally(() => { this.wanted--; });
+  }
+
+  get yields() {
+    return this.wanted > 0;
+  }
+
+  // Where the children stand (for tests and traces).
+  get places() {
+    return this.parked.map(entry => entry.at).sort((a, b) => a - b);
+  }
+
+  // A child in front of block `target` (inside `exclusive`).
+  async reach(engine, root, target, signal, current) {
+    if (this.root !== root) {
+      this.drop();
+      this.root = root;
+    }
+    let from = null;
+    for (const entry of this.parked) if (entry.at <= target && (!from || entry.at > from.at)) from = entry;
+    if (from) from.used = ++this.clock;
+    // (the first block is typeset in the root itself, which nothing advances)
+    if ((from?.at ?? 0) === target) return from?.peer ?? root;
+    const started = performance.now();
+    const marks = new Set(MARK_BACK.map(back => target - back).filter(at => at > (from?.at ?? 0)));
+    let at = from?.at ?? 0, peer = from?.peer ?? root, own = null;
+    try {
+      while (at < target) {
+        if (!current()) throw new Error('superseded');
+        const body = Buffer.from(recordedBody(this.saved, at));
+        // The state a run starts from, and a mark on its way, stay where
+        // they are: the run goes on in a fork of them.
+        const fork = !own || marks.has(at);
+        let child;
+        try {
+          child = await next(engine, peer, fork, body, signal, REPLAY_MS - (performance.now() - started));
+        } catch (err) {
+          // (a step that did not answer leaves its child in no known state)
+          if (!fork) this.#release(own);
+          throw err;
+        }
+        at++;
+        this.steps++;
+        if (fork) {
+          own = { at, peer: child, used: ++this.clock };
+          this.parked.push(own);
+          this.#trim(own);
+        } else own.at = at;
+        peer = child;
+      }
+    } finally {
+      this.ms += performance.now() - started;
+    }
+    own.used = ++this.clock;
+    return peer;
+  }
+}
+
+const plain = g => g?.closure === 'native' && !g.gfx && !g.tdomTate && !g.tdomOpenEnv && !g.tdomGroupDelta &&
+  !g.floats?.length && g.items?.length && g.items.every(it => ['box', 'glue', 'pen', 'kern'].includes(it.k));
+
+// Each paragraph as the record's own text of it and as the text typed since,
+// both typeset in the state the record's bodies lead to.
+export async function restoredJobs(engine, root, replay, paragraphs, signal, current, job) {
+  const { saved } = replay;
+  const located = paragraphs.map(p => ({ p, at: saved.jobs.findIndex(j => j && j.raw == null &&
+    j.file === (p.file ?? 0) && j.start <= p.offset && p.offset + p.line.length <= j.end) }))
+    .sort((a, b) => a.at - b.at);
+  if (located.some(({ at }, n) => at < 0 || n && at === located[n - 1].at)) throw new Error('boundary');
+  return replay.exclusive(() => restoredBlocks(engine, root, replay, located, signal, current, job));
+}
+
+async function restoredBlocks(engine, root, replay, located, signal, current, job) {
+  const { saved } = replay;
+  const blocks = [];
+  for (const { p, at } of located) {
+    const peer = await replay.reach(engine, root, at, signal, current);
+    const own = recordedText(saved, at);
+    if (own.trim() !== p.line.trim() || !own.includes(p.line)) throw new Error('range');
+    const results = [];
+    for (const raw of [recordedBody(saved, at), recordedBody(saved, at, own.replace(p.line, () => p.now))]) {
+      if (!current()) throw new Error('superseded');
+      const g = await job(engine, peer, Buffer.from(raw), signal);
+      if (!plain(g)) throw new Error('job');
+      // (a paper of another TeX is not this one's to patch)
+      if (saved.env?.backend && JSON.stringify(g.backend) !== JSON.stringify(saved.env.backend)) throw new Error('environment');
+      results.push(g);
+    }
+    blocks.push({ p, results });
+  }
+  return blocks;
+}
+
+// Before anything is typed: a child in front of the block the caret is in
+// (source offset `offset` of the record's root text), so that the first
+// keystroke there finds it. It gives way to any request (`ahead`).
+export function replayAhead(engine, root, replay, offset, signal, current) {
+  const jobs = replay.saved.jobs;
+  let target = -1;
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i];
+    if (job.raw == null && job.file === 0 && job.start <= offset) target = i;
+  }
+  if (target < 1) return Promise.resolve(null);
+  return replay.exclusive(() => replay.reach(engine, root, target, signal, () => !replay.yields && current()), true)
+    .then(() => target);
 }

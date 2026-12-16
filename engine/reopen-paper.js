@@ -80,16 +80,21 @@ export async function readSheets(input, file, source, cwd = path.dirname(file), 
   }
 }
 
+// `proof.home`: where the paper's files are kept when not in the project
+// (the engine's own copy). `proof.sync`: the names its source map calls the
+// root file and the compile's directory by, when not the project's.
 export async function reopenPaper(work, file, proof, cwd, signal, render = run) {
   const source = proof?.source;
   if (typeof source !== 'string' || sha(source) !== proof.rootHash ||
       !/\.tex$/i.test(file) || !isPathInside(cwd, file)) return null;
   const pdf = path.join(work, 'reopen-' + randomUUID() + '.pdf');
   const trace = pdf + '.synctex.gz';
+  const home = proof.home ?? cwd;
+  const syncFile = proof.sync?.file ?? file, syncDir = proof.sync?.cwd ?? cwd;
   let keepTrace = false;
   try {
-    await snapshot(cwd, proof.pdf, pdf, signal);
-    await snapshot(cwd, proof.synctex, trace, signal);
+    await snapshot(home, proof.pdf, pdf, signal);
+    await snapshot(home, proof.synctex, trace, signal);
     const limit = Math.max(1, Math.floor(budget / 8192));
     const { stdout } = await render('pdfinfo', ['-f', '1', '-l', String(limit), pdf],
       { signal, timeout: 5000, maxBuffer: Math.floor(budget / 16) });
@@ -107,10 +112,10 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
       keepTrace = true;
       const paper = new ReopenPaper({ source, pdf, papers, pageCount, signal, render });
       paper.trace = trace;
-      paper.lookup = select => readSheets(createReadStream(trace, { signal }), file, source, cwd, select);
+      paper.lookup = select => readSheets(createReadStream(trace, { signal }), syncFile, source, syncDir, select);
       return paper;
     }
-    const sheets = await readSheets(createReadStream(trace, { signal }), file, source, cwd);
+    const sheets = await readSheets(createReadStream(trace, { signal }), syncFile, source, syncDir);
     if (!sheets || signal.aborted) throw new Error('unavailable source map');
     return new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
   } catch {
@@ -130,6 +135,7 @@ export class ReopenPaper {
 
   close() {
     this.closed = true;
+    this.replay?.drop();
     this.pages.clear();
     this.sheets = null;
     this.source = '';
@@ -192,7 +198,7 @@ export class ReopenPaper {
     for (const [page, edits] of [...byPage].sort(([a], [b]) => a - b)) {
       const entry = await this.page(page);
       if (!entry || this.seq !== seq || this.closed) return null;
-      const rows = await typeset({ page, saved: this.saved, size: this.papers[page - 1], entry, edits, sheets, budget,
+      const rows = await typeset({ page, saved: this.saved, replay: this.replay, size: this.papers[page - 1], entry, edits, sheets, budget,
         signal: this.signal, current: () => !this.closed && this.seq === seq });
       if (this.closed || this.seq !== seq) return null;
       if (!rows) return null;

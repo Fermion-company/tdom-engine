@@ -1,125 +1,450 @@
 import { test } from 'node:test';
-import { restoredInkFits } from "../engine/checkpoint/reopen-paragraph.js";
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, symlink, mkdir, readdir, utimes, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
-import { decodeState, digest, publishState, readState } from '../engine/checkpoint/reopen-state.js';
+import { gzipSync } from 'node:zlib';
+import { restoredInkFits } from '../engine/checkpoint/reopen-paragraph.js';
+import { decodeState, digest, keepState, readKept, stateHome, stateSlot } from '../engine/checkpoint/reopen-state.js';
+import { ReopenRecord, jobBodyOf, reopenSnapshot, TOOL } from '../engine/checkpoint/reopen-record.js';
+import { ReopenReplay, recordedBody, replayAhead, restoredJobs } from '../engine/checkpoint/reopen-run.js';
+import { ReopenKeeper } from '../engine/reopen-keep.js';
 import { changedLines } from '../engine/reopen-preview.js';
 import { ReopenSession } from '../engine/reopen-session.js';
 import { handlePeerMessage } from '../engine/checkpoint/peer-message.js';
-import { restoredJobs } from '../engine/checkpoint/reopen-run.js';
 import { fulfillWaiter } from '../engine/checkpoint/waiters.js';
 
 const source = '\\begin{document}\n\nHello \\ref{fig:a}.\n\n\\end{document}';
-const proof = {source,rootHash:digest(source),pdf:{sha256:digest('pdf')},synctex:{sha256:digest('trace')}};
 
 async function fixture(t) {
-  const {realpath} = await import('node:fs/promises');
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'point-')));
-  const key = randomBytes(32);
-  const file = path.join(root,'sample.tex');
-  const input = path.join(root,'input');
-  const keyFile = path.join(root,'key');
-  const prev = process.env.TDOM_REOPEN_STATE_KEY_FILE;
-  t.after(async () => {
-    if (prev === undefined) delete process.env.TDOM_REOPEN_STATE_KEY_FILE;
-    else process.env.TDOM_REOPEN_STATE_KEY_FILE = prev;
-    await rm(root, {recursive:true, force:true});
-  });
-  process.env.TDOM_REOPEN_STATE_KEY_FILE = keyFile;
-  await writeFile(keyFile,key);
-  await writeFile(file,source);
-  await writeFile(input,'test');
-  const data = {schema:1,source:proof.rootHash,pdf:proof.pdf.sha256,trace:proof.synctex.sha256,file,
-    inputs:[[input,digest('test')]],jobs:[{}],points:[]};
-  return {root,file,input,data,key,read:()=>readState(root,file,proof,new AbortController().signal)};
+  const base = await realpath(await mkdtemp(path.join(tmpdir(), 'kept-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project'), work = path.join(base, 'work');
+  await mkdir(root);
+  await mkdir(work);
+  const file = path.join(root, 'sample.tex');
+  await writeFile(file, source);
+  await writeFile(path.join(root, 'style.sty'), 'test');
+  const pdf = path.join(work, 'canon-1.pdf'), synctex = path.join(work, 'canon-1.synctex.gz');
+  await writeFile(pdf, 'pdf');
+  await writeFile(synctex, 'trace');
+  const { size, mtimeMs } = await (await import('node:fs/promises')).stat(path.join(root, 'style.sty'));
+  const record = {
+    file, files: [{ path: 'sample.tex', text: source }], env: { tool: TOOL, backend: null },
+    jobs: [{ job: digest('x'), raw: 'x' }],
+    inputs: [['style.sty', digest('test'), size, mtimeMs]],
+    paper: { pdf: digest('pdf'), synctex: digest('trace'), pages: 1, sync: { cwd: work, file: path.join(work, 'canon.tex') } },
+  };
+  return { root, work, file, record, paper: { pdf, synctex }, read: () => readKept(work, root, file, new AbortController().signal) };
 }
 
-test('a PDF alone, a changed dependency and a moved document give no authority to replay', async t => {
-  const f=await fixture(t);
-  assert.equal(await f.read(),null);
-  await publishState(f.root,f.data,f.key);
-  const saved=await f.read();
-  assert.equal(saved?.blocks.length,1);
-  await writeFile(f.input,'changed');
-  assert.equal(await f.read(),null);
-  await writeFile(f.input,'test');
-  await publishState(f.root,{...f.data,file:'elsewhere'},f.key);
-  assert.equal(await f.read(),null);
+test('a kept record is read back with its paper; a changed input or a moved document gives none', async t => {
+  const f = await fixture(t);
+  assert.equal(await f.read(), null);
+  const dir = await keepState(f.work, f.record, f.paper);
+  const saved = await f.read();
+  assert.equal(saved.files[0].text, source);
+  assert.equal(saved.pdf.filePath, path.join(dir, 'paper.pdf'));
+  assert.equal(await readFile(saved.pdf.filePath, 'utf8'), 'pdf');
+  assert.equal(saved.pdf.sha256, digest('pdf'));
+  assert.equal(await readFile(saved.synctex.filePath, 'utf8'), 'trace');
+  assert.deepEqual(JSON.parse(await readFile(path.join(dir, 'paper.json'), 'utf8')).source, digest(source));
+  // the document's own text may have been typed into since: that is what the session shows
+  await writeFile(f.file, source.replace('Hello', 'Hello there'));
+  assert.ok(await f.read());
+  // same size, another time: the bytes decide
+  await writeFile(path.join(f.root, 'style.sty'), 'tess');
+  assert.equal(await f.read(), null);
+  await writeFile(path.join(f.root, 'style.sty'), 'test');
+  assert.ok(await f.read(), 'the recorded bytes under a new time');
+  await writeFile(path.join(f.root, 'style.sty'), 'longer');
+  assert.equal(await f.read(), null);
+  await writeFile(path.join(f.root, 'style.sty'), 'test');
+  await keepState(f.work, { ...f.record, file: path.join(f.root, 'other.tex') }, f.paper);
+  await writeFile(path.join(f.root, 'other.tex'), source);
+  assert.ok(await f.read(), 'another root file has a place of its own');
+  assert.equal((await readKept(f.work, f.root, path.join(f.root, 'other.tex')))?.file, path.join(f.root, 'other.tex'));
 });
 
-test('authenticate bytes before decoding and bind them to all three inputs', async t => {
-  const {root,key,data}=await fixture(t);
-  await publishState(root,data,key);
-  const bytes=await readFile(path.join(root,'.tex64/cache/reopen-state/v1',proof.rootHash+'.bin'));
-  assert.ok(decodeState(bytes,key,proof));
-  assert.equal(decodeState(bytes,randomBytes(32),proof),null);
-  for(const k of ['pdf','synctex'])assert.equal(decodeState(bytes,key,{...proof,[k]:{sha256:'stale'}}),null);
-  assert.equal(decodeState(bytes,key,{...proof,source:source+'x'}),null);
-  bytes[34]^=127;
-  assert.equal(decodeState(bytes,key,proof),null);
+test('a save replaces the last one whole, and leaves nothing half written', async t => {
+  const f = await fixture(t);
+  await keepState(f.work, f.record, f.paper);
+  await writeFile(f.paper.pdf, 'pdf2');
+  await keepState(f.work, { ...f.record, paper: { ...f.record.paper, pdf: digest('pdf2') } }, f.paper);
+  const saved = await f.read();
+  assert.equal(saved.pdf.sha256, digest('pdf2'));
+  assert.equal(await readFile(saved.pdf.filePath, 'utf8'), 'pdf2');
+  assert.deepEqual(await readdir(await stateHome(f.work)), [stateSlot(f.file)]);
+  // a save that was interrupted long ago goes with the next one
+  const stale = path.join(await stateHome(f.work), stateSlot(f.file) + '.00000000-0000-4000-8000-000000000000.new');
+  await mkdir(stale);
+  await utimes(stale, new Date(Date.now() - 3600000), new Date(Date.now() - 3600000));
+  await keepState(f.work, f.record, f.paper);
+  assert.deepEqual(await readdir(await stateHome(f.work)), [stateSlot(f.file)]);
 });
 
-test('a redirected state directory is never followed', {skip:process.platform==='win32'}, async t=>{
-  const {root,key,data}=await fixture(t);
-  await symlink(root,path.join(root,'.tex64'));
-  await assert.rejects(publishState(root,data,key));
+test('a record of another format, or bytes that are not one, are not read', async t => {
+  const f = await fixture(t);
+  const dir = await keepState(f.work, f.record, f.paper);
+  const bytes = await readFile(path.join(dir, 'state.bin'));
+  assert.equal((await decodeState(bytes)).schema, 2);
+  assert.equal(await decodeState(gzipSync(JSON.stringify({ schema: 1 }))), null);
+  await writeFile(path.join(dir, 'state.bin'), 'not a record');
+  assert.equal(await f.read(), null);
 });
 
-test('local formatting requires a saved prefix. Ref changes and incomplete commands still wait',()=>{
-  const edit=(s,saved=true)=>changedLines(source,source.replace('Hello',s),65536,saved);
-  assert.equal(edit('\\textbf{new}',false),null);
-  assert.equal(edit('\\textbf{new}').length,1);
-  assert.equal(edit('\\emph{word}').length,1);
-  for(const s of ['\\textbf{','\\label{z}','\\input{z}','\\textbf{\\input{a}}','$a$','x\n\ny'])assert.equal(edit(s),null);
-  assert.equal(changedLines(source,source.replace('fig:a','fig:b'),65536,true),null);
+test('a redirected state directory is never followed', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  await symlink(f.root, path.join(f.work, 'reopen-state'));
+  await assert.rejects(keepState(f.work, f.record, f.paper));
+  assert.equal(await f.read(), null);
 });
 
-test('read-only open keeps PDF and an absent point never starts a paragraph job',async()=>{
-  let loaded=0;
-  const session=new ReopenSession({savedOnly:true,stream:'demo',epoch:2,rev:1,base:source,
-    load:async()=>{loaded++;},publish(){}});
-  try{
-    assert.equal(await session.receive({stream:'demo',seq:0,source,proof}),true);
-    assert.equal(session.surface().reset,true);
-    assert.equal(await session.receive({stream:'demo',seq:1,source:source+'x'}),true);
-    assert.equal(session.outcome.result,'no-state');
-    assert.equal(loaded,0);
-  }finally{session.abort();}
-  assert.equal(session.surface(),null);
+test('the record holds each block\'s last body, up to the first block it has none for', () => {
+  const record = new ReopenRecord();
+  const text = ['one', 'two \\textbf{b}', 'three', 'four'];
+  const blocks = text.map((t, i) => ({ id: 'b' + i, text: t, start: i * 20, end: i * 20 + t.length }));
+  const send = (block, prelude, body = jobBodyOf(prelude, block.text)) => record.note(block, block.text, prelude, '', Buffer.from(body));
+  send(blocks[0], '');
+  send(blocks[1], '\\relax ');
+  send(blocks[1], '\\def\\x{1}');
+  // (the continuation of a block typeset elsewhere has no text of its own)
+  record.note(blocks[2], null, '', '', Buffer.from('\\setcounter{page}{3}'));
+  const entries = record.entries(blocks, () => 0);
+  assert.equal(entries.length, 3, 'nothing was sent for the fourth');
+  assert.deepEqual(entries[0], { job: digest('one'), file: 0, start: 0, end: 3, source: digest('one'), pre: '' });
+  assert.equal(entries[1].pre, '\\def\\x{1}', 'the last body sent');
+  assert.equal(entries[1].job, digest(jobBodyOf('\\def\\x{1}', text[1])));
+  assert.deepEqual(entries[2], { job: digest('\\setcounter{page}{3}'), raw: '\\setcounter{page}{3}' });
+  // a block typed into since its body was sent ends the record there
+  blocks[1].text = 'two!';
+  assert.equal(record.entries(blocks, () => 0).length, 1);
+  // and a text that is not a range of a file is replayed, never edited
+  assert.deepEqual(record.entries(blocks.slice(0, 1), () => -1), [{ job: digest('one'), raw: 'one' }]);
 });
 
-test('disposable continuations never enter the checkpoint grid, even after cancellation',async()=>{
-  const dead=[];
-  const root={pid:20},child={pid:21};
-  const engine={waiters:new Map(),checkpoints:new Map([[0,root]]),_fulfill:(...a)=>fulfillWaiter(engine.waiters,...a)};
-  let command;
-  root.send=child.send=line=>{if(line==='DIE\n')dead.push(line);else command=line.split(' ')};
-  root.sendRaw=child.sendRaw=()=>{
-    const [,id,slot]=command;
-    handlePeerMessage(engine,child,{kind:'GALLEY',id,json:{}});
-    handlePeerMessage(engine,child,{kind:'CKPT',pid:21,idx:Number(slot)});
+test('a snapshot is taken only of a settled engine whose paper is this revision\'s', () => {
+  const record = new ReopenRecord();
+  const block = { id: 'b1', text: 'Hello \\ref{fig:a}.', start: 18, end: 36, galley: { backend: { engine: 'luahbtex' } } };
+  record.note(block, block.text, '', '', Buffer.from(jobBodyOf('', block.text)));
+  const paper = { id: 4, rev: 7, pdf: '/w/canon-4.pdf', synctex: '/w/canon-4.synctex.gz', pdfHash: 'p', synctexHash: 's',
+    pageCount: 1, rootDigest: digest(source), inputManifest: new Map() };
+  const engine = { reopenRecord: record, mode: 'structured', previewPolicy: 'structured', blocks: [block], srcRev: 7,
+    file: 'tests/reopen-state.test.js', docDir: process.cwd(), includes: new Map(), getSource: () => source,
+    canonical: { last: paper, workDir: '/w', sourceMatches: () => true } };
+  const taken = reopenSnapshot(engine, false);
+  assert.equal(taken.record.jobs.length, 1);
+  assert.equal(taken.record.env.tool, TOOL);
+  assert.deepEqual(taken.record.env.backend, { engine: 'luahbtex' });
+  assert.deepEqual(taken.paper, { pdf: '/w/canon-4.pdf', synctex: '/w/canon-4.synctex.gz' });
+  assert.equal(taken.record.paper.sync.file, path.join('/w', 'canon.tex'));
+  assert.equal(reopenSnapshot(engine, true), null, 'work is owed');
+  assert.equal(reopenSnapshot({ ...engine, opening: {} }, false), null);
+  assert.equal(reopenSnapshot({ ...engine, srcRev: 8 }, false), null, 'the paper is of an older text');
+  assert.equal(reopenSnapshot({ ...engine, canonical: { ...engine.canonical, pendingJob: {} } }, false), null);
+  assert.equal(reopenSnapshot({ ...engine, canonical: { ...engine.canonical, sourceMatches: () => false } }, false), null);
+  assert.equal(reopenSnapshot({ ...engine, mode: 'opaque' }, false), null);
+});
+
+test('the keeper saves once it is quiet, once per paper, and looks again while the engine is busy', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saves = [];
+  let taken = null;
+  const keeper = new ReopenKeeper({ snapshot: () => taken, work: '/w', quietMs: 100,
+    save: async (work, record) => { saves.push(record); } });
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  keeper.touch();
+  t.mock.timers.tick(99);
+  keeper.touch();
+  t.mock.timers.tick(99);
+  await settle();
+  assert.equal(saves.length, 0, 'not while it keeps changing');
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(saves.length, 0, 'busy');
+  taken = { identity: 'a', record: 1, paper: {} };
+  t.mock.timers.tick(200);
+  await settle();
+  assert.deepEqual(saves, [1], 'looked again by itself');
+  keeper.touch();
+  t.mock.timers.tick(100);
+  await settle();
+  assert.deepEqual(saves, [1], 'the same paper is not written twice');
+  taken = { identity: 'b', record: 2, paper: {} };
+  keeper.touch();
+  t.mock.timers.tick(100);
+  await settle();
+  assert.deepEqual(saves, [1, 2]);
+  keeper.close();
+  taken = { identity: 'c', record: 3, paper: {} };
+  keeper.touch();
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(await keeper.run(), false);
+  assert.deepEqual(saves, [1, 2]);
+});
+
+test('local formatting requires a saved prefix. Ref changes and incomplete commands still wait', () => {
+  const edit = (s, saved = true) => changedLines(source, source.replace('Hello', s), 65536, saved);
+  assert.equal(edit('\\textbf{new}', false), null);
+  assert.equal(edit('\\textbf{new}').length, 1);
+  assert.equal(edit('\\emph{word}').length, 1);
+  for (const s of ['\\textbf{', '\\label{z}', '\\input{z}', '\\textbf{\\input{a}}', '$a$', 'x\n\ny']) assert.equal(edit(s), null);
+  assert.equal(changedLines(source, source.replace('fig:a', 'fig:b'), 65536, true), null);
+});
+
+test('without a kept record the paper is never loaded and no paragraph job starts', async () => {
+  let loaded = 0;
+  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: source,
+    read: async () => null, load: async () => { loaded++; }, publish() {} });
+  try {
+    assert.equal(await session.receive({ stream: 'demo', seq: 0, source, proof: { pdf: 'x' } }), true);
+    assert.equal(session.outcome.result, 'no-state');
+    assert.equal(await session.receive({ stream: 'demo', seq: 1, source: source + 'x' }), true);
+    assert.equal(session.outcome.result, 'no-state');
+    assert.equal(loaded, 0);
+  } finally { session.abort(); }
+  assert.equal(session.surface(), null);
+});
+
+test('the session works on the kept paper only while the host has that very PDF on screen', async () => {
+  const saved = { env: { tool: TOOL }, files: [{ text: source }], paper: { pdf: 'kept-pdf', sync: { cwd: '/w', file: '/w/canon.tex' } },
+    pdf: { filePath: '/k/paper.pdf', sha256: 'kept-pdf' }, synctex: { filePath: '/k/paper.synctex.gz', sha256: 't' }, dir: '/k', jobs: [{}] };
+  const open = async (proof, record = saved) => {
+    let shown = null, surface;
+    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: source,
+      read: async () => record, publish() {},
+      load: async (work, file, proof) => { shown = proof; return { source, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }; } });
+    try {
+      await session.receive({ stream: 'demo', seq: 0, source, proof });
+      surface = session.surface();
+    } finally { session.abort(); }
+    return shown && { ...shown, surface };
   };
-  const saved={blocks:['one','two','three'].map((text,i)=>({start:i*10,end:i*10+text.length,text})),
-    jobs:['one','two','three'].map(text=>({pre:'[BLOCK]',source:digest(text),job:digest(text)})),
-    points:[{start:1,end:3,base:1,seed:'0'.repeat(32),delta:''}]};
-  const seen=[];
-  await restoredJobs(engine,root,saved,[{line:'three',now:'four',offset:20}],new AbortController().signal,
-    ()=>true,async(e,peer,raw)=>{assert.equal(peer,child);seen.push(raw.toString());return {closure:'native',items:[{k:'box'}]};});
-  assert.deepEqual(seen,['three','four']);
-  assert.equal(engine.waiters.size,0);
-  assert.equal(dead.length,1);
-  handlePeerMessage(engine,child,{kind:'CKPT',pid:21,idx:Number(command[2])});
-  assert.equal(dead.length,2);
-  assert.deepEqual([...engine.checkpoints],[[0,root]]);
+  const kept = await open({ pdf: 'kept-pdf' });
+  assert.equal(kept.home, '/k');
+  assert.deepEqual(kept.sync, saved.paper.sync);
+  assert.deepEqual([kept.pdf, kept.synctex], [saved.pdf, saved.synctex]);
+  assert.equal(kept.rootHash, digest(source));
+  assert.equal(kept.surface.pdf, 'kept-pdf', 'the rows name their paper');
+  assert.equal(await open({ pdf: 'another' }), null, 'the host shows other bytes');
+  assert.equal(await open(undefined), null, 'the host shows no paper');
+  assert.equal(await open({ pdf: 'kept-pdf' }, { ...saved, env: { tool: 'older' } }), null, 'a record of another engine');
+  // a Build taken in as it was is read by the project's own names
+  const built = await open({ pdf: 'kept-pdf' }, { ...saved, paper: { pdf: 'kept-pdf', sync: null } });
+  assert.equal(built.sync, undefined);
+});
+
+test('the caret is led to in the record\'s text, wherever the typing since has moved it', async () => {
+  const then = 'aaaa\n\nbbbb\n\ncccc';
+  const led = [];
+  const open = async (now, caret, early = false) => {
+    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: now,
+      read: async () => ({ env: { tool: TOOL }, files: [{ text: then }], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
+      publish() {}, ahead: async request => { led.push(request.offset); },
+      load: async () => ({ source: then, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }) });
+    try {
+      if (early) assert.equal(await session.receive({ stream: 'demo', caret }), true);
+      await session.receive({ stream: 'demo', seq: 0, source: now, proof: { pdf: 'p' } });
+      if (!early) assert.equal(await session.receive({ stream: 'demo', caret }), true);
+      assert.equal(await session.receive({ stream: 'other', caret }), false);
+      await new Promise(resolve => setImmediate(resolve));
+    } finally { session.abort(); }
+    return led.pop();
+  };
+  assert.equal(await open(then, 7), 7, 'the same text');
+  assert.equal(await open(then, 7, true), 7, 'a caret that came before the paper was read');
+  {
+    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: then,
+      read: async () => ({ env: { tool: TOOL }, files: [{ text: then }], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
+      publish() {}, ahead: async request => { led.push(request.offset); },
+      load: async () => ({ source: then, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }) });
+    await session.receive({ stream: 'demo', seq: 0, source: then, proof: { pdf: 'p' }, caret: 12 });
+    await new Promise(resolve => setImmediate(resolve));
+    session.abort();
+    assert.deepEqual(led.splice(0), [12], 'a caret that came with the first text');
+  }
+  const typed = 'aaaa\n\nbbXXbb\n\ncccc';
+  assert.equal(await open(typed, 3), 3, 'before what was typed');
+  assert.equal(await open(typed, 9), 8, 'inside it: where it begins');
+  assert.equal(await open(typed, 16), 14, 'after it: moved back by its length');
+  assert.equal(await open('aaaa\n\nbb\n\ncccc', 12), 14, 'after a deletion');
+});
+
+function fakeEngine() {
+  const dead = [], sent = [];
+  const root = { pid: 20, name: 'root' };
+  const engine = { waiters: new Map(), checkpoints: new Map([[0, root]]), _fulfill: (...a) => fulfillWaiter(engine.waiters, ...a) };
+  let pid = 21;
+  const wire = peer => {
+    peer.send = line => {
+      if (line === 'DIE\n') dead.push(peer.pid);
+      else peer.command = line.trim().split(' ');
+    };
+    peer.sendRaw = body => {
+      const [verb, id, slot] = peer.command;
+      const child = verb === 'JOB' ? wire({ pid: pid++ }) : peer;
+      sent.push([verb, peer.pid, body.toString()]);
+      handlePeerMessage(engine, child, { kind: 'GALLEY', id, json: {} });
+      handlePeerMessage(engine, child, { kind: 'CKPT', pid: child.pid, idx: Number(slot) });
+      engine.last = [child, Number(slot)];
+    };
+    return peer;
+  };
+  wire(root);
+  return { engine, root, dead, sent };
+}
+
+const record = texts => ({
+  files: [{ text: texts.join('\n\n') }],
+  jobs: texts.map((text, i) => {
+    const start = texts.slice(0, i).reduce((n, t) => n + t.length + 2, 0);
+    return { pre: '', source: digest(text), job: digest(jobBodyOf('', text)), file: 0, start, end: start + text.length };
+  }),
+});
+
+test('a child is led to the block typed in and stays in front of it; typing elsewhere forks, never moves it', async () => {
+  const { engine, root, dead, sent } = fakeEngine();
+  const saved = record(['one', 'two', 'three', 'four']);
+  const replay = new ReopenReplay(saved);
+  const seen = [];
+  const job = async (e, peer, raw) => { seen.push([peer.pid, raw.toString()]); return { closure: 'native', items: [{ k: 'box' }] }; };
+  const signal = new AbortController().signal;
+  const at = text => saved.files[0].text.indexOf(text);
+  const blocks = await restoredJobs(engine, root, replay, [{ line: 'three', now: 'tree', offset: at('three') }], signal, () => true, job);
+  assert.equal(blocks.length, 1);
+  assert.deepEqual(sent, [['JOB', 20, 'one'], ['STEP', 21, 'two']], 'a fork of the root, then that child alone');
+  assert.deepEqual(seen, [[21, 'three'], [21, 'tree']]);
+  assert.deepEqual(replay.places, [2]);
+  // the next key in that paragraph: nothing is replayed again
+  await restoredJobs(engine, root, replay, [{ line: 'three', now: 'trees', offset: at('three') }], signal, () => true, job);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(seen.slice(2), [[21, 'three'], [21, 'trees']]);
+  // further down: a fork of the child that is nearest, which stays
+  await restoredJobs(engine, root, replay, [{ line: 'four', now: '4', offset: at('four') }], signal, () => true, job);
+  assert.deepEqual(sent.slice(2), [['JOB', 21, 'three']]);
+  assert.deepEqual(seen.slice(-2), [[22, 'four'], [22, '4']]);
+  // further up: from the root again, the others kept
+  await restoredJobs(engine, root, replay, [{ line: 'two', now: '2', offset: at('two') }], signal, () => true, job);
+  assert.deepEqual(sent.slice(3), [['JOB', 20, 'one']]);
+  assert.deepEqual(seen.slice(-2), [[23, 'two'], [23, '2']]);
+  assert.deepEqual(replay.places, [1, 2, 3]);
+  assert.deepEqual(dead, []);
+  // back where it has been: nothing to replay
+  await restoredJobs(engine, root, replay, [{ line: 'three', now: 'tree!', offset: at('three') }], signal, () => true, job);
+  assert.equal(sent.length, 4);
+  // the first block is typeset in the root itself, which nothing ever advances
+  await restoredJobs(engine, root, replay, [{ line: 'one', now: '1', offset: 0 }], signal, () => true, job);
+  assert.deepEqual(seen.slice(-2), [[20, 'one'], [20, '1']]);
+  assert.equal(engine.waiters.size, 0);
+  replay.drop();
+  assert.deepEqual(dead, [21, 22, 23]);
+  // a continuation that answers after its lineage was let go is told to end
+  handlePeerMessage(engine, engine.last[0], { kind: 'CKPT', pid: engine.last[0].pid, idx: engine.last[1] });
+  assert.deepEqual([...engine.checkpoints], [[0, root]]);
+});
+
+test('two paragraphs of one page: a child in front of each', async () => {
+  const { engine, root, dead, sent } = fakeEngine();
+  const saved = record(['one', 'two', 'three', 'four']);
+  const replay = new ReopenReplay(saved);
+  const seen = [];
+  const job = async (e, peer, raw) => { seen.push([peer.pid, raw.toString()]); return { closure: 'native', items: [{ k: 'box' }] }; };
+  const at = text => saved.files[0].text.indexOf(text);
+  const edits = [{ line: 'four', now: '4', offset: at('four') }, { line: 'two', now: '2', offset: at('two') }];
+  const blocks = await restoredJobs(engine, root, replay, edits, new AbortController().signal, () => true, job);
+  assert.deepEqual(blocks.map(b => b.p.line), ['two', 'four']);
+  assert.deepEqual(sent, [['JOB', 20, 'one'], ['JOB', 21, 'two'], ['STEP', 22, 'three']]);
+  assert.deepEqual(seen, [[21, 'two'], [21, '2'], [22, 'four'], [22, '4']]);
+  assert.deepEqual(dead, []);
+  assert.deepEqual(replay.places, [1, 3]);
+});
+
+test('a long run leaves children behind it, and no more are kept than the machine is given', async () => {
+  const texts = Array.from({ length: 40 }, (_, i) => 'block' + String(i).padStart(2, '0'));
+  const saved = record(texts);
+  const signal = new AbortController().signal;
+  {
+    const { engine, root, dead, sent } = fakeEngine();
+    const replay = new ReopenReplay(saved, 8);
+    await replay.exclusive(() => replay.reach(engine, root, 30, signal, () => true));
+    assert.deepEqual(replay.places, [14, 30], 'sixteen blocks before the end of the run');
+    assert.equal(sent.length, 30);
+    assert.deepEqual(sent.filter(s => s[0] === 'JOB').map(s => s[2]), ['block00', 'block14']);
+    // a paragraph a little above: from the child left behind, not from the top
+    await replay.exclusive(() => replay.reach(engine, root, 20, signal, () => true));
+    assert.equal(sent.length, 36);
+    assert.deepEqual(replay.places, [14, 20, 30]);
+    assert.deepEqual(dead, []);
+    assert.equal(replay.steps, 36);
+  }
+  {
+    const { engine, root, dead } = fakeEngine();
+    const replay = new ReopenReplay(saved, 2);
+    await replay.exclusive(() => replay.reach(engine, root, 30, signal, () => true));
+    await replay.exclusive(() => replay.reach(engine, root, 20, signal, () => true));
+    assert.equal(replay.places.length, 2);
+    assert.ok(replay.places.includes(20), 'the one just asked for is kept');
+    assert.equal(dead.length, 1);
+  }
+});
+
+test('the caret names a block before anything is typed: a child is led there, and gives way to a request', async () => {
+  const texts = ['one', 'two', 'three', 'four', 'five'];
+  const saved = record(texts);
+  const signal = new AbortController().signal;
+  const at = text => saved.files[0].text.indexOf(text);
+  const { engine, root, sent } = fakeEngine();
+  const replay = new ReopenReplay(saved);
+  assert.equal(await replayAhead(engine, root, replay, at('four') + 2, signal, () => true), 3);
+  assert.deepEqual(replay.places, [3]);
+  assert.deepEqual(sent.map(s => s[2]), ['one', 'two', 'three']);
+  const job = async () => ({ closure: 'native', items: [{ k: 'box' }] });
+  await restoredJobs(engine, root, replay, [{ line: 'four', now: '4', offset: at('four') }], signal, () => true, job);
+  assert.equal(sent.length, 3, 'the keystroke finds the child there');
+  assert.equal(await replayAhead(engine, root, replay, 1, signal, () => true), null, 'the first block needs none');
+  // a request made while a run ahead is waiting its turn goes first, from where the children stand
+  const other = new ReopenReplay(saved);
+  const second = fakeEngine();
+  const ahead = replayAhead(second.engine, second.root, other, at('five'), signal, () => true);
+  const wanted = restoredJobs(second.engine, second.root, other, [{ line: 'three', now: '3', offset: at('three') }], signal, () => true, job);
+  await assert.rejects(ahead, /superseded/);
+  await wanted;
+  assert.deepEqual(other.places, [2]);
+  assert.deepEqual(second.sent.map(s => s[2]), ['one', 'two']);
+});
+
+test('a body is replayed only as the record made it, and a text is typed only into a block that has one', async () => {
+  const saved = record(['one', 'two']);
+  assert.equal(recordedBody(saved, 0), 'one');
+  assert.equal(recordedBody(saved, 1, 'too'), 'too');
+  assert.throws(() => recordedBody(saved, 2), /incomplete/);
+  const moved = record(['one', 'two']);
+  moved.files[0].text = 'onE\n\ntwo';
+  assert.throws(() => recordedBody(moved, 0), /input/);
+  const other = record(['one', 'two']);
+  other.jobs[0].pre = '\\relax';
+  assert.throws(() => recordedBody(other, 0), /input/);
+  const raw = { files: [{ text: '' }], jobs: [{ job: digest('\\x'), raw: '\\x' }] };
+  assert.equal(recordedBody(raw, 0), '\\x');
+  assert.throws(() => recordedBody(raw, 0, 'y'), /state/);
+  assert.throws(() => recordedBody({ files: [], jobs: [{ job: digest('a'), raw: 'b' }] }, 0), /input/);
+  // nothing typed into a block the record only replays, and none found for an unknown place
+  const { engine, root } = fakeEngine();
+  const job = async () => ({ closure: 'native', items: [{ k: 'box' }] });
+  const signal = new AbortController().signal;
+  await assert.rejects(restoredJobs(engine, root, new ReopenReplay(raw), [{ line: 'x', now: 'y', offset: 0 }], signal, () => true, job), /boundary/);
+  await assert.rejects(restoredJobs(engine, root, new ReopenReplay(saved), [{ line: 'on', now: 'y', offset: 0 }], signal, () => true, job), /range/);
+  // a paper of another TeX
+  const env = { ...record(['one']), env: { backend: { version: 1 } } };
+  await assert.rejects(restoredJobs(engine, root, new ReopenReplay(env), [{ line: 'one', now: 'y', offset: 0 }], signal, () => true,
+    async () => ({ closure: 'native', items: [{ k: 'box' }], backend: { version: 2 } })), /environment/);
 });
 
 test('allow side bearings in the transparent gutter but no clipped ink', () => {
-  const page = {x:0, y:0, first:8, step:10, width:20, height:10};
-  const fits = (x,y) => restoredInkFits(page, [{y:8}], [
-    { y:8, glyphs:[{x, y:8, d:'M0 -7L5 -7L5 '+y+'Z'}] }
+  const page = { x: 0, y: 0, first: 8, step: 10, width: 20, height: 10 };
+  const fits = (x, y) => restoredInkFits(page, [{ y: 8 }], [
+    { y: 8, glyphs: [{ x, y: 8, d: 'M0 -7L5 -7L5 ' + y + 'Z' }] },
   ]);
   assert.ok(fits(15.03, 1));
   assert.ok(fits(-0.3, 1));

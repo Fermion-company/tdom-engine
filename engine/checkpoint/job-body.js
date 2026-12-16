@@ -118,5 +118,5 @@ export function buildJobBlockBody({
   const open = subfileOpenTeX(block);
   const close = subfileCloseTeX(block);
   if (open || close) body = Buffer.concat([Buffer.from(open, 'utf8'), body, Buffer.from(close, 'utf8')]);
-  return { body, jobId, refSnapshot, prelude: open + prelude };
+  return { body, jobId, refSnapshot, prelude: open + prelude, suffix: close };
 }

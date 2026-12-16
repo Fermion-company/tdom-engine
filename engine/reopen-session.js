@@ -1,6 +1,8 @@
 import { totalmem } from 'node:os';
 import { previewBudget, currentPreview } from './reopen-preview.js';
-import { readState } from './checkpoint/reopen-state.js';
+import { readKept, digest } from './checkpoint/reopen-state.js';
+import { TOOL } from './checkpoint/reopen-record.js';
+import { ReopenReplay } from './checkpoint/reopen-run.js';
 import { reopenPaper } from './reopen-paper.js';
 
 const budget = previewBudget(totalmem());
@@ -8,8 +10,9 @@ const budget = previewBudget(totalmem());
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
-  constructor({ stream, epoch, rev, file, cwd, work, publish, base, typeset, savedOnly = false, load = reopenPaper }) {
-    Object.assign(this, { stream, epoch, rev, file, cwd, work, publish, base, typeset, load });
+  constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead, savedOnly = false,
+    load = reopenPaper, read = readKept }) {
+    Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, load, read });
     this.savedOnly = savedOnly;
     this.controller = new AbortController();
     this.seq = -1;
@@ -35,7 +38,9 @@ export class ReopenSession {
     const { stream, epoch, seq, pending, patches } = this;
     const patch = patches?.[0];
     const size = patch && this.paper?.papers[patch.page - 1];
-    return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0 };
+    // (`pdf`: the paper the rows were made for; the host paints on no other)
+    return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0,
+      pdf: this.paper?.saved?.paper.pdf };
   }
 
   updateViewer() {
@@ -43,13 +48,49 @@ export class ReopenSession {
     else this.notify({ kind: 'reopen', sheet: this.sheet() });
   }
 
+  // The record this engine kept of the document (checkpoint/reopen-state.js),
+  // with the paper kept beside it. `proof.pdf` is the hash of the PDF the
+  // host has on screen: only that paper's ink is known, so nothing is made
+  // for any other (a Build newer or older than the record, another file).
+  // The record's text is the paper's; what the editor holds beyond it is
+  // what was typed, in the last session after the paper or in this one.
   async prepare(proof) {
     const { signal } = this.controller;
-    const saved = this.savedOnly && await readState(this.cwd, this.file, proof, signal);
-    if ((this.savedOnly && !saved) || signal.aborted) return null;
-    const paper = await this.load(this.work, this.file, proof, this.cwd, signal);
-    if (paper && saved) paper.saved = saved;
+    if (!this.savedOnly) return this.load(this.work, this.file, proof, this.cwd, signal);
+    const saved = await this.read(this.kept, this.cwd, this.file, signal);
+    if (!saved || signal.aborted || saved.env?.tool !== TOOL || proof?.pdf !== saved.paper.pdf) return null;
+    const source = saved.files[0].text;
+    const paper = await this.load(this.work, this.file, { source, rootHash: digest(source), pdf: saved.pdf,
+      synctex: saved.synctex, home: saved.dir, sync: saved.paper.sync ?? undefined }, this.cwd, signal);
+    if (paper) {
+      paper.saved = saved;
+      paper.replay = new ReopenReplay(saved);
+    }
     return paper;
+  }
+
+  // The caret stands in a paragraph nothing has been typed in yet: a child
+  // is led in front of it (reopen-run.js replayAhead), so that the first
+  // keystroke there finds its state made. `caret` is an offset into the
+  // editor's text; what was typed since the record lies between the two ends
+  // the texts share.
+  lead() {
+    const paper = this.paper;
+    if (this.closed || !paper?.replay || !this.ahead || !Number.isSafeInteger(this.caret)) return;
+    const now = typeof this.source === 'string' ? this.source : paper.source, then = paper.source;
+    let offset = this.caret;
+    this.caret = null;
+    if (now !== then) {
+      const most = Math.min(now.length, then.length);
+      let head = 0, tail = 0;
+      while (head < most && now.charCodeAt(head) === then.charCodeAt(head)) head++;
+      while (tail < most - head && now.charCodeAt(now.length - 1 - tail) === then.charCodeAt(then.length - 1 - tail)) tail++;
+      if (offset > head) offset = offset >= now.length - tail ? offset - (now.length - then.length) : head;
+    }
+    if (!(offset >= 0 && offset <= then.length)) return;
+    const { signal } = this.controller;
+    Promise.resolve().then(() => this.ahead({ replay: paper.replay, offset, signal, rev: this.rev,
+      current: () => !this.closed && this.paper === paper })).catch(() => { /* the keystroke makes its own way */ });
   }
 
   expand(value) {
@@ -69,8 +110,14 @@ export class ReopenSession {
     return true;
   }
 
-  async receive({ stream, seq, source, proof, through, keepalive }) {
+  async receive({ stream, seq, source, proof, through, keepalive, caret }) {
     if (keepalive === true) return stream === this.stream && this.renew();
+    if (seq === undefined && Number.isSafeInteger(caret)) {
+      if (this.closed || stream !== this.stream) return false;
+      this.caret = caret;
+      this.lead();
+      return true;
+    }
     if (this.closed || stream !== this.stream || !Number.isSafeInteger(seq) || seq <= this.seq) return false;
     source = this.expand(source);
     if (source === null) {
@@ -82,21 +129,14 @@ export class ReopenSession {
     this.seq = seq;
     this.source = source;
     this.patches = null;
+    // (the caret that came with the first text: led to once the paper is read)
+    if (!this.paper && Number.isSafeInteger(caret)) this.caret = caret;
     // (owed from here: a /doc poll while the paper loads must not read this
     // seq as settled without a patch, the host keeps a seq's settled state)
     this.pending = true;
     if (!this.paper) {
-      if (proof) proof = { ...proof, source: this.expand(proof.source) };
-      if (this.savedOnly) {
-        if (proof) this.initialProof = proof;
-        if (!this.loading && source === this.initialProof?.source) {
-          this.pending = false;
-          this.patches = [];
-          this.updateViewer();
-          return true;
-        }
-      }
-      const loading = this.loading ??= this.prepare(proof ?? this.initialProof);
+      if (proof && !this.savedOnly) proof = { ...proof, source: this.expand(proof.source) };
+      const loading = this.loading ??= this.prepare(proof);
       const paper = await loading;
       if (this.closed) return false;
       if (!paper) {
@@ -107,6 +147,7 @@ export class ReopenSession {
         return true;
       }
       this.paper = paper;
+      this.lead();
     }
     if (this.seq !== seq) return false;
     this.pending = true;

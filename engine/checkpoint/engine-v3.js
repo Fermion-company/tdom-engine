@@ -92,7 +92,8 @@ import { queueIsolatedRender, renderIsolatedBlock } from './isolated-render.js';
 import { preemptResidentRenders, queueRender as queueRenderHelper } from './render-pump.js';
 import { startResidentRender, supersededLanding } from './resident-render.js';
 import { prepareOpeningFonts } from './font-outlines.js';
-import { typesetReopen } from './reopen-job.js';
+import { skimReopen, typesetReopen } from './reopen-job.js';
+import { reopenSnapshot } from './reopen-record.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
 import { queueMovedOffsets as queueMovedOffsetsHelper } from './rescue-offsets.js';
@@ -935,6 +936,15 @@ export class CheckpointEngine {
     return typesetReopen(this, previousRoot, request);
   }
 
+  skimReopen(request, previousRoot) {
+    return skimReopen(this, previousRoot, request);
+  }
+
+  /** What a save keeps for the next session, or null while work is owed (reopen-record.js). */
+  reopenSnapshot() {
+    return reopenSnapshot(this, !!this.#bodyBusy());
+  }
+
   async #bootRoot() {
     await bootRootHelper(this, {
       ensureShim: () => this.#ensureShim(),
@@ -1006,7 +1016,7 @@ export class CheckpointEngine {
       err.tdomAborted = true;
       throw err;
     }
-    const { body, jobId, refSnapshot, prelude: jobPrelude } = buildJobBlockBody({
+    const { body, jobId, refSnapshot, prelude: jobPrelude, suffix: jobSuffix } = buildJobBlockBody({
       block,
       idx,
       blocks: this.blocks,
@@ -1018,6 +1028,8 @@ export class CheckpointEngine {
       volatilePrelude: (i) => this.#volatilePrelude(i),
       defsPrelude: this.#defsPreludeFor(block),
     });
+    // (what the next session replays to typeset what is typed while it opens)
+    this.reopenRecord?.note(block, override ? override.text ?? null : block.text, jobPrelude, jobSuffix, body);
     const galleyKey = 'galley:' + jobId;
     const ckptKey = 'ckpt:' + (idx + 1);
     const galleyP = this.#await(galleyKey);

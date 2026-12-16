@@ -63,10 +63,14 @@ test('a prior root, a different revision and a Build lease cannot be used', asyn
     if (kind === 'policy') engine.previewPolicy = 'canonical-anchor';
     let calls=0;
     const outcome=await typesetReopen(engine,kind === 'old'?root:null,{signal:controller.signal,
-      current:()=>++calls<=1,rev:kind==='revision'?3:2,decline:reason=>reason});
+      current:()=>++calls<=1,rev:kind==='revision'?3:2,decline:reason=>reason,saved:{jobs:[]},replay:{}});
     assert.equal(outcome,'checkpoint');
     assert.equal(writes.length,0);
   }
+  // (nothing is typeset for a document this engine kept no record of)
+  const {engine,controller,writes} = daemon();
+  assert.equal(await typesetReopen(engine,null,{signal:controller.signal,current:()=>true,rev:2,decline:reason=>reason}),'state');
+  assert.equal(writes.length,0);
 });
 
 test('synchronous send failure also retires the detached reply', async () => {
