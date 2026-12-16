@@ -19,10 +19,11 @@ function localEdit(line, now, start, end) {
   return !special.test(line.replace(ref, '')) && !special.test(visible) && !/[\u0000-\u001f]/.test(now);
 }
 
-export function changedLines(before, after, limit, saved = false) {
+// `whole`: the text is a file the root reads inside its body, all of it body.
+export function changedLines(before, after, limit, saved = false, whole = false) {
   let remaining = limit;
   if (before === after) return [];
-  const { body, hasBegin } = documentBounds(before);
+  const { body, hasBegin } = whole ? { body: { start: 0, end: before.length }, hasBegin: true } : documentBounds(before);
   if (!hasBegin) return null;
   // Keep only the changed lines. Splitting a whole book costs far more
   // than its text when it contains many short lines.
@@ -156,4 +157,28 @@ export function matchRows(tsv, changes) {
     patches.push(box);
   }
   return patches;
+}
+
+// What `then` (the text the kept paper shows) reads with the lines typed in
+// this session (`open` to `now`) and no others. What else differs was typed
+// before the session, between the paper and the open: those lines stay as
+// the paper has them. Null when the session's lines are among them.
+export function typedOnly(then, open, now) {
+  if (then === open) return now;
+  if (open === now) return then;
+  // then = A X B, open = A Y B, open = C U D, now = C V D, cut at line ends
+  const edge = (a, b) => {
+    const most = Math.min(a.length, b.length);
+    let head = 0, tail = 0;
+    while (head < most && a.charCodeAt(head) === b.charCodeAt(head)) head++;
+    head = head && a.lastIndexOf('\n', head - 1) + 1;
+    while (tail < most - head && a.charCodeAt(a.length - 1 - tail) === b.charCodeAt(b.length - 1 - tail)) tail++;
+    const cut = a.indexOf('\n', a.length - tail);
+    return [head, cut < 0 ? 0 : a.length - cut];
+  };
+  const [a, b] = edge(open, then), [c, d] = edge(open, now);
+  const typed = now.slice(c, now.length - d);
+  if (open.length - d <= a) return then.slice(0, c) + typed + then.slice(open.length - d);
+  if (c >= open.length - b) return then.slice(0, then.length - (open.length - c)) + typed + then.slice(then.length - d);
+  return null;
 }

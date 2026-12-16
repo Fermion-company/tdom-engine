@@ -52,7 +52,8 @@ export function paragraphEdits(edits, index, page, budget) {
     const now = pieces.join('') + book.slice(cursor, offset + line.length);
     remaining -= 2 * (line.length + now.length) + 128;
     if (remaining < 0 || line.length + now.length > Math.sqrt(budget) * 2) return null;
-    result.push({before:book, number:first, last, line, now, offset, newOffset: (edit.newOffset ?? edit.offset) - edit.offset + offset, start:edit.offset + edit.start - offset});
+    result.push({before:book, number:first, last, line, now, offset, newOffset: (edit.newOffset ?? edit.offset) - edit.offset + offset, start:edit.offset + edit.start - offset,
+      ...(edit.file ? { file: edit.file } : {})});
   }
   return result;
 }
@@ -63,9 +64,10 @@ export function locateParagraph(edit, index, page, tsv, geo, size, restored = fa
   if ((!restored && paragraphRisk({ ...edit, now })) ||
       book.indexOf(line) !== offset ||
       book.indexOf(line, offset + 1) !== -1 || index[number] !== page || !index.frames) return null;
-  const prefix = book.slice(0, offset);
+  const prefix = book.slice(0, offset), rest = book.slice(offset + line.length);
+  // (a file the root reads ends its last paragraph where it ends)
   if (!/(?:\n[ \t]*|\\begin\{document\})\r?\n$/.test(prefix) ||
-      !/^\r?\n[ \t]*(?:\r?\n|\\end\{document\})/.test(book.slice(offset + line.length))) return null;
+      !/^\r?\n[ \t]*(?:\r?\n|\\end\{document\})/.test(rest) && !(edit.file && /^\s*$/.test(rest))) return null;
   if (!geo || !near(geo.paperwidth, size.w) || !near(geo.paperheight, size.h) || size.rotation) return null;
   const a = index.frames;
   const i = ((edit.last ?? number) + 1) * 6;
@@ -106,7 +108,7 @@ export function locateParagraph(edit, index, page, tsv, geo, size, restored = fa
       if (w.y >= top && w.height <= bodyHeight + 0.49) bodyStart = Math.min(bodyStart, w.y);
     }
   }
-  return { line, now, before, after, offset, restored, bodyStart, number, sourceStart: edit.newOffset ?? offset, prefix: compact(line.slice(0, start)).length,
+  return { line, now, before, after, offset, restored, bodyStart, number, file: edit.file ?? 0, sourceStart: edit.newOffset ?? offset, prefix: compact(line.slice(0, start)).length,
     x, width, indent, first, last, step, y, height: edge - y, bottom, printed };
 }
 
@@ -323,7 +325,7 @@ export function composePage(blocks) {
       }
     }
     const lines = after.map(r => ({ y: r.y, text: r.glyphs.map(g => g.text).join('') }));
-    rows.push({source: { file: 'root', start: p.sourceStart, end: p.sourceStart + p.now.length }, lines, x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, sizes, glyphs});
+    rows.push({source: { file: p.file || 'root', start: p.sourceStart, end: p.sourceStart + p.now.length }, lines, x, y, width, height, end: y + height, delta, bottom, text: p.after, paths, sizes, glyphs});
   }
   return rows;
 }
