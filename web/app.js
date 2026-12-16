@@ -996,6 +996,7 @@ const owesExactInk = cmd => cmd.op === 'canon' || cmd.op === 'pending-exact' ||
 // The pages whose paper crosses the pane now. Read once per turn of the
 // event loop: an update stages every page it delivers in one go.
 let sightMemo = null;
+let deferredStageFrame = 0;
 function pagesInSight() {
   if (sightMemo) return sightMemo;
   const sight = new Set();
@@ -1974,7 +1975,6 @@ function nearSight(page) {
   for (let step = -NEAR_SIGHT_PAGES; step <= NEAR_SIGHT_PAGES; step++) if (sight.has(page + step)) return true;
   return false;
 }
-let deferredStageFrame = 0;
 function stageDeferredNearSight() {
   if (deferredStageFrame) return;
   deferredStageFrame = requestAnimationFrame(() => {
@@ -2277,10 +2277,17 @@ function waitForDisplacedReadingLine(div, dl, paper) {
 function canHoldBody(div, dl, rev, exact) {
   if (directEditor || canonicalAnchorPreview || documentReset.pending || !pageTopologyCount ||
       dl.commands.some(cmd => cmd.op === 'canon')) return false;
-  // A brief scroll out and back must not retire existing ink before
-  // the group switches. Don't start holding any new offscreen paper.
+  // Until the first frame after a scroll, the sheet just below the pane
+  // can still be on screen. Keep it only for a move into a visible sheet
+  // that is itself waiting for ink. A partial commit still releases it.
   const sight = pagesInSight();
-  if (!sight.has(dl.page) && !(div.heldBody && provisionalRemovedPages.size)) return false;
+  if (!sight.has(dl.page)) {
+    if (!provisionalRemovedPages.size) return false;
+    if (!div.heldBody) {
+      const to = deferredStageFrame && sight.has(dl.page - 1) && provisionalDisplayLists.get(dl.page - 1);
+      if (!to || !owesExactInkAnywhere(to) || paperOfAnotherPage(exact ? div.exactListDl : div.provisionalDl, to)) return false;
+    }
+  }
   const count = currentCanonicalPageCount(canonical, committedCanonicalGeneration, documentReset.adoptedEpoch, rev);
   if (!provisionalRemovedPages.size && (count === null || count === pageTopologyCount)) return false;
   const old = exact ? div.exactListDl : div.provisionalDl;

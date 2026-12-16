@@ -332,6 +332,28 @@ test('scrolling the held sheet away reveals its ready destination without anothe
   assert.deepEqual(v.front(4), [9, 10]);
 });
 
+test('scrolling just before a deletion keeps the outgoing sheet until the visible move can finish', () => {
+  const v = reflow(pairs, { anchor: 2, height: 2117 });
+  const after = [...pairs.slice(0, 2), ...pairs.slice(4)];
+  const frames = [];
+  v.requestAnimationFrame = fn => frames.push(fn);
+  vm.runInContext(span('const NEAR_SIGHT_PAGES', 'function buildDeferredStages'), v);
+  assert.deepEqual(v.front(4), [7, 8]);
+  v.pagesEl.scrollTop = 0;
+  v.stageDeferredNearSight();
+  v.send(after, [2, 3, 4, 5], [3, 4]);
+  frames.shift()();
+  v.advance(800);
+  v.pagesEl.scrollTop = 820;
+  v.stageDeferredNearSight();
+  frames.shift()();
+  assert.deepEqual(v.front(3), [5, 6]);
+  assert.deepEqual(v.front(4), [7, 8]);
+  v.send(after, [3, 4]);
+  assert.deepEqual(v.front(3), [7, 8]);
+  assert.deepEqual(v.front(4), [9, 10]);
+});
+
 test('a carried list offscreen keeps its old ink only until the group switches', () => {
   const v = reflow(pairs, { anchor: 3, height: 2440 });
   const after = [...pairs.slice(0, 4), ...pairs.slice(6)];
