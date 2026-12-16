@@ -1216,8 +1216,18 @@ function scheduleViewportWarm({ owedOnly = false } = {}) {
     if (owed !== null) nearest = owed;
     else if (owedOnly) return;
     if (nearest === null) return;
-    const key = `${documentReset.adoptedEpoch}:${appliedSrcRev}:${nearest}`;
-    if (viewportWarmKey === key) return;
+    const keyFor = page => `${documentReset.adoptedEpoch}:${appliedSrcRev}:${page}`;
+    if (viewportWarmKey === keyFor(nearest)) return;
+    // Once a failed build lets sheets switch independently, use this
+    // warm for the receiver first, before replacing its only visible copy.
+    const div = pageDivs.get(owed);
+    if (div?.heldBody && !provisionalRemovedPages.size && canonicalCountStalled(canonical, appliedSrcRev)) {
+      const to = provisionalStages.get(owed - 1);
+      if (to && !to.ready && !pageEditGroup.has(owed - 1) && pagesInSight().has(owed - 1) &&
+          to.dl.commands.some(owesExactInk) && bodyFragments(to.dl).size &&
+          !paperOfAnotherPage(div[div.heldBody], to.dl) && viewportWarmKey !== keyFor(owed - 1)) nearest = owed - 1;
+    }
+    const key = keyFor(nearest);
     viewportWarmKey = key;
     void fetch('/warm', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1972,6 +1982,21 @@ function stageDeferredNearSight() {
     if (usesCanonicalSurface() || documentReset.pending) return;
     const pages = [];
     for (const [page, stage] of provisionalStages) if (stage.deferred && nearSight(page)) pages.push(page);
+    // A scroll can take the only copy out of sight while the sheet
+    // receiving it is already ready. Use the normal transaction now.
+    if (provisionalRemovedPages.size && !provisionalPendingLayout.size && !pages.length) {
+      const sight = pagesInSight();
+      for (const n of sight) {
+        const from = pageDivs.get(n + 1);
+        const to = provisionalStages.get(n);
+        if (to?.ready && from?.heldBody && !sight.has(n + 1) &&
+            !paperOfAnotherPage(from[from.heldBody], to.dl) &&
+            [...sight].every(page => provisionalStages.get(page)?.ready !== false)) {
+          tryCommitProvisionalStages();
+          break;
+        }
+      }
+    }
     for (const page of pages) {
       const stage = provisionalStages.get(page);
       // (the page's list did not change since it was put off, whatever revisions came after)
@@ -2251,18 +2276,26 @@ function waitForDisplacedReadingLine(div, dl, paper) {
 // swap. The announced count can grow before the last list has arrived.
 function canHoldBody(div, dl, rev, exact) {
   if (directEditor || canonicalAnchorPreview || documentReset.pending || !pageTopologyCount ||
-      dl.commands.some(cmd => cmd.op === 'canon') || !pagesInSight().has(dl.page)) return false;
+      dl.commands.some(cmd => cmd.op === 'canon')) return false;
+  // A brief scroll out and back must not retire existing ink before
+  // the group switches. Don't start holding any new offscreen paper.
+  const sight = pagesInSight();
+  if (!sight.has(dl.page) && !(div.heldBody && provisionalRemovedPages.size)) return false;
   const count = currentCanonicalPageCount(canonical, committedCanonicalGeneration, documentReset.adoptedEpoch, rev);
   if (!provisionalRemovedPages.size && (count === null || count === pageTopologyCount)) return false;
   const old = exact ? div.exactListDl : div.provisionalDl;
   if (!old || !bodyFragments(old).size || div.classList.contains('awaiting-canonical')) return false;
-  if (exact ? !(Number(div.dataset.canonPresentedRev) < rev && div.exactListSrc === div.dataset.canonPresentedSrc)
-    : div.provisionalSnapshot?.documentEpoch !== documentReset.adoptedEpoch || !(Number(div.dataset.provRev) < rev)) return false;
-  // An earlier delivery can already have published the destination.
-  for (const other of pageDivs.values()) {
+  const oldRev = Number(exact ? div.dataset.canonPresentedRev : div.dataset.provRev);
+  if (!(oldRev < rev) || (exact ? div.exactListSrc !== div.dataset.canonPresentedSrc
+    : div.provisionalSnapshot?.documentEpoch !== documentReset.adoptedEpoch)) return false;
+  // A late list can arrive after a different sheet has already switched,
+  // even across a second edit. The old spread is no longer intact.
+  for (const [n, other] of pageDivs) {
     if (other === div || other.heldBody) continue;
     const final = other.classList.contains('is-final');
-    if (Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev) !== rev) continue;
+    const shown = Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev);
+    if (shown > oldRev && sight.has(n)) return false;
+    if (shown !== rev) continue;
     const painted = final ? other.exactListDl : other.provisionalDl;
     if (painted && !paperOfAnotherPage(old, painted)) return false;
   }

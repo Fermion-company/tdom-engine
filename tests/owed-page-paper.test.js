@@ -300,6 +300,88 @@ test('paste with only the insertion sheet waiting leaves no blank and no duplica
   }
 });
 
+for (const sourceRev of [2, 3]) test('a late sheet cannot restore a deleted row beside a newer spread, revision ' + sourceRev, () => {
+  const v = reflow(pairs, { anchor: 1 });
+  const after = pairs.slice(4);
+  v.send(after, [1, 3, 4]);
+  assert.deepEqual(v.front(1), [5, 6]);
+  assert.deepEqual(v.front(2), [3, 4]);
+  v.appliedSrcRev = sourceRev;
+  v.send(after, [2], [2]);
+  assert.deepEqual(v.front(2), []);
+  assert.equal(v.pageDivs.get(2).heldBody ?? null, null);
+  v.send(after, [2]);
+  assert.deepEqual(v.front(2), [7, 8]);
+});
+
+test('scrolling the held sheet away reveals its ready destination without another delivery', () => {
+  const v = reflow(pairs, { anchor: 3, height: 2440 });
+  const after = [...pairs.slice(0, 4), ...pairs.slice(6)];
+  v.send(after, [3, 4, 5, 6, 7], [4, 5]);
+  assert.deepEqual(v.front(4), [7, 8]);
+  assert.deepEqual(v.front(5), [9, 10]);
+  v.appliedSrcRev++;
+  v.send(after, [7]);
+  v.pagesEl.scrollTop = 0;
+  vm.runInContext(span('const NEAR_SIGHT_PAGES', 'function buildDeferredStages') +
+    '\nstageDeferredNearSight()', v);
+  v.advance(0);
+  assert.deepEqual(v.front(3), [7, 8]);
+  assert.deepEqual(v.front(4), []);
+  v.send(after, [4, 5]);
+  assert.deepEqual(v.front(4), [9, 10]);
+});
+
+test('a carried list offscreen keeps its old ink only until the group switches', () => {
+  const v = reflow(pairs, { anchor: 3, height: 2440 });
+  const after = [...pairs.slice(0, 4), ...pairs.slice(6)];
+  v.send(after, [3, 4, 5, 6, 7], [4, 5, 6]);
+  assert.deepEqual(v.front(6), []);
+  v.pagesEl.scrollTop = 820;
+  v.appliedSrcRev++;
+  v.send(after, [7]);
+  v.pagesEl.scrollTop = 1640;
+  assert.deepEqual(v.front(5), [9, 10]);
+  v.send(after, [4, 5, 6]);
+  assert.deepEqual(v.front(4), [9, 10]);
+  assert.deepEqual(v.front(5), [11, 12]);
+});
+
+test('a failed build warms the destination before the held source, once each', () => {
+  const v = reflow(pairs, { height: 2440 });
+  const after = [...pairs.slice(2), [17, 4], [18, 4], [19, 8]];
+  v.send(pairs.slice(2), [1, 2, 3, 4], [2, 3]);
+  v.appliedSrcRev++;
+  v.send(after, [8]); // The new ninth sheet is still in transit.
+  assert.deepEqual(v.front(3), [5, 6]);
+  v.canonical.error = 'failed';
+  v.canonical.errorRev = v.appliedSrcRev;
+  v.pagesEl.scrollTop = 820;
+  const warmed = [];
+  Object.assign(v, {
+    window: { setTimeout: v.setTimeout, clearTimeout(t) { if (t) v.clearTimeout(t); } },
+    inFlight: false, composing: false, pendingHeadWarm: null,
+    fetch(url, options) {
+      assert.equal(url, '/warm');
+      warmed.push(JSON.parse(options.body).page);
+      return Promise.resolve();
+    },
+  });
+  vm.runInContext('let viewportWarmTimer = null, viewportWarmKey = "";\n' +
+    span('function scheduleViewportWarm(', 'function flushDirectPresentationUpdates'), v);
+  v.scheduleViewportWarm();
+  v.advance(160);
+  assert.deepEqual(warmed, [2]);
+  assert.deepEqual(v.front(3), [5, 6]);
+  v.send(after, [2]);
+  assert.deepEqual(v.front(2), [5, 6]);
+  assert.deepEqual(v.front(3), []);
+  v.advance(160);
+  assert.deepEqual(warmed, [2, 3]);
+  v.send(after, [3]);
+  assert.deepEqual(v.front(3), [7, 8]);
+});
+
 test('scrolling away before a partial commit cannot leave duplicate or deleted ink on return', () => {
   const v = reflow(pairs, { anchor: 2 });
   const after = [...pairs.slice(0, 3), ...pairs.slice(5)];
