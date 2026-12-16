@@ -1217,18 +1217,8 @@ function scheduleViewportWarm({ owedOnly = false } = {}) {
     if (owed !== null) nearest = owed;
     else if (owedOnly) return;
     if (nearest === null) return;
-    const keyFor = page => `${documentReset.adoptedEpoch}:${appliedSrcRev}:${page}`;
-    if (viewportWarmKey === keyFor(nearest)) return;
-    // Once a failed build lets sheets switch independently, use this
-    // warm for the receiver first, before replacing its only visible copy.
-    const div = pageDivs.get(owed);
-    if (div?.heldBody && !provisionalRemovedPages.size && canonicalCountStalled(canonical, appliedSrcRev)) {
-      const to = provisionalStages.get(owed - 1);
-      if (to && !to.ready && !pageEditGroup.has(owed - 1) && pagesInSight().has(owed - 1) &&
-          to.dl.commands.some(owesExactInk) && bodyFragments(to.dl).size &&
-          !paperOfAnotherPage(div[div.heldBody], to.dl) && viewportWarmKey !== keyFor(owed - 1)) nearest = owed - 1;
-    }
-    const key = keyFor(nearest);
+    const key = `${documentReset.adoptedEpoch}:${appliedSrcRev}:${nearest}`;
+    if (viewportWarmKey === key) return;
     viewportWarmKey = key;
     void fetch('/warm', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -2296,7 +2286,10 @@ function canHoldBody(div, dl, rev, exact) {
   const count = currentCanonicalPageCount(canonical, committedCanonicalGeneration, documentReset.adoptedEpoch, rev);
   if (!provisionalRemovedPages.size && (count === null || count === pageTopologyCount)) return false;
   const old = exact ? div.exactListDl : div.provisionalDl;
-  if (!old || !bodyFragments(old).size || div.classList.contains('awaiting-canonical')) return false;
+  if (!old || div.classList.contains('awaiting-canonical')) return false;
+  // A picture (even one with source hit boxes) is not a line of text.
+  if (!old.commands.some(cmd => (cmd.op === 'glyphs' || cmd.op === 'outline' && cmd.g.length) &&
+      cmd.src && !String(cmd.src).startsWith('_') && !furnitureBandOf(cmd) && commandDrawsInk(cmd))) return false;
   const oldRev = Number(exact ? div.dataset.canonPresentedRev : div.dataset.provRev);
   if (!(oldRev < rev) || (exact ? div.exactListSrc !== div.dataset.canonPresentedSrc
     : div.provisionalSnapshot?.documentEpoch !== documentReset.adoptedEpoch)) return false;
@@ -2306,18 +2299,25 @@ function canHoldBody(div, dl, rev, exact) {
     if (other === div || other.heldBody) continue;
     const final = other.classList.contains('is-final');
     const shown = Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev);
-    if (shown > oldRev && sight.has(n)) return false;
+    if (shown > oldRev && sight.has(n)) {
+      // A prior word edit may be newer than this sheet. Its replacement
+      // in the same pending shrink has not yet received the moving text.
+      const next = provisionalDisplayLists.get(n);
+      if (shown >= rev || !provisionalRemovedPages.size || !next || !bodyFragments(next).size ||
+          !pageListRev.has(n) || pageListRev.get(n) !== pageListRev.get(dl.page) ||
+          paperOfAnotherPage(old, next)) return false;
+    }
     if (shown !== rev) continue;
     const painted = final ? other.exactListDl : other.provisionalDl;
     if (painted && !paperOfAnotherPage(old, painted)) return false;
   }
   return true;
 }
-function releaseHeldBody(div) {
+function releaseHeldBody(div, { keepExact = false } = {}) {
   const body = div.heldBody;
   div.heldBody = null;
   if (body === 'provisionalDl') dropProvisionalPaper(div);
-  else dropExactPaper(div, div.querySelector('img.canon'), Number(div.dataset.page));
+  else if (!keepExact) dropExactPaper(div, div.querySelector('img.canon'), Number(div.dataset.page));
 }
 function retireDisplacedPaper(div, dl, rev, followReadingLine = true) {
   if (!div) return;
@@ -3879,6 +3879,7 @@ function activePaperGeometry(page = null) {
 
 function prepareOpaqueShell(div) {
   if (!div || !usesCanonicalSurface()) return;
+  if (div.heldBody) releaseHeldBody(div);
   div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
   div.querySelectorAll('.chunkwin, .tdom-staged-furniture').forEach((element) => element.remove());
   delete div.stagedFurniture;
@@ -5335,7 +5336,10 @@ function updateCanonState(n) {
     );
     div.classList.toggle('is-final', targetPresented);
     div.classList.remove('is-partial', 'phantom');
-    if (targetPresented) tryApplyPendingCanonicalAnchor();
+    if (targetPresented) {
+      if (div.heldBody) releaseHeldBody(div, { keepExact: true });
+      tryApplyPendingCanonicalAnchor();
+    }
     return;
   }
   noteCanonicalGeneration(canonical);
@@ -5417,7 +5421,7 @@ function updateCanonState(n) {
   // Bind the list to the mounted image. A wanted image that is still
   // decoding cannot describe the paper that's already on screen.
   if (state === 'final' && fresh && targetPresented) {
-    div.heldBody = null;
+    if (div.heldBody) releaseHeldBody(div, { keepExact: true });
     const rev = useShip ? ship.srcRev : shownGen.rev;
     const list = stage?.dl ?? provisionalDisplayLists.get(n);
     const committed = committedCanonicalGeneration;
@@ -10262,6 +10266,7 @@ async function openDirectEditor(
   directEditor.revisitOffsets = Array.from({ length: directEditor.revisitTokens.length + 1 }, (_, index) => index);
   directEditor.revisitBasisIds = [...directEditor.revisitModelIds];
   directEditor.revisitBasisOffsets = [...directEditor.revisitOffsets];
+  for (const div of pageDivs.values()) if (div.heldBody) releaseHeldBody(div);
   if (inputOpening) inputOpening.sessionId = sessionId;
   requestDirectEditorPresentationAnchor(directEditor);
   // Position synchronously. Math WYSIWYG is loaded lazily and must not
@@ -10936,6 +10941,7 @@ async function activateDirectEditorAtPoint(event) {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (event.target?.closest?.('.tdom-direct-editor')) return;
   const clickedPage = pageAtClientPoint(event, event.target);
+  if (!clickedPage) return;
   const shipping = presentedShippingPageState(clickedPage);
   if (shipping) {
     event = await sourceMappedShipClick(clickedPage, event, shipping, openingDirectInput);
@@ -10946,6 +10952,7 @@ async function activateDirectEditorAtPoint(event) {
     event.target?.closest?.('[data-edit], .tdom-source-hit, [data-src]');
   if (!target) return;
   const targetPage = pageAtClientPoint(event, target);
+  if (!targetPage) return;
   const canonicalClick = usesDirectEditSurface(targetPage);
   const presented = canonicalClick ? presentedPageState(targetPage) : null;
   const provisionalSnapshot = targetPage?.provisionalSnapshot;
@@ -11833,7 +11840,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const Anchor = globalThis.TdomViewAnchor;
       const line = Number(data.sourceLine);
       if (!Anchor || !data.sourceFile || !Number.isInteger(line)) return null;
-      const resident = sortedPages().filter(([, div]) => div.dataset.prov === '1' && !div.classList.contains('is-final') && div.provisionalDl);
+      const resident = sortedPages().filter(([, div]) =>
+        !div.heldBody && div.dataset.prov === '1' && !div.classList.contains('is-final') && div.provisionalDl);
       const snapshot = resident[0]?.[1].provisionalSnapshot;
       const block = (snapshot?.blocks ?? []).find((b) => sameSourceFile(b.source?.file, data.sourceFile) &&
         line >= Number(b.source?.start?.line) && line <= Number(b.source?.end?.line));

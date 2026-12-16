@@ -44,7 +44,10 @@ function fakePage(n) {
     },
     querySelectorAll: (selector) => selector === ':scope > .chunkwin' ? page.children.filter((c) => c.kind === 'chunkwin') : [],
     getBoundingClientRect: () => ({ top: (n - 1) * 820, bottom: (n - 1) * 820 + 800, left: 0, width: 600, height: 800 }),
-    append(child) { page.children.push(child); },
+    append(child) {
+      child.remove ??= () => { page.children = page.children.filter(c => c !== child); };
+      page.children.push(child);
+    },
     remove() { page.isConnected = false; },
     add(kind, extra = {}) {
       const child = { kind, dataset: {}, style: {}, ...extra, remove() { page.children = page.children.filter((c) => c !== child); } };
@@ -123,13 +126,13 @@ const folio = (page) => ({ op: 'folio', x: 300, y: 780, text: String(page) });
 function sheets(heights) {
   const pages = [];
   let used = 8;
-  for (const [id, h] of heights) {
+  for (const [id, h, text] of heights) {
     if (used + h > 8) {
       pages.push(pageList(pages.length + 1, []));
       used = 0;
     }
     pages.at(-1).commands.push({ op: 'glyphs', src: 'b' + id, line: 0, x: 72,
-      y: 80 + 80 * used + 40 * h, w: 40, text: 'Text ' + id, size: 10 });
+      y: 80 + 80 * used + 40 * h, w: 40, text: text ?? 'Text ' + id, size: 10 });
     used += h;
   }
   return pages;
@@ -193,14 +196,14 @@ function reflow(before, { anchor = 1, height = 1620, exact = true, select = span
       snapshot: { srcRev: v.appliedSrcRev, documentEpoch: 1 }, staging: { childNodes: [{ kind: 'svg' }] } });
   };
   let rev = 1;
-  v.send = (after, numbers, missing = [], kind = 'pending-exact') => {
+  v.send = (after, numbers, missing = [], kind = 'pending-exact', editIds = null) => {
     const lists = sheets(after);
     const patches = numbers.map(n => {
       const dl = lists[n - 1];
       if (missing.includes(n)) dl.commands.push({ op: kind, src: dl.commands[0].src });
       return { type: 'replace-page', displayList: dl };
     });
-    v.stageProvisionalPatches(patches, false, lists.length, null, ++rev);
+    v.stageProvisionalPatches(patches, false, lists.length, editIds, ++rev);
     v.advance(0);
   };
   v.frontRows = n => {
@@ -456,15 +459,58 @@ test('a deletion before the pasted tail arrives cannot leave deleted text after 
   assert.deepEqual(v.front(2), [8]);
 });
 
-test('a failed build warms the destination before the held source, once each', () => {
-  const v = reflow(pairs, { height: 2440 });
-  const after = [...pairs.slice(2), [17, 4], [18, 4], [19, 8]];
-  v.send(pairs.slice(2), [1, 2, 3, 4], [2, 3]);
+for (const [at, removed, added, first, neighbour] of [
+  [1, 3, 5, 21, [1, 21]],
+  [2, 2, 3, 17, [19, 5]],
+  [2, 4, 5, 17, [19, 20]],
+]) {
+  test('replacement paste drops deleted rows when the adjacent sheet switches, at ' + at + ' replacing ' + removed, () => {
+    const anchor = at === 1 ? 1 : 2;
+    const v = reflow(pairs, { anchor });
+    const inserted = Array.from({ length: added }, (_, i) => [first + i, 4]);
+    const after = [...pairs.slice(0, at), ...inserted, ...pairs.slice(at + removed)];
+    const edited = new Set([...pairs.slice(at, at + removed), ...inserted].map(([id]) => 'b' + id));
+    v.send(after, [anchor, anchor + 1, anchor + 2, anchor + 3], [2], 'pending-exact', edited);
+    assert.deepEqual(v.front(anchor === 1 ? 1 : 3), neighbour);
+    assert.deepEqual(v.front(2), []);
+    v.advance(anchor === 1 ? 100 : 150);
+    v.send(after, anchor === 1 ? [5, 6, 7, 8, 9] : [6, 7, 8, 9]);
+    v.advance(anchor === 1 ? 20 : 200);
+    assert.deepEqual(v.front(2), []);
+    v.send(after, [2]);
+    assert.deepEqual(v.front(2), anchor === 1 ? [22, 23] : [17, 18]);
+  });
+}
+
+test('a completed word edit on the receiving sheet does not preempt the next page move', () => {
+  const v = reflow(pairs);
+  const edited = [[1, 4, 'change'], ...pairs.slice(1)];
+  v.send(edited, [1]);
+  v.advance(400);
+  assert.equal(v.presentationPending([...v.pageDivs].slice(0, 2)), false);
+  assert.equal(v.frontRows(1)[0].text, 'change');
   v.appliedSrcRev++;
-  v.send(after, [8]); // The new ninth sheet is still in transit.
+  const after = edited.slice(2);
+  v.send(after, [1, 2, 3, 4, 7], [2]);
+  for (let frame = 0; frame < 6; frame++) {
+    v.advance(16);
+    assert.deepEqual(v.front(1), [1, 2]);
+    assert.deepEqual(v.front(2), [3, 4]);
+  }
+  v.advance(4);
+  v.send(after, [2]);
+  assert.deepEqual(v.front(1), [3, 4]);
+  assert.deepEqual(v.front(2), [5, 6]);
+});
+
+test('a second scroll while a warm is outstanding keeps the nearest owed page first', () => {
+  const v = reflow(pairs, { height: 2440 });
+  const after = [...pairs.slice(2), [21, 4], [22, 4], [23, 4], [24, 4]];
+  v.send(pairs.slice(2), [1, 2, 3, 4], [2, 3]);
+  v.advance(100);
+  v.appliedSrcRev++;
+  v.send(after, [8, 9]);
   assert.deepEqual(v.front(3), [5, 6]);
-  v.canonical.error = 'failed';
-  v.canonical.errorRev = v.appliedSrcRev;
   v.pagesEl.scrollTop = 820;
   const warmed = [];
   Object.assign(v, {
@@ -479,16 +525,117 @@ test('a failed build warms the destination before the held source, once each', (
   vm.runInContext('let viewportWarmTimer = null, viewportWarmKey = "";\n' +
     span('function scheduleViewportWarm(', 'function flushDirectPresentationUpdates'), v);
   v.scheduleViewportWarm();
+  v.advance(100);
+  Object.assign(v.canonical, { error: 'failed', errorRev: v.appliedSrcRev });
+  v.advance(60);
+  assert.deepEqual(warmed, [3]);
+  v.advance(150);
+  v.pagesEl.scrollTop += 10;
+  v.scheduleViewportWarm();
   v.advance(160);
-  assert.deepEqual(warmed, [2]);
-  assert.deepEqual(v.front(3), [5, 6]);
+  assert.deepEqual(warmed, [3]);
+  v.advance(190);
+  v.send(after, [3]);
+  v.advance(160);
+  assert.deepEqual(warmed, [3, 2]);
+  v.advance(500);
   v.send(after, [2]);
   assert.deepEqual(v.front(2), [5, 6]);
-  assert.deepEqual(v.front(3), []);
-  v.advance(160);
-  assert.deepEqual(warmed, [2, 3]);
-  v.send(after, [3]);
   assert.deepEqual(v.front(3), [7, 8]);
+  assert.equal(v.presentationPending([...v.pageDivs].slice(1, 4)), false);
+  v.scheduleViewportWarm();
+  v.advance(160);
+  assert.deepEqual(warmed, [3, 2, 3]);
+});
+
+test('a held provisional sheet cannot locate a source line or start a click lookup', async () => {
+  const v = reflow(pairs);
+  const edited = pairs.map(([id, h]) => id === 3 ? [id, h, 'change'] : [id, h]);
+  vm.runInContext("viewEditSrcs = new Set(['b3'])", v);
+  v.send(edited, [2]);
+  v.advance(400);
+  const page = v.pageDivs.get(2);
+  const source = { file: 'sample.tex', start: { line: 3 }, end: { line: 3 } };
+  page.provisionalSnapshot.blocks = [{ id: 'b3', source }];
+  const lookups = [];
+  Object.assign(v, {
+    sortedPages: () => [...v.pageDivs], sameSourceFile: (a, b) => a === b,
+    presentedShippingPageState: () => null, usesDirectEditSurface: () => false,
+    openingDirectInput: null, focusDirectOpeningInput: () => lookups.push('focus'),
+    editRegionById: async id => { lookups.push(id); },
+  });
+  vm.runInContext(span('    const handoffLinePlace =', '    let handoffContent =') +
+    '\nthis.place = handoffLinePlace;\n' +
+    span('async function activateDirectEditorAtPoint(', 'let directPointer ='), v);
+  const line = { sourceFile: source.file, sourceLine: 3, page: 2 };
+  const target = { dataset: { edit: 'b3' }, closest(selector) {
+    if (selector === '#pages > .page') return page;
+    return selector.includes('[data-edit]') ? this : null;
+  } };
+  const click = { target, clientX: 72, clientY: 1060, preventDefault() {}, stopPropagation() {} };
+  assert.equal(v.place(line)?.n, 2);
+  await v.activateDirectEditorAtPoint(click);
+  assert.deepEqual(lookups, ['focus', 'b3']);
+  v.appliedSrcRev++;
+  v.send(edited.slice(2), [1, 2, 3, 4], [2]);
+  assert.equal(page.heldBody, 'provisionalDl');
+  assert.equal(v.place(line), null);
+  await v.activateDirectEditorAtPoint(click);
+  assert.deepEqual(lookups, ['focus', 'b3']);
+});
+
+test('a deleted picture and its hit box do not qualify as body text', () => {
+  const v = reflow([[1, 8], [2, 8], [3, 8], [4, 8]]);
+  const page = v.pageDivs.get(2);
+  const picture = pageList(2, [
+    { op: 'sourcebox', src: 'b2', ink: 1, line: 0, x: 72, y: 380, w: 240, h: 12 },
+    { op: 'chunk', src: 'b2', chunk: 'b2', cv: 1, x: 72, y: 378, w: 240, h: 31, sy: 0, ch: 31 },
+  ]);
+  page.exactListDl = picture;
+  v.provisionalDisplayLists.set(2, picture);
+  v.noteListContent(page, picture, 1, false);
+  const after = [[1, 8], [3, 8], [4, 8]];
+  v.send(after, [2, 3], [2]);
+  assert.equal(page.querySelector('img.canon'), null);
+  assert.ok(!page.heldBody);
+  v.advance(100);
+  v.send(after, [2]);
+  assert.deepEqual(v.front(2), [3]);
+});
+
+for (const mode of ['opaque', 'overlay', 'canonical', 'direct']) test('switching to ' + mode + ' releases held paper', () => {
+  for (const exact of [false, true]) {
+    const v = reflow(pairs, { exact });
+    v.send(pairs.slice(2), [1, 2, 3, 4], [2]);
+    v.advance(1000); // Let the reading-line allowance on the provisional sheet expire.
+    const page = v.pageDivs.get(2);
+    assert.ok(page.heldBody);
+    if (mode === 'direct') {
+      // Open on the other sheet. Exercise session setup after editor creation.
+      v.directEditor = { pageNumber: 1 };
+      v.directRevisitTokens = () => [];
+      vm.runInContext(span('  directEditor.revisitModelIds = [];', '  if (inputOpening) inputOpening.sessionId'), v);
+      assert.deepEqual(v.front(2), []);
+    } else if (mode === 'opaque') {
+      vm.runInContext(span('function prepareOpaqueShell(', 'function setMode('), v);
+      v.mode = 'opaque';
+      v.activePaperGeometry = () => ({ width: 600, height: 800 });
+      v.prepareOpaqueShell(page);
+      assert.deepEqual(v.front(2), []);
+    } else {
+      if (mode === 'overlay') {
+        v.canonicalAnchorForPage = () => ({ baseGeneration: 1, baseRev: 1 });
+        v.tryApplyPendingCanonicalAnchor = () => {};
+      } else v.canonicalAt(2);
+      v.updateCanonState(2);
+      assert.ok(page.classList.contains('is-final'));
+      assert.equal(page.dataset.canonPresentedRev, mode === 'overlay' ? '1' : '2');
+    }
+    if (exact && (mode === 'opaque' || mode === 'direct')) assert.equal(page.querySelector('img.canon'), null);
+    assert.ok(!page.heldBody);
+    assert.ok(!page.provisionalDl);
+    assert.equal(page.querySelector(':scope > svg'), null);
+  }
 });
 
 test('scrolling away before a partial commit cannot leave duplicate or deleted ink on return', () => {
