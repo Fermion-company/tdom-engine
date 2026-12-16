@@ -12,6 +12,7 @@
 // the image loads are faked.
 
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -19,9 +20,12 @@ import vm from 'node:vm';
 import { provisionalViewer, pageList } from './helpers/provisional-viewer.js';
 
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
-const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
-const STAGING = span('const listOwesExactInk', '/** Unified SVG page:');
-const CANON_STATE = span('function updateCanonState', 'function updateBadge');
+const spansOf = source => (start, end) => {
+  const at = source.indexOf(start);
+  return source.slice(at, source.indexOf(end, at + start.length));
+};
+const span = spansOf(app);
+const stagingOf = select => select('const listOwesExactInk', '/** Unified SVG page:');
 
 function fakePage(n) {
   const classes = new Set(['page']);
@@ -61,8 +65,10 @@ function paint(page, dl, rev) {
   page.dataset.provRev = String(rev);
 }
 
-function viewerOf(pageCount) {
-  const viewer = provisionalViewer([], 0);
+function viewerOf(pageCount, select = span) {
+  const viewer = provisionalViewer([], 0, select);
+  const staging = stagingOf(select);
+  const canonState = select('function updateCanonState', 'function updateBadge');
   const traced = [];
   Object.assign(viewer, {
     geometry: { paperwidth: 600, paperheight: 800 }, mode: 'structured', embeddedHost: false, directEditor: null,
@@ -94,7 +100,7 @@ function viewerOf(pageCount) {
   });
   viewer.pageDivs.clear();
   for (let n = 1; n <= pageCount; n++) viewer.pageDivs.set(n, fakePage(n));
-  vm.runInContext(`${STAGING}\n${CANON_STATE}\nthis.renderPage = renderPage; this.updateCanonState = updateCanonState; this.noteListContent = noteListContent;`, viewer);
+  vm.runInContext(`${staging}\n${canonState}\nthis.renderPage = renderPage; this.updateCanonState = updateCanonState; this.noteListContent = noteListContent;`, viewer);
   viewer.canonicalAt = (rev) => { viewer.canonical = { id: rev, rev, pageCount }; };
   return viewer;
 }
@@ -129,12 +135,12 @@ function sheets(heights) {
   return pages;
 }
 const pairs = Array.from({ length: 16 }, (_, i) => [i + 1, 4]);
-function reflow(before, { anchor = 1, height = 1620, exact = true } = {}) {
+function reflow(before, { anchor = 1, height = 1620, exact = true, select = span } = {}) {
   const initial = sheets(before);
   if (anchor === 4) for (const dl of initial) for (const c of dl.commands) {
     c.text = String.fromCharCode(64 + Number(c.src.slice(1))).repeat(8);
   }
-  const v = viewerOf(initial.length);
+  const v = viewerOf(initial.length, select);
   v.canonicalAt(1);
   v.committedCanonicalGeneration = { ...v.canonical, epoch: 1, residentLayoutCompatible: true };
   v.appliedSrcRev = 2;
@@ -145,7 +151,7 @@ function reflow(before, { anchor = 1, height = 1620, exact = true } = {}) {
   v.window = {};
   vm.runInContext(readFileSync(new URL('../web/view-anchor.js', import.meta.url), 'utf8') +
     '\nthis.TdomViewAnchor = window.TdomViewAnchor;\n' +
-    span('function pageAtClientPoint(', 'function sourceColumnForOpaqueClick('), v);
+    select('function pageAtClientPoint(', 'function sourceColumnForOpaqueClick('), v);
   for (const dl of initial) {
     const d = v.pageDivs.get(dl.page);
     v.provisionalDisplayLists.set(dl.page, dl);
@@ -197,12 +203,13 @@ function reflow(before, { anchor = 1, height = 1620, exact = true } = {}) {
     v.stageProvisionalPatches(patches, false, lists.length, null, ++rev);
     v.advance(0);
   };
-  v.front = n => {
+  v.frontRows = n => {
     const d = v.pageDivs.get(n);
     if (!d || d.classList.contains('awaiting-canonical')) return [];
     const dl = d.classList.contains('is-final') ? d.querySelector('img.canon') && d.exactListDl : d.provisionalDl;
-    return dl?.commands.filter(c => c.op === 'glyphs').map(c => Number(c.src.slice(1))) ?? [];
+    return dl?.commands.filter(c => c.op === 'glyphs') ?? [];
   };
+  v.front = n => v.frontRows(n).map(c => Number(c.src.slice(1)));
   return v;
 }
 
@@ -259,44 +266,92 @@ for (const [label, before, after, missing] of [
   assert.deepEqual(v.front(2), sheets(after)[1].commands.map(c => Number(c.src.slice(1))));
 });
 
-// A full response can complete the other half of the move before the
-// announced last page arrives. Check both ends, including a lost row on
-// a sheet which isn't itself waiting for pixels.
-for (const missing of [[2], [2, 3]]) test('the second paragraph stays visible when a word pushes it to the next sheet, waiting on ' + missing,
-  { todo: 'オーナーの判断待ち：増える側で末尾が後送の間' }, () => {
-  const v = reflow(short);
-  vm.runInContext("viewEditSrcs = new Set(['b1'])", v);
-  const after = [[1, 5], ...short.slice(1)];
-  v.send(after, [1, 2, 3, 4], missing);
-  v.advance(50);
-  const first = [v.front(1), v.front(2), v.front(3)];
-  v.advance(50);
-  v.send(after, [5, 6]);
-  const late = [v.front(1), v.front(2), v.front(3)];
-  v.advance(20);
-  v.send(after, missing);
-  assert.deepEqual([v.front(1), v.front(2)], [[1], [2]]);
-  for (const pages of [first, late]) {
-    assert.equal(pages.slice(0, 2).flat().filter(id => id === 2).length, 1, JSON.stringify(pages));
-  }
+// Replay both transactions and rendering from the same revision. A shallow
+// checkout can lack the pinned blob, so also keep its visible frames below.
+const dev = spawnSync('git', ['cat-file', 'blob', '5778e7335d4e62453a1f2e265cf32f83499c5f70:web/app.js'], {
+  cwd: new URL('..', import.meta.url), encoding: 'utf8', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
 });
 
-test('paste with only the insertion sheet waiting leaves no blank and no duplicate',
-  { todo: 'オーナーの判断待ち：増える側で末尾が後送の間' }, () => {
-  const v = reflow(pairs, { height: 2440 });
-  const after = [...pairs.slice(0, 2), [17, 4], [18, 4], ...pairs.slice(2)];
-  v.send(after, [2, 3, 4, 5], [2]);
-  v.advance(50);
-  const first = [v.front(2), v.front(3)];
-  v.advance(50);
-  v.send(after, [6, 7, 8, 9]);
-  const late = [v.front(2), v.front(3)];
-  v.advance(20);
-  v.send(after, [2]);
-  assert.deepEqual([v.front(2), v.front(3)], [[17, 18], [3, 4]]);
-  for (const pages of [first, late]) {
-    assert.equal(pages.flat().filter(id => id === 3).length, 1);
-    assert.notEqual(pages[0].length, 0, JSON.stringify(pages));
+// Each fixture has one row per source, disjoint rectangles, and whole sheets
+// in view. Spaces have no ink. Track each glyph across the page boundary.
+function glyphs(pages) {
+  return pages.flatMap((rows, page) => rows.flatMap(row => Array.from(row.text, (ch, i) => ({
+    id: row.src + '@' + i + ':' + ch, slot: [page + 1, row.x, row.y].join('/'),
+    area: ch.trim() ? row.w * row.size / row.text.length : 0,
+  })).filter(g => g.area)));
+}
+
+function inkBudget() {
+  return {
+    range: new Set(), run: 0, longest: 0, total: 0, area: 0,
+    sample(affected) {
+      for (const g of affected) this.range.add(g.slot + '/' + g.id);
+      this.run = affected.length ? this.run + 1 : 0;
+      if (this.run) this.total++;
+      this.longest = Math.max(this.longest, this.run);
+      this.area = Math.max(this.area, affected.reduce((sum, g) => sum + g.area, 0));
+    },
+  };
+}
+
+for (const [label, paste, missing] of [
+  ['word, page 2 waiting', false, [2]],
+  ['word, pages 2 and 3 waiting', false, [2, 3]],
+  ['paste, insertion page waiting', true, [2]],
+]) test(label + ': missing and duplicate ink stay within dev while the last sheet is late', t => {
+  const before = paste ? pairs : short;
+  const after = paste ? [...pairs.slice(0, 2), [17, 4], [18, 4], ...pairs.slice(2)] : [[1, 5], ...short.slice(1)];
+  const visible = paste ? [1, 2, 3] : [1, 2];
+  const next = sheets(after);
+  const wanted = visible.map(n => next[n - 1].commands);
+  const oldInk = glyphs(sheets(before).slice(0, visible.length).map(dl => dl.commands));
+  const newInk = glyphs(wanted);
+  // On 5778e73 the source (word) or destination (paste) switches at once.
+  // Only sheet 2 is empty, through the tail delivery at 100 ms until 120 ms.
+  const recorded = wanted.map((rows, i) => i === 1 ? [] : rows);
+
+  function replay(select) {
+    const v = select && reflow(before, { height: paste ? 2440 : 1620, select });
+    if (v) {
+      if (!paste) vm.runInContext("viewEditSrcs = new Set(['b1'])", v);
+      v.send(after, paste ? [2, 3, 4, 5] : [1, 2, 3, 4], missing);
+      assert.equal(v.provisionalDisplayLists.has(next.length), false);
+    }
+    const gap = inkBudget(), duplicate = inkBudget();
+    let switched = false;
+    // One sample per virtual millisecond, including the 20 ms after the tail.
+    for (let ms = 0; ms < 120; ms++) {
+      if (v && ms === 100) {
+        v.send(after, paste ? [6, 7, 8, 9] : [5, 6]);
+        assert.equal(v.provisionalDisplayLists.has(next.length), true);
+      }
+      const front = v ? visible.map(v.frontRows) : recorded;
+      if (select && select !== span) assert.deepEqual(front, recorded, 'pinned dev frame at ' + ms + ' ms');
+      const ink = glyphs(front);
+      const present = g => ink.some(c => c.slot === g.slot && c.id === g.id);
+      switched ||= newInk.some(g => present(g) && !oldInk.some(c => c.slot === g.slot && c.id === g.id));
+      gap.sample((switched ? newInk : oldInk).filter(g => !present(g)));
+      duplicate.sample(ink.filter((g, i) => ink.findIndex(c => c.id === g.id) !== i));
+      v?.advance(1);
+    }
+    if (v) {
+      v.send(after, missing);
+      assert.deepEqual(visible.map(v.frontRows), wanted);
+    }
+    return { gap, duplicate };
+  }
+
+  if (dev.status !== 0) t.diagnostic('Using recorded 5778e73 frames (git blob unavailable)');
+  const base = replay(dev.status === 0 ? spansOf(dev.stdout) : null);
+  const candidate = replay(span);
+  for (const kind of ['gap', 'duplicate']) {
+    const limit = base[kind], actual = candidate[kind];
+    const added = [...actual.range].filter(id => !limit.range.has(id));
+    assert.deepEqual(added, [], kind + ' on additional glyphs');
+    for (const metric of ['longest', 'total', 'area']) {
+      assert.ok(actual[metric] <= limit[metric],
+        `${kind} ${metric}: ${actual[metric]} exceeds dev ${limit[metric]}`);
+    }
   }
 });
 
@@ -1117,7 +1172,7 @@ test('Chromium composites exact and rendered furniture independently and preserv
       ...commands.filter(cmd => cmd.op === 'rule').map(cmd =>
         '<rect x="' + cmd.x + '" y="' + cmd.y + '" width="' + cmd.w + '" height="' + cmd.h + '" fill="' + cmd.color + '"/>'),
       '</svg>'];
-    ${STAGING}
+    ${stagingOf(span)}
     const sheet = document.getElementById('sheet');
     const head = { op: 'chunk', src: '_hf', hfSlot: 'h', chunk: '__hf-1-h', x: 0, y: 0, w: 100, h: 20, sy: 0 };
     const foot = { op: 'chunk', src: '_hf', hfSlot: 'f', chunk: '__hf-1-f', x: 0, y: 75, w: 100, h: 25, sy: 0 };

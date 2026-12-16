@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 const app = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
 const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
-const transactions = [
+const transactions = span => [
   span('function pageSetEnd', 'let composing'),
   span('function currentCanonicalPageCount', 'function srcOf'),
   span('function stageProvisionalPatches', 'function directPresentationBlocked'),
@@ -20,7 +20,7 @@ export const pageList = (page, commands = [{ op: 'glyphs', src: `b${page}`, text
 
 // Run the actual viewer transactions; only DOM shells and image/font decoding
 // are faked. In particular canonical clears stages just as the app does.
-export function provisionalViewer(pages, canonicalCount = pages.length) {
+export function provisionalViewer(pages, canonicalCount = pages.length, select = span) {
   const state = {
     mode: 'structured', previewPolicy: 'structured', appliedSrcRev: 1,
     provisionalStages: new Map(), provisionalRemovedPages: new Set(),
@@ -88,7 +88,7 @@ export function provisionalViewer(pages, canonicalCount = pages.length) {
     },
   };
   vm.createContext(state);
-  vm.runInContext(transactions, state);
+  vm.runInContext(transactions(select), state);
   state.commitCanonical = (pageCount, rev = state.appliedSrcRev) => {
     state.canonical = { id: rev, rev, pageCount };
     const batch = { key: String(rev), id: rev, rev, documentEpoch: 1, pageCount,
