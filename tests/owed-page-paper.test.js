@@ -41,6 +41,7 @@ function fakePage(n) {
     querySelectorAll: (selector) => selector === ':scope > .chunkwin' ? page.children.filter((c) => c.kind === 'chunkwin') : [],
     getBoundingClientRect: () => ({ top: (n - 1) * 820, bottom: (n - 1) * 820 + 800, left: 0, width: 600, height: 800 }),
     append(child) { page.children.push(child); },
+    remove() { page.isConnected = false; },
     add(kind, extra = {}) {
       const child = { kind, dataset: {}, style: {}, ...extra, remove() { page.children = page.children.filter((c) => c !== child); } };
       page.children.push(child);
@@ -110,6 +111,217 @@ const bands = (page) => [
   { op: 'chunk', src: '_hf', chunk: `__hf-${page}-f`, x: 0, y: 760, w: 600, h: 40, sy: 0, cv: 1 },
 ];
 const folio = (page) => ({ op: 'folio', x: 300, y: 780, text: String(page) });
+
+// Eight units fit a sheet. Use actual stage/commit, retirement, anchor and
+// count decisions, with decoding and delivery under the test's control.
+function sheets(heights) {
+  const pages = [];
+  let used = 8;
+  for (const [id, h] of heights) {
+    if (used + h > 8) {
+      pages.push(pageList(pages.length + 1, []));
+      used = 0;
+    }
+    pages.at(-1).commands.push({ op: 'glyphs', src: 'b' + id, line: 0, x: 72,
+      y: 80 + 80 * used + 40 * h, w: 40, text: 'Text ' + id, size: 10 });
+    used += h;
+  }
+  return pages;
+}
+const pairs = Array.from({ length: 16 }, (_, i) => [i + 1, 4]);
+function reflow(before, { anchor = 1, height = 1620, exact = true } = {}) {
+  const initial = sheets(before);
+  if (anchor === 4) for (const dl of initial) for (const c of dl.commands) {
+    c.text = String.fromCharCode(64 + Number(c.src.slice(1))).repeat(8);
+  }
+  const v = viewerOf(initial.length);
+  v.canonicalAt(1);
+  v.committedCanonicalGeneration = { ...v.canonical, epoch: 1, residentLayoutCompatible: true };
+  v.appliedSrcRev = 2;
+  v.pageTopologyCount = initial.length;
+  v.pagesEl.clientHeight = height;
+  v.pagesEl.scrollTop = (anchor - 1) * 820;
+  v.pagesEl.getBoundingClientRect = () => ({ top: 0, height, bottom: height, left: 0, width: 600 });
+  v.window = {};
+  vm.runInContext(readFileSync(new URL('../web/view-anchor.js', import.meta.url), 'utf8') +
+    '\nthis.TdomViewAnchor = window.TdomViewAnchor;\n' +
+    span('function pageAtClientPoint(', 'function sourceColumnForOpaqueClick('), v);
+  for (const dl of initial) {
+    const d = v.pageDivs.get(dl.page);
+    v.provisionalDisplayLists.set(dl.page, dl);
+    v.noteListContent(d, dl, 1, false);
+    v.committedPageSrcs.set(dl.page, v.displayListSrcs(dl));
+    d.getBoundingClientRect = () => {
+      const top = (dl.page - 1) * 820 - v.pagesEl.scrollTop;
+      return { top, bottom: top + 800, height: 800, width: 600, left: 0 };
+    };
+    if (exact) {
+      const src = '/canonical/' + dl.page + '.svg?c=1';
+      const img = d.add('canon', { complete: true, naturalWidth: 600, dataset: { src } });
+      if (dl.page === anchor) img.viewAnchorDl = { ...dl, exact: true };
+      Object.assign(d.dataset, { canonPresentedId: '1', canonPresentedRev: '1', canonPresentedSrc: src });
+      Object.assign(d, { exactListDl: dl, exactListRev: 1, exactListSrc: src });
+      d.classList.add('is-final');
+    } else {
+      paint(d, dl, 1);
+      d.provisionalSnapshot = { documentEpoch: 1, srcRev: 1 };
+    }
+  }
+  const micro = [], timers = [];
+  let now = 0;
+  v.performance = { now: () => now };
+  v.queueMicrotask = f => micro.push(f);
+  v.setTimeout = (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; };
+  v.clearTimeout = t => { t.cancelled = true; };
+  v.advance = ms => {
+    now += ms;
+    for (const t of timers) if (!t.cancelled && t.at <= now) { t.cancelled = true; t.fn(); }
+    while (micro.length) micro.shift()();
+  };
+  const build = v.renderPage;
+  v.renderPage = dl => {
+    if (dl.commands.some(c => c.op === 'pending-exact' || c.op === 'canon')) return build(dl);
+    v.pageDirtyRev.set(dl.page, v.appliedSrcRev);
+    v.noteListContent(v.pageDivs.get(dl.page), dl, v.appliedSrcRev, false);
+    v.provisionalStages.set(dl.page, { dl, sourceRev: v.appliedSrcRev, documentEpoch: 1, ready: true,
+      snapshot: { srcRev: v.appliedSrcRev, documentEpoch: 1 }, staging: { childNodes: [{ kind: 'svg' }] } });
+  };
+  let rev = 1;
+  v.send = (after, numbers, missing = [], kind = 'pending-exact') => {
+    const lists = sheets(after);
+    const patches = numbers.map(n => {
+      const dl = lists[n - 1];
+      if (missing.includes(n)) dl.commands.push({ op: kind, src: dl.commands[0].src });
+      return { type: 'replace-page', displayList: dl };
+    });
+    v.stageProvisionalPatches(patches, false, lists.length, null, ++rev);
+    v.advance(0);
+  };
+  v.front = n => {
+    const d = v.pageDivs.get(n);
+    if (!d || d.classList.contains('awaiting-canonical')) return [];
+    const dl = d.classList.contains('is-final') ? d.querySelector('img.canon') && d.exactListDl : d.provisionalDl;
+    return dl?.commands.filter(c => c.op === 'glyphs').map(c => Number(c.src.slice(1))) ?? [];
+  };
+  return v;
+}
+
+for (const exact of [true, false]) test('a shortening holds both pages until the replacement is painted, exact=' + exact, () => {
+  const v = reflow(pairs, { exact });
+  const after = [pairs[0], ...pairs.slice(3)];
+  v.send(after, [1, 2, 3, 4], [2]);
+  for (const elapsed of [100, 1000]) {
+    v.advance(elapsed);
+    assert.deepEqual(v.front(1), [1, 2]);
+    assert.deepEqual(v.front(2), [3, 4]);
+    assert.equal(v.presentationPending([...v.pageDivs].slice(0, 2)), true);
+  }
+  v.send(after, [2]);
+  assert.deepEqual(v.front(1), [1, 4], JSON.stringify([v.traced, v.demands, [...v.provisionalStages.keys()]]));
+  assert.deepEqual(v.front(2), [5, 6]);
+  assert.equal(v.pageDivs.size, 7);
+});
+
+test('the retired reading line is neither an anchor nor a hit while its ink covers the page', () => {
+  const v = reflow(pairs, { anchor: 4, height: 800 });
+  const after = [...pairs.slice(0, 6), ...pairs.slice(8)];
+  const page = v.pageDivs.get(4);
+  assert.equal(v.captureViewAnchor().kind, 'reading');
+  v.send(after, [4, 5, 6, 7], [4]);
+  assert.deepEqual(v.front(4), [7, 8]);
+  assert.equal(v.viewAnchorList(page), null);
+  assert.equal(v.pagePainted(4), false);
+  assert.equal(v.pageAtClientPoint({}, { closest: () => page }), null);
+  v.advance(100);
+  v.send(after, [4]);
+  assert.deepEqual(v.front(4), [9, 10]);
+  assert.equal(v.presentationPending([[4, page]]), false);
+  assert.equal(v.demands.some(d => d?.residentImpossible), false);
+  assert.equal(v.pageAtClientPoint({}, { closest: () => page }), page);
+});
+
+const short = [[1, 4], [2, 4], [3, 8], [4, 8], [5, 8], [6, 8]];
+for (const [label, before, after, missing] of [
+  ['paste', pairs, [...pairs.slice(0, 2), [17, 4], [18, 4], ...pairs.slice(2)], [2, 3]],
+  ['word or key', short, [[1, 5], ...short.slice(1)], [2, 3]],
+  ['undo after canonical', [pairs[0], ...pairs.slice(3)], pairs, [2, 3]],
+]) test(label + ' keeps old ink before a late last sheet', () => {
+  const v = reflow(before);
+  const old = v.front(2);
+  const count = sheets(after).length;
+  v.send(after, [2, 3, 4, 5], missing);
+  assert.equal(v.provisionalDisplayLists.size, count - 1);
+  assert.deepEqual(v.front(2), old);
+  v.advance(100);
+  v.send(after, [count]);
+  assert.deepEqual(v.front(2), old);
+  v.send(after, missing);
+  assert.deepEqual(v.front(2), sheets(after)[1].commands.map(c => Number(c.src.slice(1))));
+});
+
+// A full response can complete the other half of the move before the
+// announced last page arrives. Check both ends, including a lost row on
+// a sheet which isn't itself waiting for pixels.
+for (const missing of [[2], [2, 3]]) test('the second paragraph stays visible when a word pushes it to the next sheet, waiting on ' + missing,
+  { todo: 'オーナーの判断待ち：増える側で末尾が後送の間' }, () => {
+  const v = reflow(short);
+  vm.runInContext("viewEditSrcs = new Set(['b1'])", v);
+  const after = [[1, 5], ...short.slice(1)];
+  v.send(after, [1, 2, 3, 4], missing);
+  v.advance(50);
+  const first = [v.front(1), v.front(2), v.front(3)];
+  v.advance(50);
+  v.send(after, [5, 6]);
+  const late = [v.front(1), v.front(2), v.front(3)];
+  v.advance(20);
+  v.send(after, missing);
+  assert.deepEqual([v.front(1), v.front(2)], [[1], [2]]);
+  for (const pages of [first, late]) {
+    assert.equal(pages.slice(0, 2).flat().filter(id => id === 2).length, 1, JSON.stringify(pages));
+  }
+});
+
+test('paste with only the insertion sheet waiting leaves no blank and no duplicate',
+  { todo: 'オーナーの判断待ち：増える側で末尾が後送の間' }, () => {
+  const v = reflow(pairs, { height: 2440 });
+  const after = [...pairs.slice(0, 2), [17, 4], [18, 4], ...pairs.slice(2)];
+  v.send(after, [2, 3, 4, 5], [2]);
+  v.advance(50);
+  const first = [v.front(2), v.front(3)];
+  v.advance(50);
+  v.send(after, [6, 7, 8, 9]);
+  const late = [v.front(2), v.front(3)];
+  v.advance(20);
+  v.send(after, [2]);
+  assert.deepEqual([v.front(2), v.front(3)], [[17, 18], [3, 4]]);
+  for (const pages of [first, late]) {
+    assert.equal(pages.flat().filter(id => id === 3).length, 1);
+    assert.notEqual(pages[0].length, 0, JSON.stringify(pages));
+  }
+});
+
+test('scrolling away before a partial commit cannot leave duplicate or deleted ink on return', () => {
+  const v = reflow(pairs, { anchor: 2 });
+  const after = [...pairs.slice(0, 3), ...pairs.slice(5)];
+  v.send(after, [2, 3, 4, 5], [3]);
+  assert.deepEqual(v.front(3), [5, 6]);
+  v.advance(100);
+  v.pagesEl.scrollTop = 0;
+  v.advance(80);
+  v.send(after, [6]);
+  v.advance(50);
+  v.pagesEl.scrollTop = 820;
+  assert.deepEqual(v.front(2), [3, 6]);
+  assert.deepEqual(v.front(3), []);
+});
+
+for (const mode of ['direct', 'overlay', 'canon']) test('no body hold for ' + mode, () => {
+  const v = reflow(pairs);
+  if (mode === 'direct') v.directEditor = { pageNumber: 1 };
+  if (mode === 'overlay') v.canonicalAnchorPreview = { srcRev: 2 };
+  v.send([pairs[0], ...pairs.slice(3)], [1, 2], [2], mode === 'canon' ? mode : 'pending-exact');
+  assert.deepEqual(v.front(2), []);
+});
 
 test('a page that owes a picture and shows another page\'s blocks loses that paper and waits for its canonical page; its own older paper stays', () => {
   const viewer = viewerOf(3);

@@ -1013,7 +1013,7 @@ function pagesInSight() {
 
 function pagePainted(page) {
   const div = pageDivs.get(page);
-  return Boolean(div) && (div.dataset.prov === '1' || div.dataset.canonPresentedRev !== undefined);
+  return Boolean(div) && (div.dataset.prov === '1' || !div.heldBody && div.dataset.canonPresentedRev !== undefined);
 }
 
 function srcOf(target) {
@@ -1326,6 +1326,10 @@ function tryCommitProvisionalStages() {
   // tail itself while the canonical is stalled.
   if (canonicalStalled && !provisionalPendingLayout.size && provisionalRemovedPages.size &&
       stages.every(canonicalOnly)) {
+    for (const stage of stages) {
+      const div = pageDivs.get(stage.dl.page);
+      if (div?.heldBody) releaseHeldBody(div);
+    }
     reconcilePageCount(residentPageCount);
     provisionalRemovedPages.clear();
     residentPageCountAuthoritative = false;
@@ -1422,7 +1426,16 @@ function tryCommitProvisionalStages() {
   if (committing === stages) {
     provisionalStages.clear();
     pageEditGroup.clear();
-  } else for (const stage of committing) provisionalStages.delete(stage.dl.page);
+  } else {
+    for (const stage of committing) provisionalStages.delete(stage.dl.page);
+    // A partial publication can move the held ink onto a different sheet.
+    // A late last sheet alone doesn't end an insertion's visible wait.
+    for (const [n] of provisionalStages) {
+      const div = pageDivs.get(n);
+      if (div?.heldBody && (provisionalRemovedPages.size || !sight.has(n) ||
+          committing.some(stage => !paperOfAnotherPage(div[div.heldBody], stage.dl)))) releaseHeldBody(div);
+    }
+  }
   for (const stage of committing) {
     const { dl, staging, sourceRev, snapshot } = stage;
     // (for a diagnostic session: the blocks this page shows from an earlier
@@ -1436,6 +1449,7 @@ function tryCommitProvisionalStages() {
     pageEditGroup.delete(dl.page);
     let div = pageDivs.get(dl.page);
     if (!div) div = ensureShell(dl.page);
+    if (div.heldBody) releaseHeldBody(div);
     const prior = div.paintedResidentPage;
     if (prior && snapshot.rejectedBlocks?.length && !provisionalRemovedPages.size && !pageCountMismatch &&
         residentPageCount === pageDivs.size && prior.width === stage.paperWidth && prior.height === stage.paperHeight) {
@@ -1530,7 +1544,7 @@ function viewAnchorHeld() {
 // to the decoded exact image. An old resident list is only a fallback for
 // an exact image whose text geometry could not be extracted.
 function viewAnchorList(div) {
-  if (!div) return null;
+  if (!div || div.heldBody) return null;
   const exact = div.classList.contains('is-final') ? div.querySelector?.('img.canon')?.viewAnchorDl : null;
   if (exact) return exact;
   if (div.dataset.prov !== '1' || !div.provisionalDl) return null;
@@ -2193,6 +2207,7 @@ function bodyMovedToNeighbour(painted, next) {
 // Take such a paper off the page: the page waits for its canonical page as a
 // shell does (its box keeps its size: ensureShell gave it the paper's aspect).
 function dropProvisionalPaper(div) {
+  if (div.heldBody === 'provisionalDl') div.heldBody = null;
   div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
   div.querySelectorAll(':scope > .chunkwin').forEach(e => e.remove());
   div.provisionalSvgParts = null;
@@ -2232,22 +2247,53 @@ function waitForDisplacedReadingLine(div, dl, paper) {
   return true;
 }
 
+// Keep only the pixels that would otherwise disappear before a page-count
+// swap. The announced count can grow before the last list has arrived.
+function canHoldBody(div, dl, rev, exact) {
+  if (directEditor || canonicalAnchorPreview || documentReset.pending || !pageTopologyCount ||
+      dl.commands.some(cmd => cmd.op === 'canon') || !pagesInSight().has(dl.page)) return false;
+  const count = currentCanonicalPageCount(canonical, committedCanonicalGeneration, documentReset.adoptedEpoch, rev);
+  if (!provisionalRemovedPages.size && (count === null || count === pageTopologyCount)) return false;
+  const old = exact ? div.exactListDl : div.provisionalDl;
+  if (!old || !bodyFragments(old).size || div.classList.contains('awaiting-canonical')) return false;
+  if (exact ? !(Number(div.dataset.canonPresentedRev) < rev && div.exactListSrc === div.dataset.canonPresentedSrc)
+    : div.provisionalSnapshot?.documentEpoch !== documentReset.adoptedEpoch || !(Number(div.dataset.provRev) < rev)) return false;
+  // An earlier delivery can already have published the destination.
+  for (const other of pageDivs.values()) {
+    if (other === div || other.heldBody) continue;
+    const final = other.classList.contains('is-final');
+    if (Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev) !== rev) continue;
+    const painted = final ? other.exactListDl : other.provisionalDl;
+    if (painted && !paperOfAnotherPage(old, painted)) return false;
+  }
+  return true;
+}
+function releaseHeldBody(div) {
+  const body = div.heldBody;
+  div.heldBody = null;
+  if (body === 'provisionalDl') dropProvisionalPaper(div);
+  else dropExactPaper(div, div.querySelector('img.canon'), Number(div.dataset.page));
+}
 function retireDisplacedPaper(div, dl, rev, followReadingLine = true) {
   if (!div) return;
   const displaced = painted => paperOfAnotherPage(painted, dl) || bodyMovedToNeighbour(painted, dl);
   const img = div.querySelector('img.canon');
   const dropProvisional = displaced(div.provisionalDl);
   const dropExact = img && !(Number(div.dataset.canonPresentedRev) >= rev) && displaced(div.exactListDl);
-  const shownDisplaced = div.classList.contains('is-final') ? dropExact : dropProvisional;
+  const exact = div.classList.contains('is-final');
+  const shownDisplaced = exact ? dropExact : dropProvisional;
   if (followReadingLine && shownDisplaced &&
-      waitForDisplacedReadingLine(div, dl, div.classList.contains('is-final') ? img : div.provisionalDl)) return;
-  if (dropProvisional) dropProvisionalPaper(div);
-  if (dropExact) dropExactPaper(div, img, dl.page);
+      waitForDisplacedReadingLine(div, dl, exact ? img : div.provisionalDl)) return;
+  const hold = shownDisplaced && canHoldBody(div, dl, rev, exact);
+  if (hold) div.heldBody = exact ? 'exactListDl' : 'provisionalDl';
+  if (dropProvisional && !(hold && !exact)) dropProvisionalPaper(div);
+  if (dropExact && !(hold && exact)) dropExactPaper(div, img, dl.page);
 }
 
 // Take the exact page off: the page shows its provisional paper, or waits
 // hidden for a canonical page.
 function dropExactPaper(div, img, page) {
+  if (div.heldBody === 'exactListDl') div.heldBody = null;
   img.remove();
   div.querySelector('svg.tdom-canonical-delta')?.remove();
   div.exactListDl = null;
@@ -2997,6 +3043,8 @@ function applyReport(report) {
       const sent = new Set(provisionalPatches.filter(patch => patch.type === 'replace-page').map(patch => patch.displayList.page));
       for (const [page, stage] of provisionalStages) {
         if (stage.sourceRev === appliedSrcRev || sent.has(page)) continue;
+        const div = pageDivs.get(page);
+        if (div?.heldBody) releaseHeldBody(div);
         provisionalStages.delete(page);
         pageEditGroup.delete(page);
         docResync.pages.add(page);
@@ -5324,6 +5372,7 @@ function updateCanonState(n) {
   // Bind the list to the mounted image. A wanted image that is still
   // decoding cannot describe the paper that's already on screen.
   if (state === 'final' && fresh && targetPresented) {
+    div.heldBody = null;
     const rev = useShip ? ship.srcRev : shownGen.rev;
     const list = stage?.dl ?? provisionalDisplayLists.get(n);
     const committed = committedCanonicalGeneration;
@@ -6345,12 +6394,13 @@ function clientBoundsForDisplayedPaperBounds(bounds, page) {
 
 function pageAtClientPoint(event, target = null) {
   const direct = target?.closest?.('#pages > .page');
-  if (direct) return direct;
+  if (direct) return direct.heldBody ? null : direct;
   for (const element of document.elementsFromPoint?.(event.clientX, event.clientY) ?? []) {
     const page = element?.closest?.('#pages > .page');
-    if (page) return page;
+    if (page) return page.heldBody ? null : page;
   }
   return [...pageDivs.values()].find((page) => {
+    if (page.heldBody) return false;
     const rect = page.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 &&
       event.clientX >= rect.left && event.clientX <= rect.right &&
