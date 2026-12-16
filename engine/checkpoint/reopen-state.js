@@ -75,10 +75,12 @@ export async function keepState(work, record, paper) {
       copyFile(paper.pdf, path.join(staged, 'paper.pdf'), constants.COPYFILE_FICLONE),
       copyFile(paper.synctex, path.join(staged, 'paper.synctex.gz'), constants.COPYFILE_FICLONE),
       writeDurably(path.join(staged, 'state.bin'), data),
-      // (what the host reads to show the paper before the engine is up)
+      // (what the host reads to show the paper before the engine is up, and
+      // to read its source map: `sync.file` is the name the map has for the
+      // root file, null when it has the file's own)
       writeDurably(path.join(staged, 'paper.json'), JSON.stringify({
         schema: SCHEMA, saved, file: record.file, source: digest(record.files[0].text),
-        pdf: record.paper.pdf, pages: record.paper.pages,
+        pdf: record.paper.pdf, pages: record.paper.pages, sync: record.paper.sync ?? null,
       })),
     ]);
     const retired = path.join(home, name + '.' + randomUUID() + '.old');

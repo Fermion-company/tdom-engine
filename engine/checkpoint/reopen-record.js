@@ -75,8 +75,9 @@ export function reopenSnapshot(engine, busy) {
       engine.previewPolicy !== 'structured' || canonical.running || canonical.pendingJob || !engine.blocks?.length) return null;
   const source = engine.getSource();
   const paper = canonical.last;
-  if (!paper || paper.rev !== engine.srcRev || !paper.synctex || !paper.inputManifest || paper.retired ||
-      !canonical.sourceMatches(source, paper.id)) return null;
+  // (the source map is kept under the name of a compressed one)
+  if (!paper || paper.rev !== engine.srcRev || !/\.gz$/i.test(paper.synctex ?? '') || !paper.inputManifest ||
+      paper.retired || !canonical.sourceMatches(source, paper.id)) return null;
   const files = [{ path: engine.file, text: source }];
   const index = new Map([[null, 0]]);
   const fileOf = block => {
