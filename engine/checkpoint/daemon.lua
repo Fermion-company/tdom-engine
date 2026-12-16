@@ -2876,7 +2876,10 @@ function tdom_report()
   ATTR_SIG = {}
   pending_fmarks = {}
   top_epochs = {}
-  local items = extract_items(head, nil)
+  -- A skimmed job (the opening preview's replay of a block nobody reads:
+  -- reopen-run.js) leaves TeX as any job does and reports nothing of what it
+  -- typeset: its nodes are let go unread.
+  local items = JOB.skim and {} or extract_items(head, nil)
   local epochs = {}
   for i = 1, #items do epochs[i] = top_epochs[i] or 0 end
   scan_paint_callbacks(true)
@@ -2890,7 +2893,9 @@ function tdom_report()
     end
   end
   encode_runs(items)
-  for _, f in ipairs(blk_floats) do encode_runs(f.items) end
+  if not JOB.skim then
+    for _, f in ipairs(blk_floats) do encode_runs(f.items) end
+  end
   local trail_marks = {}
   for i, sample in ipairs(blk_trail or {}) do trail_marks[i] = md5.sumhexa(sample) end
   -- complete font table for THIS galley: every id its runs reference
@@ -2967,7 +2972,14 @@ function tdom_report()
     furniture.prior = digest
     furniture.last, furniture.lastVersion = snapshot, furniture.version
   end
-  local payload = jenc_wire({
+  local payload = JOB.skim and jenc_wire({
+    tm = tm,
+    block = JOB.id,
+    skim = 1,
+    closure = JOB.had_error and 'error' or 'native',
+    closure_error = JOB.error,
+    backend = resident_backend_profile(),
+  }) or jenc_wire({
     tm = tm,
     -- this job ran in a spare continuation: pages it read ahead, fonts it loaded ahead
     spare = SPARE.touched and { pages = SPARE.touched, fonts = SPARE.ahead or 0 } or nil,
@@ -3858,6 +3870,8 @@ function tdom_wait()
             body, JOB.body = result, result
           end
           JOB.outlines = flags:find('O', 1, true) ~= nil
+          -- S: a block replayed only for the state it leaves (tdom_report)
+          JOB.skim = not JOB.outlines and flags:find('S', 1, true) ~= nil
         end
         inject_job(body, false)
         return -- resume TeX: typeset, report, then \TDOMloop brings us back
