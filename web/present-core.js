@@ -77,6 +77,26 @@
     return notes;
   }
 
+  // What a time rehearsed is kept under: the frame's opening line (its
+  // \\begin{frame} with options and title), and which of the frames opening
+  // with that very line it is. So a time stays with its slide when slides
+  // are moved or others are typed in around it, and is let go when the
+  // slide is given another title. Returns Map(frame index -> key); empty
+  // where the frames have no lines.
+  function frameKeys(text, frames) {
+    const lines = String(text).split('\n');
+    const seen = new Map();
+    const keys = new Map();
+    for (const frame of frames ?? []) {
+      if (!Number.isInteger(frame?.fromLine)) return new Map();
+      const head = (lines[frame.fromLine - 1] ?? '').replace(/(^|[^\\])%.*$/, '$1').replace(/\s+/g, ' ').trim();
+      const nth = (seen.get(head) ?? 0) + 1;
+      seen.set(head, nth);
+      keys.set(frame.index, `${head}#${nth}`);
+    }
+    return keys;
+  }
+
   // m:ss, or h:mm:ss from an hour on.
   function clock(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -84,5 +104,5 @@
     return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
   }
 
-  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, clock });
+  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, clock });
 })(typeof window === 'undefined' ? globalThis : window);

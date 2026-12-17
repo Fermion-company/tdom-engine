@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(new URL('../web/present-core.js', import.meta.url), 'utf8'), context);
-const { clamp, pageOf, move, frameNotes, clock } = context.TdomPresent;
+const { clamp, pageOf, move, frameNotes, frameKeys, clock } = context.TdomPresent;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const MAP = { pages: 6, frames: [
@@ -58,4 +58,24 @@ x \note{say {this} first} % \note{not this}
 
 test('the clock reads minutes and seconds, hours from the first', () => {
   assert.deepEqual([0, 59_999, 60_000, 3_599_000, 3_600_000].map(clock), ['0:00', '0:59', '1:00', '59:59', '1:00:00']);
+});
+
+test('a slide is named by its opening line and its turn among the same lines, so its name moves with it', () => {
+  const a = String.raw`\begin{frame}{A}
+\end{frame}
+\begin{frame}{B} % note
+\end{frame}
+\begin{frame}{A}
+\end{frame}
+`;
+  const frames = [{ index: 1, fromLine: 1 }, { index: 2, fromLine: 3 }, { index: 3, fromLine: 5 }];
+  assert.deepEqual(plain([...frameKeys(a, frames)]), [[1, String.raw`\begin{frame}{A}#1`], [2, String.raw`\begin{frame}{B}#1`], [3, String.raw`\begin{frame}{A}#2`]]);
+  // B moved to the front: it keeps its name
+  const b = String.raw`\begin{frame}{B} % note
+\end{frame}
+\begin{frame}{A}
+\end{frame}
+`;
+  assert.equal(frameKeys(b, [{ index: 1, fromLine: 1 }, { index: 2, fromLine: 3 }]).get(1), String.raw`\begin{frame}{B}#1`);
+  assert.equal(frameKeys(a, [{ index: 1 }]).size, 0);
 });

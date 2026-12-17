@@ -5742,6 +5742,39 @@ const slideShown = new Map(); // frame -> the step shown in place of the last
 function refreshSlideSteps() {
   const map = previewPolicy === 'shipping-exact' ? slideMap : null;
   window.TdomSlideSteps.apply(pagesEl, window.TdomSlideSteps.plan(map, pageDivs.size, slideShown));
+  stampSlideTimes();
+}
+// The time a rehearsal spent on each slide (present.js), on the slide's
+// shown step. `slideTimeOf` is by frame number, of the map on screen.
+let slideTimeOf = new Map();
+let slideTimesSeq = 0;
+function stampSlideTimes() {
+  for (const page of pagesEl.querySelectorAll(':scope > .page')) {
+    const ms = page.classList.contains('slide-step-small') ? undefined : slideTimeOf.get(Number(page.dataset.slideFrame));
+    if (ms === undefined) delete page.dataset.slideTime;
+    else if (page.dataset.slideTime !== window.TdomPresent.clock(ms)) page.dataset.slideTime = window.TdomPresent.clock(ms);
+  }
+}
+async function loadSlideTimes() {
+  const seq = ++slideTimesSeq;
+  const times = new Map();
+  try {
+    const kept = slideMap?.sourcePaired ? await fetch('/present/timings', { cache: 'no-store' }).then((res) => res.json()) : null;
+    if (kept?.slides?.length) {
+      // (the slides' names are read from the text the map is of: answered only while the exact paper is current)
+      const res = await fetch('/slides/source', { cache: 'no-store' });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc.slides?.id !== slideMap?.id) return;
+      const msOf = new Map(kept.slides.map((slide) => [slide.key, slide.ms]));
+      for (const [index, key] of window.TdomPresent.frameKeys(doc.text, doc.slides.frames)) {
+        if (msOf.has(key)) times.set(index, msOf.get(key));
+      }
+    }
+  } catch { return; }
+  if (seq !== slideTimesSeq) return;
+  slideTimeOf = times;
+  stampSlideTimes();
 }
 async function loadSlideMap() {
   const id = previewPolicy === 'shipping-exact' ? Number(canonical?.id) || null : null;
@@ -5756,7 +5789,10 @@ async function loadSlideMap() {
     if (slideMapFor !== id) return;
   }
   slideMap = map;
+  // (the times were by the frame numbers of the map before: read again for this one)
+  slideTimeOf = new Map();
   refreshSlideSteps();
+  void loadSlideTimes();
 }
 // A small step is not a sheet of the stack the reader scrolls: it stands
 // beside its frame's shown step, so whatever asks "which page is at this
@@ -5888,6 +5924,7 @@ async function moveSlide(frame, by) {
     const shown = new Map(edit.frames.filter((f) => slideShown.has(f.was)).map((f) => [f.index, slideShown.get(f.was)]));
     slideShown.clear();
     for (const [index, step] of shown) slideShown.set(index, step);
+    slideTimeOf = new Map(edit.frames.filter((f) => slideTimeOf.has(f.was)).map((f) => [f.index, slideTimeOf.get(f.was)]));
     slideMap = { ...doc.slides, frames: edit.frames.map(({ was, ...f }) => f) };
     refreshSlideSteps();
     slideMoveBar.hidden = true;
@@ -13495,6 +13532,11 @@ window.tdomTeardown = () => {
 };
 function receivePreviewEvent(msg) {
   try {
+    // (a rehearsal's times were sent to the engine: present.js)
+    if (msg.kind === 'present-timings') {
+      if (typeof loadSlideTimes === 'function') void loadSlideTimes();
+      return;
+    }
     if (msg.kind === 'reopen') {
       if (msg.sheet?.epoch !== msg.documentEpoch) return;
       if (docResync.reopen) docResync.reopen.update(msg.sheet);

@@ -32,7 +32,7 @@
   #foot { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 22px; }
   #elapsed { font-size: 44px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
   #elapsed.paused { color: var(--dim); }
-  #slide-time, #wall { font-size: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #slide-time, #slide-before, #wall { font-size: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
   #foot .spacer { flex: 1; }
   #message { color: var(--dim); }
 
@@ -67,6 +67,7 @@
   <div id="foot">
     <span id="elapsed" class="paused" title="経過時間">0:00</span>
     <span id="slide-time" title="このスライドに入ってから"></span>
+    <span id="slide-before" title="前のリハーサルでこのスライドにかけた時間"></span>
     <button id="timer-toggle" type="button">開始</button>
     <button id="timer-reset" type="button">0 に戻す</button>
     <span class="spacer"></span>

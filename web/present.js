@@ -20,6 +20,15 @@
   let map = null;          // the slide map of the generation shown
   let notesOf = new Map(); // frame index -> [note]
   let notesFor = null;     // the generation the notes were read for
+  // The time on each slide: `keys` names the slides (present-core.js
+  // frameKeys), `spent` is this run's time under those names, `before` what
+  // the engine had when this window opened (an earlier run's).
+  let keys = new Map();
+  let epoch = null;
+  const spent = new Map();
+  const before = new Map();
+  let spentAt = null;
+  let unsent = false;
   const hash = new URLSearchParams(location.hash.slice(1));
   let pos = { frame: Number(hash.get('frame')) || 1, step: Number(hash.get('step')) || 1 };
 
@@ -85,13 +94,33 @@
   const timer = { ran: 0, since: null, slideSince: null };
   const elapsed = () => timer.ran + (timer.since === null ? 0 : performance.now() - timer.since);
   function startTimer() { if (timer.since === null) { timer.since = performance.now(); timer.slideSince ??= timer.since; } }
-  function pauseTimer() { if (timer.since !== null) { timer.ran = elapsed(); timer.since = null; } }
+  function pauseTimer() { if (timer.since !== null) { account(); timer.ran = elapsed(); timer.since = null; spentAt = null; sendTimings(); } }
+  // The time since the last count goes to the slide that is up.
+  function account() {
+    const now = performance.now();
+    const key = keys.get(pos.frame);
+    if (timer.since !== null && spentAt !== null && key) {
+      spent.set(key, (spent.get(key) ?? 0) + now - spentAt);
+      unsent = true;
+    }
+    spentAt = timer.since === null ? null : now;
+  }
+  // Sent when the talk leaves a slide, stops, or the window goes.
+  function sendTimings() {
+    if (!unsent || epoch === null) return;
+    unsent = false;
+    const body = JSON.stringify({ documentEpoch: epoch, slides: [...spent].map(([key, ms]) => ({ key, ms })) });
+    void fetch('/present/timings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => { unsent = true; });
+  }
   function tick() {
     if (audience) return;
+    account();
     $('elapsed').textContent = core.clock(elapsed());
     $('elapsed').classList.toggle('paused', timer.since === null);
     $('timer-toggle').textContent = timer.since === null ? (timer.ran ? '再開' : '開始') : '一時停止';
     $('slide-time').textContent = timer.slideSince === null ? '' : `このスライド ${core.clock(performance.now() - timer.slideSince)}`;
+    const earlier = before.get(keys.get(pos.frame));
+    $('slide-before').textContent = earlier === undefined ? '' : `前回 ${core.clock(earlier)}`;
     const now = new Date();
     $('wall').textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
@@ -122,6 +151,7 @@
     if (!at) { if (to) pos = to; return; }
     const slideChanged = at.frame !== pos.frame;
     const moved = slideChanged || at.step !== pos.step;
+    if (!audience && slideChanged) { account(); sendTimings(); }
     pos = at;
     if (slideChanged && timer.since !== null) timer.slideSince = performance.now();
     if (moved || fromPeer) render();
@@ -168,6 +198,9 @@
           const doc = await res.json();
           if (doc.slides?.id === map.id) {
             notesOf = new Map(doc.slides.frames.map((frame) => [frame.index, core.frameNotes(doc.text, frame)]));
+            account(); // (under the names the slides had until now)
+            keys = core.frameKeys(doc.text, doc.slides.frames);
+            epoch = Number(doc.documentEpoch);
             notesFor = map.id;
             render();
           }
@@ -200,7 +233,11 @@
   } else {
     $('now').addEventListener('click', () => step('next'));
     $('timer-toggle').addEventListener('click', () => { if (timer.since === null) startTimer(); else pauseTimer(); tick(); });
-    $('timer-reset').addEventListener('click', () => { timer.ran = 0; timer.since = null; timer.slideSince = null; tick(); });
+    $('timer-reset').addEventListener('click', () => { pauseTimer(); timer.ran = 0; timer.slideSince = null; spent.clear(); tick(); });
+    window.addEventListener('pagehide', () => { account(); sendTimings(); });
+    fetch('/present/timings', { cache: 'no-store' }).then((res) => res.json()).then((doc) => {
+      for (const slide of doc.slides ?? []) before.set(slide.key, slide.ms);
+    }).catch(() => {});
     $('open-audience').addEventListener('click', () => {
       window.open(`/present?view=audience#frame=${pos.frame}&step=${pos.step}`, 'tdom-audience', 'popup,width=1280,height=720');
     });

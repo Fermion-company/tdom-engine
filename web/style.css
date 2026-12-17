@@ -527,6 +527,21 @@ body.slide-dragging .slide-move-bar { opacity: 0; }
   pointer-events: none;
 }
 #pages.slide-steps > .page[data-slide-step$="/1"]::after { content: none; }
+/* (the time the last rehearsal spent on the slide: present.js) */
+#pages.slide-steps > .page[data-slide-time]::before {
+  content: "⏱ " attr(data-slide-time);
+  position: absolute;
+  z-index: 6;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: rgba(20, 24, 31, 0.62);
+  color: #fff;
+  font: 600 11px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 #pages.slide-steps > .page.slide-step-small::after { right: 2px; top: 2px; padding: 0 4px; font-size: 9px; }
 /* Sheets of the last full Build around the live pages (app.js "outer paper"):
    the run adds no box of its own, its sheets line up with the pages. */

@@ -2402,6 +2402,14 @@ engine.onShipWave = (info) => {
 // many pages. It is not a viewer on /events, where every key's display
 // lists would be written for it too.
 const presentClients = new Set();
+// The time a rehearsal spent on each slide (web/present.js), kept under the
+// slide's key (present-core.js frameKeys) for the viewer to show on the
+// slides. Of the document that is open; in memory only.
+let slideTimings = { epoch: null, slides: new Map() };
+function currentSlideTimings() {
+  if (slideTimings.epoch !== documentEpoch) slideTimings = { epoch: documentEpoch, slides: new Map() };
+  return slideTimings;
+}
 function tellPresenters(wave) {
   if (!presentClients.size || wave.partial || wave.overtaken || !Array.isArray(wave.pages)) return;
   const event = `data: ${JSON.stringify({ kind: 'ship-wave', documentEpoch, gen: wave.gen, srcRev: wave.srcRev,
@@ -4563,6 +4571,24 @@ const server = http.createServer(async (req, res) => {
         'Content-Disposition': 'inline; filename="tdom-export.pdf"',
       });
       return res.end(pdf);
+    }
+    if (req.method === 'GET' && url.pathname === '/present/timings') {
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, { documentEpoch, slides: [...currentSlideTimings().slides].map(([key, ms]) => ({ key, ms })) });
+    }
+    if (url.pathname === '/present/timings' && (req.method === 'POST' || req.method === 'DELETE')) {
+      const timings = currentSlideTimings();
+      if (req.method === 'DELETE') timings.slides.clear();
+      else {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        if (Number(body.documentEpoch) !== documentEpoch) return json(res, { error: 'stale document epoch' }, 409);
+        // (a slide rehearsed again takes its new time; the others keep theirs)
+        for (const slide of Array.isArray(body.slides) ? body.slides : []) {
+          if (typeof slide?.key === 'string' && slide.key && Number.isFinite(slide.ms) && slide.ms >= 0) timings.slides.set(slide.key, Math.round(slide.ms));
+        }
+      }
+      broadcast({ kind: 'present-timings' });
+      return json(res, { ok: true, slides: timings.slides.size });
     }
     if (req.method === 'GET' && url.pathname === '/present/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
