@@ -5670,6 +5670,13 @@ function showSlideStepOfPage(n) {
   refreshSlideSteps();
   return true;
 }
+// (the page of the step shown for the frame a small step belongs to)
+function shownSlidePageOf(n) {
+  const div = pageDivs.get(n);
+  if (!isSmallSlideStep(div)) return n;
+  const shown = pagesEl.querySelector(`.page[data-slide-frame="${div.dataset.slideFrame}"]:not(.slide-step-small)`);
+  return Number(shown?.dataset.page) || n;
+}
 // A page box made or dropped after the map came (a shell for a page first
 // scrolled to, a paper that grew) takes its place, or ends the grouping.
 new MutationObserver((records) => {
@@ -12279,8 +12286,6 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const entries = sortedPages();
       if (!entries.length) return null;
       const wanted = Number.isFinite(n) ? Math.round(n) : entries[0][0];
-      // (beamer: a page asked for by its number is the step its slide shows)
-      if (typeof showSlideStepOfPage === 'function') showSlideStepOfPage(wanted);
       return entries.reduce((best, entry) =>
         Math.abs(entry[0] - wanted) < Math.abs(best[0] - wanted) ? entry : best
       );
@@ -12507,6 +12512,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         if (element) scrollPageToViewport(element);
         return;
       }
+      // (beamer: a page asked for by its number becomes the step its slide shows)
+      if (typeof showSlideStepOfPage === 'function') showSlideStepOfPage(Math.round(Number(n)));
       const entry = pageEntryFor(Number(n));
       if (!entry) return;
       scrollPageToViewport(entry[1]);
@@ -12788,6 +12795,14 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           return;
         }
         data = { ...data, page: ownLive ? live : sheet - outerPaper.before };
+      }
+      // beamer: a source line is on every step of its frame's pages, and the
+      // lookup names the first, where an \item<2-> is not yet shown. A Jump
+      // goes to the same place on the step the slide shows; a handoff names
+      // the sheet the static viewer stood on, which becomes the step shown.
+      if (typeof showSlideStepOfPage === 'function') {
+        if (handoff) showSlideStepOfPage(Math.round(Number(data.page)));
+        else data = { ...data, page: shownSlidePageOf(Math.round(Number(data.page))) };
       }
       const entry = pageEntryFor(Number(data.page));
       if (!entry) return;

@@ -203,6 +203,8 @@ viewer は `web/slide-steps.js` でこの表を使う。frame ごとに、表示
 
 小さい手は、表示中の手の横に置いた操作部品で、縦に積んだ紙面の 1 枚ではない。そのため「この高さにあるのは何ページか」を求める箇所（`activePaperPage`、`currentTopPage`、`embeddedViewport`）は小さい手を飛ばす。ページ番号で行き先を指定する経路（`pageEntryFor` を通る goto-page、Jump、handoff）は、先にその手を表示中にしてから移動する。ホストのページ送りは「今のページ ± 1」への goto-page なので、送るたびに同じ frame の次の手がその場で入れ替わり、最後の手の次で次の frame へ進む。
 
+beamer は frame の中身を引数として読み、手ごとに組み直すので、SyncTeX は frame の中の多くの行に記録を持たない。`jumpToSource` は、表が行と対応づいている（`sourcePaired`）とき、frame の中の行からの Jump をその frame のページで答える。行自身の記録がその frame のページを指していればそれを使い、そうでなければ frame の `\end{frame}` の行の記録を使う。枠の位置は frame の単位でしか分からない。viewer は Jump の行き先が小さい手なら、手を切り替えずに、その frame の表示中の手の同じ位置へ行く（`\item<2->` の行の記録は、まだその項目が出ていない 1 手目を指すため）。handoff とページ番号での移動は、名指しされたページを表示中の手にする。
+
 structured safety は raw 本文だけでは判定しない。preamble と展開済み project body にある
 ローカル定義（`newcommand` / primitive `def` / `let` / `newenvironment` / xparse 系）を軽量 lexer で読み、
 `multicols`・`paracol`・`longtable`・`twocolumn` / `onecolumn`・強制列/改ページ・output routine
