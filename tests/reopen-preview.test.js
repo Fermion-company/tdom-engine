@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedLines, matchRows, indexSheets, previewBudget, currentPreview } from '../engine/reopen-preview.js';
+import { changedLines, matchRows, indexSheets, previewBudget, currentPreview, typedOnly } from '../engine/reopen-preview.js';
 
 const document = body => '\\documentclass{article}\n\\begin{document}\n' + body + '\n\\end{document}\n';
 const original = 'Sample これは最初の段落。式';
@@ -132,4 +132,27 @@ test('a long book can spend a small patch allowance on one short line', () => {
   const change = changedLines(source, source.replace('short', 'shorter'), 4096);
   assert.equal(change.length, 1);
   assert.equal(change[0].insert, 'er');
+});
+
+test("this session's lines are put on the paper's text only where the paper has those lines", () => {
+  // typed before the session, after the paper: a sentence in B, and D taken out
+  const then = 'A\nB\nC\nD\nE\n', open = 'A\nB more\nC\nE\n';
+  assert.equal(typedOnly(then, then, 'A!\nB\nC\nD\nE\n'), 'A!\nB\nC\nD\nE\n');
+  assert.equal(typedOnly(then, open, open), then);
+  assert.equal(typedOnly(then, open, 'A!\nB more\nC\nE\n'), 'A!\nB\nC\nD\nE\n', 'a line before them');
+  assert.equal(typedOnly(then, open, 'A\nB more\nC\nE!\n'), 'A\nB\nC\nD\nE!\n', 'a line after them');
+  assert.equal(typedOnly(then, open, 'A\nB more!\nC\nE\n'), null, 'one of them');
+  assert.equal(typedOnly(then, open, 'A\nB more\nC!\nE\n'), null, 'a line between two of them');
+});
+
+test('a line left empty before the session, at the edge of what was typed then, is not a neighbour of it', () => {
+  // The paper has P and E. Q was added to P and two empty lines after it,
+  // then the session typed Z on the last of those: a paragraph of its own,
+  // which the paper has no line for.
+  assert.equal(typedOnly('P\n\nE\n', 'PQ\n\n\n\nE\n', 'PQ\n\nZ\n\nE\n'), null);
+  // An empty line was put before R, and the session typed Z on it.
+  assert.equal(typedOnly('P\nR\n', 'P\n\nR\n', 'P\nZ\nR\n'), null);
+  // (the lines next to those still are the paper's)
+  assert.equal(typedOnly('P\nR\nS\n', 'P\n\nR\nS\n', 'P\n\nR\nS!\n'), 'P\nR\nS!\n');
+  assert.equal(typedOnly('O\nP\nR\n', 'O\nP\n\nR\n', 'O!\nP\n\nR\n'), 'O!\nP\nR\n');
 });

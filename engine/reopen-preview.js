@@ -178,7 +178,10 @@ export function typedOnly(then, open, now) {
   };
   const [a, b] = edge(open, then), [c, d] = edge(open, now);
   const typed = now.slice(c, now.length - d);
-  if (open.length - d <= a) return then.slice(0, c) + typed + then.slice(open.length - d);
-  if (c >= open.length - b) return then.slice(0, then.length - (open.length - c)) + typed + then.slice(then.length - d);
+  // (not `<=`, `>=`: an empty line at the very edge of what was typed before
+  // the session is one of those lines; on the paper its place is the end or
+  // the start of a neighbour)
+  if (open.length - d < a) return then.slice(0, c) + typed + then.slice(open.length - d);
+  if (c > open.length - b) return then.slice(0, then.length - (open.length - c)) + typed + then.slice(then.length - d);
   return null;
 }

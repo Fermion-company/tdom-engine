@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import { previewBudget, currentPreview, typedOnly } from './reopen-preview.js';
@@ -9,6 +10,12 @@ import { trace } from './checkpoint/reopen-trace.js';
 
 const budget = previewBudget(totalmem());
 
+// One name for a file however it is spelt: TeX and the record have the
+// source's spelling, the editor the volume's (letter case, a link).
+const same = file => { try { return realpathSync.native(file); } catch { return file; } };
+const both = file => { const real = same(file); return real === file ? [file] : [file, real]; };
+const SOURCE_READS = String.raw`\\(?:input|include|includeonly|subfile|subfileinclude|import|subimport)\b[^\n]*[{/,]\s*`;
+
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
@@ -17,7 +24,7 @@ export class ReopenSession {
     overlaid = [], load = reopenPaper, read = readKept }) {
     Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, load, read });
     this.savedOnly = savedOnly;
-    this.overlaid = new Set([...overlaid].map(name => path.resolve(name)));
+    this.overlaid = new Set([...overlaid].flatMap(name => both(path.resolve(name))));
     // The files the root reads that the editor holds a text of: path to
     // { open, now }, the text at the open and the text now.
     this.typed = new Map();
@@ -70,7 +77,7 @@ export class ReopenSession {
     // (a text not saved that TeX read outside the record's files: the
     // record was checked against the saved one, and is not of this open)
     const inputs = saved.inputs ?? [];
-    if (inputs.some(([name]) => this.overlaid.has(at(name)))) return null;
+    if (inputs.some(([name]) => both(at(name)).some(file => this.overlaid.has(file)))) return null;
     const source = saved.files[0].text;
     const others = saved.files.slice(1).map(f => ({ names: [f.sync, at(f.path)].filter(Boolean), text: f.text }));
     const paper = await this.load(this.work, this.file, { source, rootHash: digest(source), pdf: saved.pdf,
@@ -78,8 +85,11 @@ export class ReopenSession {
     if (paper) {
       paper.saved = saved;
       paper.replay = new ReopenReplay(saved);
-      paper.index = new Map(saved.files.map((f, i) => [i ? at(f.path) : this.file ? path.resolve(this.file) : '', i]));
-      paper.inputs = new Set(inputs.map(([name]) => at(name)));
+      paper.index = new Map();
+      saved.files.forEach((f, i) => {
+        for (const file of i ? both(at(f.path)) : this.file ? both(path.resolve(this.file)) : ['']) if (!paper.index.has(file)) paper.index.set(file, i);
+      });
+      paper.inputs = new Set(inputs.flatMap(([name]) => both(at(name))));
     }
     return paper;
   }
@@ -93,7 +103,7 @@ export class ReopenSession {
     const paper = this.paper;
     if (this.closed || !paper?.replay || !this.ahead || !Number.isSafeInteger(this.caret)) return;
     // (a file the root reads, not typed in yet, is taken to read as the paper has it)
-    const file = this.caretFile ? paper.index?.get(this.caretFile) : 0;
+    const file = this.caretFile ? this.fileOf(this.caretFile) : 0;
     const then = file >= 0 ? paper.textOf?.(file) ?? (file ? null : paper.source) : null;
     const now = file ? this.typed.get(this.caretFile)?.now ?? then : typeof this.source === 'string' ? this.source : then;
     let offset = this.caret;
@@ -132,7 +142,9 @@ export class ReopenSession {
       const open = key && (this.typed.get(key)?.open ?? this.expand(item.open, null));
       const now = typeof open === 'string' ? this.expand(item.text, open) : null;
       if (now === null) return false;
-      this.typed.set(key, { open, now });
+      const held = this.typed.get(key);
+      if (held) held.now = now;
+      else this.typed.set(key, { open, now });
     }
     return true;
   }
@@ -141,6 +153,22 @@ export class ReopenSession {
   // whose text is not the paper's. `typed`: with what was typed in this
   // session only (what else differs was typed before it, after the paper
   // was made; those lines stay as the paper has them). Null: no such text.
+  // The record's number of the file the editor calls `key`: undefined when
+  // the record has no text of it.
+  fileOf(key) {
+    const index = this.paper?.index;
+    return index?.get(key) ?? index?.get(same(key));
+  }
+
+  // A file the record does not know, typed in: the document's when a text
+  // the editor holds reads it by name (a chapter added after the paper).
+  // Nothing made from the record shows what is typed there.
+  reads(key) {
+    const stem = path.basename(key).replace(/\.tex$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const named = new RegExp(SOURCE_READS + stem + '(?:\\.tex)?\\s*[},]', 'i');
+    return [this.source, ...[...this.typed.values()].map(held => held.now)].some(text => typeof text === 'string' && named.test(text));
+  }
+
   wanted(typed) {
     const paper = this.paper, out = [];
     const pick = (file, open, now) => {
@@ -151,12 +179,13 @@ export class ReopenSession {
       return true;
     };
     if (!pick(0, this.base, this.source)) return null;
-    for (const [key, { open, now }] of this.typed) {
-      const file = paper.index?.get(key);
-      // (TeX read it outside the record's files: nothing made from the
-      // record stands once it is typed in; any other file is not its)
+    for (const [key, held] of this.typed) {
+      const { open, now } = held, file = this.fileOf(key);
+      // (TeX read it outside the record's files, or the record is older than
+      // the line that reads it: nothing made from the record stands once it
+      // is typed in; any other file is not the document's)
       if (file === undefined) {
-        if (now !== open && paper.inputs?.has(key)) return null;
+        if (now !== open && (paper.inputs?.has(key) || paper.inputs?.has(same(key)) || (held.ours ??= this.reads(key)))) return null;
       } else if (!file || !pick(file, open, now)) return null;
     }
     return out;

@@ -583,3 +583,104 @@ test('a text typed in a file the root reads is asked of that file, and only what
     other.session.abort();
   }
 });
+
+test('a file the record does not know is owed what is typed in it when a text reads it, and a file is the same under either spelling', async t => {
+  const then = '\\begin{document}\n\\input{ch1}\n\\end{document}\n';
+  const chapter = 'one one\n\ntwo two\n';
+  const open = ({ cwd = '/p', root = then, files = [{ path: 'main.tex', text: then }, { path: 'ch1.tex', text: chapter }] } = {}) => {
+    const asked = [];
+    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: path.join(cwd, 'main.tex'), cwd,
+      publish() {}, read: async () => ({ env: { tool: TOOL }, files, inputs: [], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
+      load: async (work, file, proof) => ({ source: proof.source, others: proof.others, papers: [{ w: 1, h: 1 }], close() {},
+        textOf(n) { return n ? this.others[n - 1].text : this.source; },
+        patchesFor: async (text, seq, typeset, n) => {
+          asked.push([n, text]);
+          const a = (n ? chapter : then).split('\n'), b = text.split('\n');
+          return a.length === b.length && a.filter((line, i) => line !== b[i]).length < 2 ? [{ page: 1, rows: [] }] : null;
+        } }) });
+    const send = (seq, others) => session.receive({ stream: 'demo', seq, source: root, proof: { pdf: 'p' }, others });
+    const settled = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
+    return { session, asked, send, settled };
+  };
+  {
+    // A chapter added after the paper was made (its line typed before this
+    // session): the paper cannot show what is typed in it.
+    const root = then.replace('\\input{ch1}\n', '\\input{ch1}\n\\input{parts/ch2}\n');
+    const { session, send, settled } = open({ root });
+    await send(0);
+    await settled();
+    assert.equal(await send(1, [{ path: '/p/parts/ch2.tex', open: 'new', text: 'new text' }]), true);
+    await settled();
+    assert.equal(session.outcome.result, 'unsupported', 'typed, and not on the paper');
+    session.abort();
+  }
+  {
+    // (a file no text reads is none of the document's: what is typed in the chapter still shows)
+    const { session, asked, send, settled } = open();
+    await send(0);
+    await settled();
+    const now = chapter.replace('two two', 'two 2 two');
+    assert.equal(await send(1, [{ path: '/p/notes.tex', open: 'x', text: 'xy' }, { path: '/p/ch1.tex', open: chapter, text: now }]), true);
+    await settled();
+    assert.deepEqual(asked.at(-1), [1, now]);
+    assert.equal(session.outcome.result, 'placed');
+    session.abort();
+  }
+  {
+    // The record has the folder as the source spells it, the editor as the volume does.
+    const real = await realpath(await mkdtemp(path.join(tmpdir(), 'tdom-reopen-spelt-')));
+    t.after(() => rm(real, { recursive: true, force: true }));
+    await mkdir(path.join(real, 'book'));
+    await writeFile(path.join(real, 'book', 'ch1.tex'), chapter);
+    await writeFile(path.join(real, 'book', 'main.tex'), then);
+    try { await symlink(path.join(real, 'book'), path.join(real, 'spelt'), 'dir'); } catch { return t.diagnostic('no links here'); }
+    const { session, asked, send, settled } = open({ cwd: path.join(real, 'spelt') });
+    await send(0);
+    await settled();
+    const now = chapter.replace('two two', 'two 2 two');
+    assert.equal(await send(1, [{ path: path.join(real, 'book', 'ch1.tex'), open: chapter, text: now }]), true);
+    await settled();
+    assert.deepEqual(asked.at(-1), [1, now], 'the same file');
+    assert.equal(session.outcome.result, 'placed');
+    session.abort();
+  }
+});
+
+test('a run that runs out of time stays where it has got to: the next one goes on from there', async t => {
+  const saved = record(Array.from({ length: 40 }, (_, i) => 'block' + String(i).padStart(2, '0')));
+  const signal = new AbortController().signal;
+  const { engine, root, dead, sent } = fakeEngine();
+  const replay = new ReopenReplay(saved, 8);
+  // (each look at the clock finds it 1.2 s later: twelve steps fit in a run's time)
+  let clock = 0;
+  t.mock.method(performance, 'now', () => (clock += 1200));
+  await assert.rejects(replay.exclusive(() => replay.reach(engine, root, 30, signal, () => true)), /expired/);
+  assert.deepEqual(replay.places, [12]);
+  assert.deepEqual(dead, [], 'the child it was advancing is in a known state');
+  await assert.rejects(replay.exclusive(() => replay.reach(engine, root, 30, signal, () => true)), /expired/);
+  assert.deepEqual(replay.places, [12, 14, 24]);
+  await replay.exclusive(() => replay.reach(engine, root, 30, signal, () => true));
+  assert.ok(replay.places.includes(30));
+  assert.equal(sent.length, 30, 'no block was replayed twice');
+  assert.deepEqual(dead, []);
+  replay.drop();
+});
+
+test('a parked child costs the machine what a Windows clone is charged, when that is more than its heap', async () => {
+  const { parkedLimit, parkedCostKb } = await import('../engine/checkpoint/reopen-run.js');
+  const MB = 1024;
+  assert.equal(parkedCostKb({ gcFloorKb: 100 * MB }), 100 * MB);
+  assert.equal(parkedCostKb({ gcFloorKb: 100 * MB, chargeKb: 800 * MB }), 800 * MB);
+  assert.equal(parkedCostKb(null), 0);
+  const replay = new ReopenReplay(record(['one']));
+  replay.root = { gcFloorKb: 100 * MB };
+  replay.parked = [{ peer: { gcFloorKb: 120 * MB, chargeKb: 800 * MB } }];
+  assert.equal(replay.limit, parkedLimit(800 * MB));
+  // the daemon's report of a child made for the open carries it
+  const { engine, root } = fakeEngine();
+  const child = { pid: 31, send() {} };
+  engine.waiters.set('opening:-7', { resolve() {}, reject() {}, timer: null });
+  handlePeerMessage(engine, child, { kind: 'CKPT', pid: 31, idx: -7, gcFloorKb: 100 * MB, chargeKb: 800 * MB });
+  assert.equal(parkedCostKb(child), 800 * MB);
+  assert.equal(root.chargeKb, undefined);
+});

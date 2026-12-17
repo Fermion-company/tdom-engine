@@ -39,6 +39,7 @@ export function handlePeerMessage(engine, peer, msg) {
         if (peer.pid === msg.pid && msg.pid > 0 && engine.waiters.has(key)) {
           // (what the child holds live: how many of them the open may park, reopen-run.js)
           if (Number.isFinite(msg.gcFloorKb) && msg.gcFloorKb > 0) peer.gcFloorKb = msg.gcFloorKb;
+          if (msg.chargeKb > 0) peer.chargeKb = msg.chargeKb;
           engine._fulfill(key, peer);
         } else peer.send('DIE\n');
         break;

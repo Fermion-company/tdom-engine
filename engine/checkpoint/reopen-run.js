@@ -20,6 +20,10 @@ export function parkedLimit(heapKb, totalBytes = totalmem()) {
   const heap = Number(heapKb) * 1024;
   return heap > 0 ? Math.max(2, Math.min(12, Math.floor(totalBytes * SHARE / heap))) : 2;
 }
+// What one parked child takes from the machine (KB): its live heap, or on
+// Windows the whole private memory of its parent, which a clone is charged
+// the moment it is made (checkpoint-selection.js checkpointMemoryFloorKb).
+export const parkedCostKb = peer => Math.max(Number(peer?.gcFloorKb) || 0, Number(peer?.chargeKb) || 0);
 // A run leaves a child parked at these distances before its end: a paragraph
 // a little above the one typed in is then a short run away, not the whole
 // way from the top.
@@ -35,7 +39,8 @@ async function next(engine, peer, fork, payload, signal, remaining) {
     for (const key of [galley, continuation]) rejectWaiter(waiters, key, new Error('expired'));
   };
   const timeout = Math.min(STEP_MS, remaining);
-  if (signal.aborted || timeout <= 0) throw new Error('expired');
+  // (nothing was sent: the peer stands where it stood)
+  if (signal.aborted || timeout <= 0) throw Object.assign(new Error('expired'), { unsent: true });
   children.set(id, 0);
   const result = Promise.all([
     awaitWaiter(waiters, galley, timeout),
@@ -137,9 +142,9 @@ export class ReopenReplay {
 
   get limit() {
     if (this.fixed != null) return this.fixed;
-    let heap = Number(this.root?.gcFloorKb) || 0;
-    for (const { peer } of this.parked) heap = Math.max(heap, Number(peer.gcFloorKb) || 0);
-    return parkedLimit(heap);
+    let cost = parkedCostKb(this.root);
+    for (const { peer } of this.parked) cost = Math.max(cost, parkedCostKb(peer));
+    return parkedLimit(cost);
   }
 
   // The least recently used go first.
@@ -232,8 +237,17 @@ export class ReopenReplay {
         try {
           child = await next(engine, peer, fork, body, signal, REPLAY_MS - (performance.now() - started));
         } catch (err) {
-          // (a step that did not answer leaves its child in no known state)
-          if (!fork) this.#release(own);
+          // A step that did not answer leaves its child in no known state,
+          // and one caught inside TeX does not read what it is told. The
+          // time running out before a step is sent leaves it parked where
+          // it has got to: the next run to this paragraph goes on from there.
+          if (!fork && !err.unsent) {
+            const pid = own.peer.pid;
+            this.#release(own);
+            if (err.tdomTimeout && Number.isSafeInteger(pid) && pid > 0 && pid !== root.pid) {
+              try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+            }
+          }
           if (err.message === 'prefix') this.wall = at;
           throw err;
         }
