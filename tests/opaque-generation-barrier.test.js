@@ -117,6 +117,10 @@ test('only a decoded same-document empty shell admits the last-good canonical fa
     );
 
   assert.equal(gates.fallback(12, page, image), true);
+  page.querySelector = selector => selector === 'svg[data-opening-hold] path[data-char]' ? {} : null;
+  assert.equal(gates.fallback(12, page, image), false, 'verified opening ink is not an empty shell');
+  page.querySelector = () => null;
+  assert.equal(gates.fallback(12, page, image), true, 'an unmarked background still allows fallback');
   page.dataset.prov = '1';
   assert.equal(gates.fallback(12, page, image), false, 'committed provisional ink always wins');
   delete page.dataset.prov;

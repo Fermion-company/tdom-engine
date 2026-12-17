@@ -25,6 +25,7 @@
 
 import { execFileSync } from '../proc.js';
 import { readFileSync, statSync } from 'node:fs';
+import { primeOpeningFonts } from './reopen-fonts.js';
 import { collectionFaces } from './font-collection.js';
 
 
@@ -1023,6 +1024,14 @@ function mapEntry(tfm) {
   const slant = Number(/(-?[\d.]+)\s+SlantFont/.exec(quoted)?.[1] ?? 0);
   const extend = Number(/(-?[\d.]+)\s+ExtendFont/.exec(quoted)?.[1] ?? 1);
   return { pfb, enc, slant, extend };
+}
+
+export function prepareOpeningFonts(fonts) {
+  primeOpeningFonts(fonts, kpseCache, mapEntry, kpsewhich);
+}
+
+export function openingTwin(name) {
+  return kpseCache.get(name);
 }
 
 function parseEnc(text) {

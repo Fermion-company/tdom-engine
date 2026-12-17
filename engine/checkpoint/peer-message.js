@@ -34,6 +34,16 @@ export function handlePeerMessage(engine, peer, msg) {
       engine._fulfill('galley:' + msg.id, msg.json);
       break;
     case 'CKPT':
+      if (msg.idx < -1) {
+        const key = 'opening:' + msg.idx;
+        if (peer.pid === msg.pid && msg.pid > 0 && engine.waiters.has(key)) {
+          // (what the child holds live: how many of them the open may park, reopen-run.js)
+          if (Number.isFinite(msg.gcFloorKb) && msg.gcFloorKb > 0) peer.gcFloorKb = msg.gcFloorKb;
+          if (msg.chargeKb > 0) peer.chargeKb = msg.chargeKb;
+          engine._fulfill(key, peer);
+        } else peer.send('DIE\n');
+        break;
+      }
       // accept only ANNOUNCED checkpoints someone is waiting for: a late
       // CKPT from a timed-out lineage (the SIGKILL lost the race) would
       // otherwise overwrite the slot with a peer whose TeX state predates

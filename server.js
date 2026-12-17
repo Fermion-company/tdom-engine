@@ -65,6 +65,8 @@ import {
 } from './engine/project-bibliography.js';
 import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
+import { ReopenSession } from './engine/reopen-session.js';
+import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
 import { eventBacklog, EVENT_RETRY_MS } from './engine/event-backlog.js';
@@ -464,7 +466,16 @@ const sampleFile = /^[a-z0-9-]+\.tex$/i.test(process.env.TDOM_SAMPLE || '')
   ? process.env.TDOM_SAMPLE
   : 'stress-test-ja.tex';
 const sample = readFileSync(path.join(ROOT, 'samples', sampleFile), 'utf8');
-let lastReport = await engine.open(sample);
+// A host that requests the opening mirror supplies its own document.
+const openingMirror = process.env.TDOM_REOPEN_PREVIEW === '1' && engine.coldPreviewEnabled;
+let reopening = null;
+// What is kept for the next session lies in the work directory this server
+// was given, not in the one a second instance is moved to (claimWorkDir):
+// that one goes with its process.
+const keptHome = path.isAbsolute(workDirName) ? workDirName : path.join(ROOT, workDirName);
+const keeper = openingMirror
+  ? new ReopenKeeper({ snapshot: () => engine.reopenSnapshot(), work: keptHome }) : null;
+let lastReport = openingMirror ? null : await engine.open(sample);
 // Last browser-side atomic presentation certificate.  This is diagnostics,
 // not authority: the renderer reports it only after every visible page in a
 // shipping wave has decoded and the DOM swap has survived two animation
@@ -487,7 +498,7 @@ let activeProject = {
   overlays: new Map(),
   bibliography: describeExternalBibliography(sample, path.join(ROOT, 'samples')),
 };
-console.log(
+if (lastReport) console.log(
   `[tdom] engine resident (${backend}): ${lastReport.stats.pageCount} pages, ` +
     `${lastReport.stats.blocksTotal} blocks, initial build ${(lastReport.stats.totalUs / 1000).toFixed(0)}ms`
 );
@@ -832,6 +843,10 @@ function withEngine(fn) {
     // The reset event lets the child resnapshot the last state it can
     // honestly render; its ready gate still keeps the host's static PDF up
     // when no complete exact page exists.
+    if (reopening && pendingDocumentReset?.epoch === reopening.epoch) {
+      reopening.failed = true;
+      reopening.close();
+    }
     completeDocumentReset();
     throw error;
   });
@@ -1141,6 +1156,10 @@ async function runEdit(body, receivedAt = performance.now()) {
     }
     throw err;
   }
+  if (reopening?.resident && reopening.sealed >= reopening.through && engine.getSource() === reopening.source) {
+    reopening.matchingRev = engine.srcRev;
+  }
+  if (reopening?.resident) reopening.close();
   if (inputUnchanged) return { status: 200, json: body.slim === true ? editAnswer(lastReport) : lastReport };
   // when this keystroke reached the server and left the engine (epoch ms)
   lastReport.timing = {
@@ -1405,6 +1424,7 @@ function openEditStream(source, overlays) {
     scheduled: false,
     clientEditAtEpochMs: null,
   };
+  if (reopening?.resident) stream.opening = reopening;
   editStream = stream;
   return stream.id;
 }
@@ -1487,6 +1507,7 @@ function sealStreamBatch(stream) {
   stream.scheduled = false;
   if (editStream !== stream) return null;
   const root = stream.root.take();
+  if (stream.opening) stream.opening.seal(stream.openingSeq ?? stream.seq);
   const overlays = [];
   for (const file of stream.touched) {
     const text = stream.files.get(file);
@@ -1517,7 +1538,13 @@ function scheduleStreamBatch(stream) {
   }).catch((error) => {
     // The engine's source is no longer known to match the accepted text.
     console.warn('[tdom] edit stream batch failed:', error?.message || error);
-    if (editStream === stream) editStream = null;
+    if (editStream === stream) {
+      editStream = null;
+      if (stream.opening) {
+        stream.opening.failed = true;
+        stream.opening.abort();
+      }
+    }
   });
 }
 
@@ -1537,9 +1564,32 @@ function acceptStreamEdit(body, res) {
     return json(res, { error: `edit refused (${refused})`, reason: 'resync' }, 409);
   }
   stream.broken = false;
+  if (stream.opening) {
+    if (!stream.opening.resident) delete stream.opening;
+    else if (body.opening?.stream === stream.opening.stream && Number.isSafeInteger(body.opening.seq)) {
+      stream.openingSeq = body.opening.seq;
+    } else if (body.resync) stream.openingSeq = stream.opening.through;
+  }
   if (Number.isFinite(Number(body.clientEditAtEpochMs))) stream.clientEditAtEpochMs = Number(body.clientEditAtEpochMs);
   const pending = stream.root.pending || stream.touched.size || stream.removed.size;
+  // What the host held back while this stream's open took over the last
+  // Build has waited through that open already (canonical.openingCatchup).
+  // The first request typed after the open ends the run of held ones.
+  if (stream.openedOnBuild != null) {
+    if (body.heldForOpen !== true) stream.openedOnBuild = null;
+    else if (pending) engine.canonical.grantOpeningCatchup(stream.openedOnBuild);
+  }
   if (pending) scheduleStreamBatch(stream);
+  else if (stream.opening?.resident && !stream.scheduled) {
+    // Even an empty edit can be the last mirrored edit. Queue its
+    // acknowledgement behind the previous edit, without a TeX call.
+    const opening = stream.opening, seq = stream.openingSeq ?? stream.seq;
+    void withEngine(async () => {
+      if (stream !== editStream) return;
+      opening.seal(seq);
+      opening.close();
+    }).catch(() => opening.abort());
+  }
   // the first source revision that can hold this request's text: a lower
   // bound (a batch that changes nothing takes no revision)
   return json(res, { ok: true, seq: stream.seq, minSrcRev: engine.srcRev + (stream.scheduled ? 1 : 0) });
@@ -2104,6 +2154,8 @@ function broadcastAtLists({ pieces, lists }, before = '', after = '') {
   return { plain, bytes };
 }
 function broadcast(payload) {
+  // (the paper kept for the next session follows what the viewers are told)
+  if (payload.kind === 'update') keeper?.touch();
   const event = { documentEpoch, ...payload };
   const cut = cutAtLists(event);
   if (cut) broadcastAtLists(cut);
@@ -2113,6 +2165,8 @@ function broadcast(payload) {
 let pendingDocumentReset = null;
 
 function beginDocumentReset(reason) {
+  reopening?.abort();
+  reopening = null;
   documentEpoch += 1;
   firstPaperDom = null;
   documentStartSrcRev = null;
@@ -2143,7 +2197,11 @@ function completeDocumentReset(expectedEpoch = null) {
 engine.onDocumentResetPending = ({ reason } = {}) => {
   ensureDocumentReset(reason || 'engine-root-reboot');
 };
-engine.onDocumentResetComplete = ({ report } = {}) => {
+engine.onDocumentResetComplete = ({ report, error } = {}) => {
+  if (error && pendingDocumentReset?.epoch === reopening?.epoch && reopening) {
+    reopening.failed = true;
+    reopening.abort();
+  }
   // Engine-internal reboots (including the delayed structured re-probe) do
   // not necessarily return through an HTTP route that can assign lastReport.
   // Publish the completed report here before reset wakes clients to /doc.
@@ -2151,7 +2209,10 @@ engine.onDocumentResetComplete = ({ report } = {}) => {
   completeDocumentReset();
 };
 
-engine.onOpeningSettled = () => broadcast({ kind: 'opening-settled' });
+engine.onOpeningSettled = () => {
+  keeper?.touch();
+  broadcast({ kind: 'opening-settled', srcRev: engine.srcRev });
+};
 
 // async patches (TikZ renders, late chain discoveries) from the checkpoint engine
 engine.onAsyncPatches = (partial) => {
@@ -2320,6 +2381,7 @@ engine.onCanonical = (info) => {
   if (terminalAnchorLineage && info.id !== terminalAnchorLineage.baseGeneration) {
     terminalAnchorLineage = null;
   }
+  if (!info.error) keeper?.touch();
   broadcast({ kind: 'canonical', canonical: info, mode: engine.mode });
   if (anchorFocus && !info.error && info.rev === engine.srcRev) {
     try { prefetchWarmAnchorProof(anchorFocus.offset, anchorFocus.filePath); } catch { /* best effort */ }
@@ -3364,6 +3426,7 @@ const server = http.createServer(async (req, res) => {
     if (
       req.method === 'GET' &&
       (url.pathname === '/app.js' ||
+        url.pathname === '/reopen.js' ||
         url.pathname === '/reset-coordinator.js' ||
         url.pathname === '/opaque-editor-coordinator.js' ||
         url.pathname === '/math-macro-projection.cjs' ||
@@ -3394,6 +3457,7 @@ const server = http.createServer(async (req, res) => {
         pid: process.pid,
         boot: BOOT_ID,
         port: PORT,
+        ...(openingMirror ? { reopenPreview: 2, reopenState: 2, reopenOutcome: reopening?.outcome } : {}),
         busy: engineBusy > 0 || furniturePending,
         queued: engineBusy,
         busyMs: engineBusy > 0 ? Date.now() - engineBusySince : 0,
@@ -3775,7 +3839,42 @@ const server = http.createServer(async (req, res) => {
       });
       return json(res, { scheduled: true, srcRev: engine.srcRev });
     }
-    if (req.method === 'GET' && url.pathname === '/doc') return json(res, docPayload());
+    if (req.method === 'POST' && url.pathname === '/reopen' && openingMirror) {
+      const body = JSON.parse(await readBody(req));
+      const session = reopening;
+      if (!session || session.stream !== body.stream) return json(res, { waiting: true });
+      const ready = await session.receive(body);
+      return json(res, { ready: ready && session === reopening && !session.closed });
+    }
+    if (req.method === 'GET' && url.pathname === '/reopen-page') {
+      const session = reopening;
+      if (!session?.paper || url.searchParams.get('stream') !== session.stream ||
+          Number(url.searchParams.get('epoch')) !== session.epoch) return json(res, {}, 404);
+      const entry = await session.paper.page(Number(url.searchParams.get('page')));
+      if (!entry || session.closed || session !== reopening) return json(res, {}, 404);
+      return json(res, { image: entry.image, bytes: entry.bytes });
+    }
+    if (req.method === 'GET' && url.pathname === '/doc') {
+      const sheet = !reopening?.savedOnly && req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
+      if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, guarded: true, reopen: sheet });
+      if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed ||
+          reopening?.resident)) {
+        return json(res, reopening?.failed ? { failedStream: reopening.stream } : { opening: reopening?.surface() }, 503);
+      }
+      if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
+        // A prefix the closed stream cannot satisfy must not trigger
+        // repeated downloads of an entire book.
+        if (Number(req.headers['x-tdom-through']) > reopening.through) {
+          return json(res, { failedStream: reopening.stream }, 503);
+        }
+        return json(res, { ...docPayload(), handoff: {
+          stream: reopening.stream, through: reopening.through, matchingRev: reopening.matchingRev,
+          origins: reopening.origins(engine),
+        } });
+      }
+      if (openingMirror && req.headers['x-tdom-reopen'] === '1') return json(res, { ...docPayload(), guarded: true });
+      return json(res, docPayload());
+    }
     if (req.method === 'GET' && url.pathname === '/templates') return json(res, listTemplates());
     if (req.method === 'POST' && url.pathname === '/templates') {
       const body = JSON.parse(await readBody(req));
@@ -4493,7 +4592,7 @@ const server = http.createServer(async (req, res) => {
         removeOverlays: body.removeOverlays,
         canonicalBuild: body.canonicalBuild,
       });
-      let payload;
+      let payload, owner;
       try {
         payload = await openRequests.run(openRequestId, identity, () => withEngine(async () => {
           const requestedImport = body.canonicalBuild ?? null;
@@ -4506,6 +4605,16 @@ const server = http.createServer(async (req, res) => {
           editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
+          if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot &&
+              typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
+            const previousRoot = engine.checkpoints?.get(0);
+            const importLease = requestedImport && engine.canonical.buildLease;
+            owner = reopening = new ReopenSession({ savedOnly: true, base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
+              file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
+              overlaid: context.overlays.keys(),
+              typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),
+              ahead: request => engine.skimReopen({ ...request, importLease }, previousRoot) });
+          }
           await engine.setDocumentContext({
             docDir: context.docDir,
             sourceDir: context.sourceDir,
@@ -4602,6 +4711,7 @@ const server = http.createServer(async (req, res) => {
           // next queued open can reset it again.
           completeDocumentReset(resetEpoch);
           documentStartSrcRev = engine.srcRev;
+          if (owner && owner === reopening) owner.opened(text);
           // The host needs the stream and adoption result. Its viewer fetches
           // the lists independently from /doc, so avoid building them here.
           const response = compactResponse ? {
@@ -4613,12 +4723,17 @@ const server = http.createServer(async (req, res) => {
             layoutSrcRev: engine.srcRev,
             report: { srcRev: lastReport?.srcRev },
           } : docPayload();
-          return JSON.stringify({ ...response, canonicalBuild: importStatus,
-            editStream: openEditStream(text, context.overlays) });
+          const editStreamId = openEditStream(text, context.overlays);
+          if (importStatus?.adopted) editStream.openedOnBuild = importStatus.id;
+          return JSON.stringify({ ...response, canonicalBuild: importStatus, editStream: editStreamId });
         }));
       } catch (error) {
         if (error?.code === 'OPEN_REQUEST_ID_CONFLICT') {
           return json(res, { error: error.message }, 409);
+        }
+        if (owner && owner === reopening) {
+          owner.failed = true;
+          owner.abort();
         }
         if (error?.code === 'BUILD_IMPORT_LEASE_MISMATCH') {
           return json(res, { error: error.message }, 409);
@@ -4654,6 +4769,12 @@ async function shutdown(signal) {
   }, 5000);
   watchdog.unref?.();
   try {
+    // (a paper that settled a moment ago is still kept: closed right after
+    // the last key, the document opens next time on what was on screen)
+    if (keeper) {
+      await Promise.race([keeper.run(), new Promise(resolve => setTimeout(resolve, 1500).unref())]);
+      keeper.close();
+    }
     closeBibliographyWatchers();
     activeProject.preambleInputs?.close();
     if (engine.close) await engine.close();

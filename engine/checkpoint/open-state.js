@@ -6,6 +6,8 @@ import { forgetVersion } from './name-run.js';
 
 export function resetOpenState(engine, text, file) {
   engine.shipDocumentEpoch = (engine.shipDocumentEpoch ?? 0) + 1;
+  // (a body sent for another document replays nothing of this one)
+  engine.reopenRecord?.clear();
   if (engine.shipRetry) {
     Object.assign(engine.shipRetry, {
       state: 'idle',

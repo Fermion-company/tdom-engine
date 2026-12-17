@@ -1242,6 +1242,22 @@ for (const [name, before, after, hidden] of [
   });
 }
 
+test('a list that does not describe a slot yet leaves what is on it', () => {
+  // (the reopened book: the list after the header job's first had no head
+  // or foot, and the folio went for the moment its body waited)
+  const v = viewerOf(2), page = v.pageDivs.get(2);
+  const body = { op: 'chunk', src: 'figure', chunk: 'figure', x: 72, y: 200, w: 80, h: 60, sy: 0, cv: 1 };
+  const rendered = pageList(2, [body, ...bands(2)]);
+  v.appliedSrcRev = 3;
+  paint(page, rendered, 3);
+  v.appliedSrcRev = 4;
+  v.renderPage({ ...pageList(2, [body, { op: 'pending-exact', src: 'new-figure' }, foot('New running foot')]), hfUnknown: 'hf' });
+  v.updateCanonState(2);
+  assert.equal(page.provisionalDl, rendered, 'only the body waits');
+  assert.deepEqual(['h', 'f'].filter(slot => page.classes().includes(`withdrawn-slot-${slot}`)), ['f'],
+    'the foot it draws differs; the head it does not describe stays');
+});
+
 test('late accepted cuts identify the retained PDF slots before any resident commit', () => {
   const v = viewerOf(2), page = v.pageDivs.get(2);
   const body = owing(2, ['question', 'figure', 'instructions']);

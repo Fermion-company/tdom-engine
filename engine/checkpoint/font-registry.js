@@ -5,7 +5,7 @@ import { mapLegacyFont } from './mathmap.js';
 import { walkItemRuns, stableFontKey } from './util/galley.js';
 import { resolveFont } from './util/fs.js';
 import { findCollectionFace } from './font-collection.js';
-import { noteFontOutlines, noteGlyphIndices } from './font-outlines.js';
+import { noteFontOutlines, noteGlyphIndices, openingTwin } from './font-outlines.js';
 
 /**
  * Rewrite the galley's numeric daemon font ids to stable keys BEFORE
@@ -61,7 +61,7 @@ export function registerFont(key, meta, { fonts, fontFiles, demotedFamilies }) {
   if (legacy) {
     familyKey = 'twin-' + legacy.twin;
     if (!fontFiles.has(familyKey)) {
-      fontFiles.set(familyKey, resolveFont(legacy.twin));
+      fontFiles.set(familyKey, openingTwin(legacy.twin) || resolveFont(legacy.twin));
     }
     const twinPath = fontFiles.get(familyKey);
     tier = twinPath && existsSync(twinPath) ? 'twin' : 'none';

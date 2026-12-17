@@ -4,6 +4,7 @@ import path from 'node:path';
 import { SourceStore } from '../source-store.js';
 import { CanonicalRenderer } from './canonical.js';
 import { LabelTable } from './label-table.js';
+import { ReopenRecord } from './reopen-record.js';
 
 /** Chunk store with a write generation: every set/delete bumps `.rev`, so
  * rebuildUnits can skip its per-block signature sweep when nothing about
@@ -236,6 +237,10 @@ export function initializeEngineState(
   engine.bootRescueBudgetMs = 0;
   engine.rescueAdoptWaiting = 0; // rescue adoptions queued on the chain lock (a grid pass yields to them)
   engine.coldPreviewEnabled = process.env.TDOM_COLD_PREVIEW !== '0'; // docs/10 §10.4b
+  // What each block's last job sent TeX, for the next session to replay
+  // (reopen-record.js): only for a host that shows what is typed while a
+  // document opens.
+  engine.reopenRecord = process.env.TDOM_REOPEN_PREVIEW === '1' ? new ReopenRecord() : null;
   // start a preview when the replay estimate (sum of intrinsic block costs,
   // about half the measured replay) exceeds this
   engine.coldPreviewFromMs = Math.max(0, Number(process.env.TDOM_COLD_PREVIEW_FROM_MS ?? 500) || 0);

@@ -681,6 +681,13 @@ function bootSuffix(doc, read) {
       newestListSource = Math.max(newestListSource, srcRev);
       if (rev > layout) revisions.add(rev);
       latest = Math.max(latest, rev);
+    } else if (msg.kind === 'opening-settled') {
+      // The last edit's report can be the missing one. An unversioned
+      // notice racing a handoff cannot vouch for the in-flight read.
+      if (msg.srcRev > applied || documentReset.openingFence === msg.documentEpoch && !Number.isSafeInteger(msg.srcRev)) {
+        documentReset.openingFence = null;
+        return null;
+      }
     } else if (msg.kind === 'canonical') {
       if (msg.canonical?.rev < applied || msg.canonical?.id < doc.canonical?.id) continue;
     } else if (msg.srcRev < applied) continue;
@@ -691,8 +698,139 @@ function bootSuffix(doc, read) {
   return newestListSource === applied && revisions.size === latest - layout ? suffix : null;
 }
 
+// One owner from the first Build paper up to the full resident snapshot.
+// A refresh or a timer can request that snapshot, never certify it.
+function requestResident(msg) {
+  const owner = docResync.handoff;
+  if (!owner || msg.documentEpoch !== owner.epoch || msg.stream && msg.stream !== owner.stream) return;
+  if (msg.failed || msg.lost) docResync.reopen?.revoke?.();
+  owner.failed ||= msg.failed;
+  if (msg.kind === 'reopen-end') owner.waiting = msg.waiting;
+  owner.through = Math.max(owner.through, msg.through ?? 0);
+  if (msg.kind === 'update') {
+    if (!(msg.report?.srcRev > owner.rev)) return;
+    owner.report = Math.max(owner.report, msg.report.rev);
+    appliedReportRev = owner.report;
+  }
+  if (owner.failed) {
+    const failed = docResync.reopen;
+    failed?.freeze?.();
+    if (!owner.covered && embeddedHost) {
+      owner.covered = true;
+      window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+        action: 'opening-failed', viewport: embeddedViewport(), documentEpoch: owner.epoch }, '*');
+      // The host deactivates this frame on a terminal open failure.
+      // A retryable timeout or disconnect never reaches this branch.
+      const discard = () => { if (owner === docResync.handoff) failed?.discard?.(); };
+      if (globalThis.requestAnimationFrame) requestAnimationFrame(() => requestAnimationFrame(discard));
+      else discard();
+    }
+  }
+  if (owner.probe != null) clearTimeout(owner.probe);
+  if (docResync.boot?.retry || msg.lost) cancelDocBoot();
+  void boot(owner.epoch);
+}
+
+function acceptsResident(doc, read) {
+  const owner = docResync.handoff;
+  if (!owner) return true;
+  if (owner.failed || doc.reopen || doc.documentEpoch !== owner.epoch || doc.report?.rev < owner.report ||
+      doc.report?.srcRev < owner.rev || read.events.some(msg => msg.kind === 'reopen-end' && msg.failed)) return false;
+  // A declined legacy overlay has no ink to carry forward. A server
+  // advertising guarded reads must always certify even a cancellation.
+  if (!owner.requireProof && !(owner.guarded && owner.waiting && docResync.reopen.sheet.patches)) return true;
+  return doc.handoff?.stream === owner.stream &&
+    doc.handoff.through >= Math.max(owner.through, docResync.reopen.sheet.seq);
+}
+
+// Pending exact images don't own any pixels yet. Keep the last verified
+// backing until the ordinary commit actually installs the replacement.
+function backPendingPages(papers, resident = false) {
+  if (!papers?.size) return;
+  const waiting = new Map();
+  const endSpacing = page => {
+    const spacing = page.openingSpacing;
+    if (!spacing) return;
+    delete page.openingSpacing;
+    spacing.finish();
+  };
+  // A resident may defer an offscreen page indefinitely. Its opening
+  // backing is needed only until the page leaves the visible viewport.
+  const release = () => {
+    if (!waiting.size) return;
+    const viewport = resident && pagesEl.getBoundingClientRect();
+    for (const [page, svg] of waiting) {
+      const r = viewport && page.getBoundingClientRect();
+      const away = r && viewport.height > 0 && r.height > 0 &&
+        (r.bottom <= viewport.top || r.top >= viewport.bottom);
+      if (away && !svg.openingRows?.length || page.classList.contains('is-final') || page.provisionalDl || !svg.isConnected) {
+        svg.remove();
+        delete page.openingCover;
+        waiting.delete(page);
+        endSpacing(page);
+      } else if (page.classList.contains('awaiting-canonical')) page.classList.remove('awaiting-canonical');
+    }
+    if (!waiting.size) {
+      observer?.disconnect();
+      visibility?.disconnect();
+      docResync.backing = null;
+    }
+  };
+  const observer = globalThis.MutationObserver && new MutationObserver(release);
+  const visibility = resident && globalThis.IntersectionObserver ? new IntersectionObserver(release, { root: pagesEl }) : null;
+  for (const [n, svg] of papers) {
+    const page = pageDivs.get(n);
+    if (!page || page.querySelector('svg') || page.provisionalDl || page.classList.contains('is-final')) continue;
+    svg.removeAttribute?.('data-reopen');
+    svg.setAttribute('data-opening-hold', '');
+    page.openingCover = svg;
+    if (svg.openingSpacing) page.openingSpacing = svg.openingSpacing;
+    page.append(svg);
+    page.classList.remove('awaiting-canonical');
+    waiting.set(page, svg);
+    visibility?.observe(page);
+    observer?.observe(page, { childList: true, attributes: true, attributeFilter: ['class'] });
+  }
+  if (waiting.size) docResync.backing = () => {
+    observer?.disconnect();
+    visibility?.disconnect();
+    for (const [page, svg] of waiting) {
+      endSpacing(page);
+      delete page.openingCover;
+      svg.remove();
+    }
+    waiting.clear();
+    docResync.backing = null;
+  };
+  if (!waiting.size) return;
+  let atomic = papers.atomic;
+  docResync.backing.blocks = (committing, stages, sight) => {
+    if (!atomic) return false;
+    const ready = new Set(committing.map(s => s.dl.page));
+    // The next report can replace *only* the destination stage. The
+    // source cover belongs to the viewport, not to that report.
+    for (const [page, svg] of waiting) {
+      if (svg.openingRows?.length && svg.isConnected && !page.provisionalDl &&
+          !page.classList.contains('is-final') && !ready.has(Number(page.dataset.page))) return true;
+    }
+    if (committing.length === stages.length) return false;
+    const visible = sight ?? pagesInSight();
+    return stages.some(s => visible.has(s.dl.page) && !ready.has(s.dl.page));
+  };
+  docResync.backing.unmask = (sameSource = false, reset = false) => {
+    if (sameSource) return;
+    for (const [page, svg] of waiting) {
+      if (reset) {
+        endSpacing(page);
+        if (svg.children.length > 1) svg.replaceChildren(svg.firstElementChild);
+      } else if (svg.openingRows?.length) atomic = true;
+    }
+  };
+}
+
 async function boot(epoch = null, delay = 50) {
-  if (docResync.stopped || docResync.boot || (documentReset.pending && !documentReset.canAdopt(epoch))) return;
+  const mirror = docResync.openingEpoch === epoch && documentReset.pending?.hostAcknowledged;
+  if (docResync.stopped || docResync.boot || (documentReset.pending && !mirror && !documentReset.canAdopt(epoch))) return;
   pauseDocResync();
   cancelLayoutRead();
   // Two MiB per GiB exposed by the browser. Without a device hint use
@@ -700,23 +838,110 @@ async function boot(epoch = null, delay = 50) {
   const memory = Number(globalThis.navigator?.deviceMemory) || 1;
   const read = docResync.boot = { epoch, events: [], bytes: 0, limit: memory * 2 ** 21,
     controller: new AbortController(), invalid: false };
-  bootComplete = false;
+  if (!docResync.handoff) bootComplete = false;
   let doc, suffix;
   try {
-    const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal });
-    if (!response.ok) throw new Error('document unavailable');
+    const response = await fetch('/doc', { cache: 'no-store', signal: read.controller.signal,
+      headers: docResync.handoff ? {
+        'X-Tdom-Resident': docResync.handoff.stream,
+        'X-Tdom-Through': String(Math.max(docResync.handoff.through, docResync.reopen.sheet.seq)),
+      } :
+        embeddedHost && window.TdomReopenView ? { 'X-Tdom-Reopen': '1' } : {} });
+    if (!response.ok) {
+      if (response.status === 503 && response.json) {
+        const status = await response.json();
+        if (docResync.boot === read && status.opening) forwardOpening(status.opening);
+        if (docResync.boot === read && status.failedStream === docResync.handoff?.stream && status.failedStream) {
+          requestResident({ documentEpoch: docResync.handoff.epoch, stream: status.failedStream, failed: true });
+        }
+      }
+      throw new Error('document unavailable');
+    }
     doc = await response.json();
     if (docResync.boot !== read) return;
+    const expected = documentReset.pending?.epoch ?? docResync.handoff?.epoch;
+    if (doc.documentEpoch > expected && doc.boot === serverBootId) {
+      beginClientDocumentReset(doc.documentEpoch);
+      if (doc.reopen) docResync.openingEpoch = doc.documentEpoch;
+      else {
+        // The snapshot arrived on the new connection before the stream
+        // crossed the document boundary. Reconcile once at that boundary.
+        docResync.aheadOfReset = doc.documentEpoch;
+        completeClientDocumentReset(doc.documentEpoch);
+      }
+      return;
+    }
+    if (!acceptsResident(doc, read)) throw new Error('opening edits outstanding');
+    const previous = documentReset.adoptedEpoch;
+    if (doc.reopen && !read.invalid && (!serverBootId || doc.boot === serverBootId) &&
+        doc.reopen.epoch === doc.documentEpoch && documentReset.adoptPreview(doc.documentEpoch)) {
+      const sheet = doc.reopen;
+      serverBootId = doc.boot;
+      docResync.openingEpoch = null;
+      // Only a host-acknowledged *document change* may hide old shells.
+      // Keep that DOM intact until the normal document replaces it.
+      if (previous !== doc.documentEpoch) {
+        docResync.backing?.();
+        for (const [n, page] of pageDivs) {
+          page.hidden = true;
+          pageDivs.delete(n);
+        }
+        cancelObsoleteOpaqueBatches();
+        if (shipWaveBatch) cancelShipWaveBatch(shipWaveBatch);
+        shipPages.clear();
+        clearCanonicalAnchorPreview();
+        pageDirtyRev.clear();
+        canonical = committedCanonicalGeneration = null;
+        mode = previewPolicy = 'structured';
+        document.body.classList.toggle('is-opaque-document', false);
+        geometry = { paperwidth: sheet.w, paperheight: sheet.h };
+      }
+      openingPreview = true;
+      openingEdited = false;
+      appliedSrcRev = sheet.rev;
+      const { epoch, stream, rev, guarded } = sheet;
+      if (doc.guarded) documentReset.openingFence = epoch;
+      const owner = docResync.handoff = { epoch, stream, rev, guarded, requireProof: doc.guarded, report: 0, through: 0, failures: 0 };
+      docResync.reopen = new window.TdomReopenView(sheet, ensureShell, () => docResync.painted?.(),
+        () => { if (owner === docResync.handoff) void boot(epoch); });
+      docResync.boot = null;
+      bootComplete = true;
+      for (const msg of read.events) receivePreviewEvent(msg);
+      // Reset can finish while the preview response is awaiting delivery.
+      // If all completion notices were lost, a guarded read still requires
+      // the same stream and prefix. Pending opens return a small 503.
+      if (read.completed === epoch) requestResident({ documentEpoch: epoch, stream });
+      else if (doc.guarded && !docResync.boot) owner.probe = setTimeout(() => {
+        if (docResync.handoff === owner) void boot(epoch, 3000);
+      }, 3000);
+      return;
+    }
     if ((doc.mode === 'opaque' || doc.previewPolicy === 'canonical-anchor') &&
         doc.canonical?.id && doc.canonical.rev === (doc.report.srcRev ?? doc.report.rev)) {
       await ensurePresentedDomSnapshot(doc.canonical.id, doc.canonical.rev, Number(doc.documentEpoch));
     }
     if (docResync.boot !== read) return;
+    // A resident can overtake its opening sheet on a reconnect. It
+    // needs the same last-edit check even if no mask was ever painted.
+    if (doc.guarded && !doc.reopen) documentReset.openingFence = doc.documentEpoch;
     suffix = bootSuffix(doc, read);
+    // A mirrored read can lose every end notice during a disconnect.
+    // A guarded resident response is served only after the reset and
+    // queued edits finish. It still needs the host ack and a valid suffix.
+    if (suffix && mirror && doc.guarded && !doc.reopen) documentReset.complete(epoch);
   } catch {
     if (docResync.boot !== read) return;
   }
   if (!suffix || !documentReset.adopt(doc.documentEpoch)) {
+    const owner = docResync.handoff;
+    if (owner?.failed && ++owner.failures >= 4) {
+      docResync.boot = null;
+      docResync.reopen?.discard?.();
+      const papers = docResync.reopen?.take?.(false);
+      finishOpening();
+      backPendingPages(papers);
+      return;
+    }
     read.invalid = true;
     read.events.length = 0;
     read.retry = setTimeout(() => {
@@ -742,11 +967,17 @@ async function boot(epoch = null, delay = 50) {
 }
 
 function maybeAdoptCompletedReset(epoch) {
-  if (documentReset.canAdopt(epoch)) void boot(epoch);
+  if (documentReset.canAdopt(epoch) ||
+      docResync.openingEpoch === epoch && documentReset.pending?.hostAcknowledged) void boot(epoch);
 }
 
 function beginClientDocumentReset(epoch) {
   if (!documentReset.begin(epoch)) return false;
+  // Leave only inert Build backgrounds until the host has covered us.
+  finishOpening(true);
+  docResync.aheadOfReset = null;
+  documentReset.openingFence = null;
+  docResync.backing?.unmask(false, true);
   cancelDocBoot();
   cancelLayoutRead();
   deferredDirectPresentationEvents.length = 0;
@@ -781,11 +1012,72 @@ function beginClientDocumentReset(epoch) {
   return true;
 }
 
+function finishOpening(keepBackground = false) {
+  if (docResync.handoff?.probe != null) clearTimeout(docResync.handoff.probe);
+  docResync.reopen?.close(keepBackground);
+  docResync.reopen = null;
+  docResync.handoff = null;
+  docResync.openingEpoch = null;
+}
+
 function completeClientDocumentReset(epoch) {
+  if (docResync.boot && documentReset.pending?.epoch === epoch) docResync.boot.completed = epoch;
   if (documentReset.complete(epoch)) maybeAdoptCompletedReset(Number(epoch));
 }
 
+// The resident list can be deferred until its page is near the viewport.
+// Rebuild the shells and restore the reading position before that decision.
+function openingPosition(epoch) {
+  if (!docResync.reopen || docResync.reopen.sheet.epoch !== epoch) return null;
+  const viewport = pagesEl.getBoundingClientRect();
+  const centre = viewport.top + viewport.height / 2;
+  for (const [n, page] of pageDivs) {
+    const box = page.getBoundingClientRect();
+    if (box.height > 0 && box.top + box.height >= centre) {
+      return { n, centre, fraction: (centre - box.top) / box.height };
+    }
+  }
+  return null;
+}
+
+// A resident list names the destination before its fonts are ready.
+// Carry the row only if both the applied source and the printed page
+// confirm it. A row that moved must never appear on two sheets.
+function canCarryOpeningRows(doc, sheet) {
+  const hand = doc.handoff;
+  if (!sheet?.patches?.length || doc.canonical?.error || hand?.stream !== sheet.stream ||
+      hand?.through !== sheet.seq || hand.matchingRev !== doc.report.srcRev || !hand.origins) return false;
+  const compact = text => text.replace(/\s+/gu, '');
+  return sheet.patches.every(({page, rows}) => rows.every(row => {
+    const source = row.source;
+    if (source?.file !== 'root' || !row.lines?.length || typeof doc.source !== 'string' ||
+        !Number.isSafeInteger(source.start) || !Number.isSafeInteger(source.end) ||
+        source.start < 0 || source.start >= source.end || source.end > doc.source.length ||
+        compact(doc.source.slice(source.start, source.end)) !== row.text) return false;
+    const hits = hand.origins.filter(o => o.file === source.file && o.start === source.start && o.end === source.end);
+    if (hits.length !== 1 || !hits[0].id) return false;
+    const lines = new Map();
+    for (const dl of doc.pages) for (const c of dl.commands) {
+      if (c.src !== hits[0].id || c.op !== 'glyphs') continue;
+      if (dl.page !== page || c.line == null || !Number.isFinite(c.y) || typeof c.text !== 'string') return false;
+      if (!lines.has(c.line)) lines.set(c.line, { y: c.y, text: '' });
+      const line = lines.get(c.line);
+      if (Math.abs(line.y - c.y) > 0.5) return false;
+      line.text += compact(c.text);
+    }
+    return lines.size === row.lines.length && [...lines.values()].every((l,i) =>
+      Math.abs(l.y - row.lines[i].y) <= 0.5 && l.text === row.lines[i].text);
+  }));
+}
+
 function adoptDoc(doc, replayingUpdate = false) {
+  const position = openingPosition(doc.documentEpoch);
+  const sameSource = !replayingUpdate && canCarryOpeningRows(doc, docResync.reopen?.sheet);
+  const backing = docResync.reopen?.take?.(sameSource, () => {
+    if (documentReset.adoptedEpoch === doc.documentEpoch) requestCanonicalDisplay({ residentImpossible: true });
+  });
+  docResync.backing?.();
+  finishOpening();
   directEditClickEpoch++;
   cancelDirectOpenings();
   closeDirectEditor();
@@ -842,12 +1134,21 @@ function adoptDoc(doc, replayingUpdate = false) {
   if (layoutRev !== null) appliedRev = Math.max(appliedRev, layoutRev);
   residentPageCountAuthoritative =
     currentCanonicalPageCount(canonical, null, documentReset.adoptedEpoch, appliedSrcRev) === doc.pages.length;
+  if (backing?.size) {
+    const count = Math.max(doc.pages.length, canonical?.pageCount ?? 0, ...backing.keys());
+    for (let n = 1; n <= count; n++) ensureShell(n);
+    backPendingPages(backing, true);
+  }
   if (previewPolicy === 'structured') {
     // A report already supersedes this base. Give its confirmed page set
     // shells first so distant pages use the usual deferred stages instead
     // of building the entire obsolete SVG tree as well as its replacement.
-    if (replayingUpdate && residentPageCountAuthoritative && canonical?.rev === appliedSrcRev) {
+    if (position || replayingUpdate && residentPageCountAuthoritative && canonical?.rev === appliedSrcRev) {
       for (const dl of doc.pages) ensureShell(dl.page);
+    }
+    if (position) {
+      const box = pageDivs.get(Math.min(position.n, doc.pages.length))?.getBoundingClientRect();
+      if (box) pagesEl.scrollTop += box.top + position.fraction * box.height - position.centre;
     }
     stageProvisionalPatches(doc.pages.map(displayList => ({ type: 'replace-page', displayList })), false, doc.pages.length, null, layoutRev);
   }
@@ -1418,6 +1719,10 @@ function tryCommitProvisionalStages() {
   const viewAnchor = captureViewAnchor(new Set([...stages.map(stage => stage.dl.page), ...provisionalRemovedPages]));
   committing = keepViewAnchorLine(viewAnchor, committing, stageReady);
   if (!committing.length) return traceStage('hold', null, { why: 'view-anchor' });
+  if (docResync.backing?.blocks(committing, stages, sight)) {
+    requestCanonicalDisplay({ residentImpossible: true });
+    return;
+  }
   if (viewAnchorWait && committing.some(stage => stage.dl.page === viewAnchorWait.page)) clearViewAnchorWait();
   if (committing !== stages && !sight) sight = pagesInSight();
   const nextLists = viewAnchor && provisionalAnchorLists(viewAnchor, committing);
@@ -1496,6 +1801,7 @@ function tryCommitProvisionalStages() {
     div.provisionalEpoch = (div.provisionalEpoch ?? 0) + 1;
     retirePendingFormulas(div);
     div.provisionalSnapshot = snapshot;
+    delete div.openingCover;
     div.provisionalDl = dl;
     div.dataset.prov = '1';
     div.dataset.provRev = String(sourceRev);
@@ -2495,6 +2801,51 @@ function stageFurnitureSlot(div, which, slot, paper) {
   return layer;
 }
 
+// A sheet whose list does not describe its head or foot yet (display-list.js
+// hfUnknown: the engine's opening, a header job still running) shows them
+// from the exact page it last had, as the PDF before the handoff did, until
+// the list or this revision's exact page brings its own. Not where the engine
+// noted that what they are made from changed after that page (hfSince), nor
+// on a sheet of another size. (The reopened book's folio went for half a
+// minute after the handoff.) The bands, in paper units: none when the sheet
+// has nothing to take from that page.
+function retainedFurnitureRects(div, rev = Number(div?.dataset.canonPresentedRev)) {
+  const dl = div?.provisionalDl;
+  const W = Number(geometry?.paperwidth), H = Number(geometry?.paperheight);
+  const rects = [];
+  if (!dl?.hfUnknown || div.classList.contains('is-final') || !Number.isFinite(rev) ||
+      Number(dl.hfSince) > rev || !(W > 0 && H > 0) ||
+      Math.abs((Number(div.dataset.canonPaperW) || W) - W) >= 0.5 ||
+      Math.abs((Number(div.dataset.canonPaperH) || H) - H) >= 0.5) return rects;
+  const top = 72 + (geometry.topmargin ?? 0) + (geometry.headheight ?? 0) + (geometry.headsep ?? 0);
+  const bottom = top + (geometry.textheight ?? 0);
+  const listed = listFurniture(dl, geometry);
+  for (const which of new Set(String(dl.hfUnknown))) {
+    if (listed[which]) continue;
+    const band = which === 'h' ? [0, 0, W, top] : which === 'f' ? [0, bottom, W, H] : null;
+    if (band && band[3] > band[1]) rects.push(...subtractBodyInk(band, dl));
+  }
+  return rects;
+}
+
+function showRetainedFurniture(div) {
+  if (!div) return;
+  const rects = div.querySelector(':scope > img.canon') ? retainedFurnitureRects(div) : [];
+  div.classList.toggle('retained-slots', rects.length > 0);
+  if (rects.length) {
+    div.style?.setProperty?.('--retained-slot-clip', furnitureClipPath(rects,
+      [0, 0, Number(geometry.paperwidth), Number(geometry.paperheight)]));
+  } else div.style?.removeProperty?.('--retained-slot-clip');
+}
+
+// The exact page that is to show those bands is still decoding (the current
+// generation's: updateCanonState stages it on a sheet without one): the
+// host's cover stays until it is up, or the folio blinks out at the switch.
+function awaitsRetainedFurniture(div) {
+  return Boolean(div?.dataset.canonPending) && !div.querySelector(':scope > img.canon') &&
+    retainedFurnitureRects(div, Number(canonical?.rev)).length > 0;
+}
+
 function updateOwedFurnitureClip(div, img, stage) {
   // (an unedited opening shows exactly what v0.1.32 shows; an edit during it
   // withdraws what it changed, B1)
@@ -2516,10 +2867,14 @@ function updateOwedFurnitureClip(div, img, stage) {
   const before = old && listFurniture(old, oldGeo);
   const exactBody = old ?? div.provisionalDl ?? {};
   let changed = false;
+  // (a list that does not describe a slot yet, display-list.js hfUnknown,
+  // has nothing to put there: what is on it stays until the list that does
+  // comes, showRetainedFurniture, the reopened book's folio blinked out)
+  const unknown = String(next?.hfUnknown ?? '');
   for (const which of ['h', 'f']) {
     const current = after?.[which];
     const mounted = painted?.[which];
-    const replacesMounted = Boolean(next && current?.paint !== mounted?.paint);
+    const replacesMounted = Boolean(next && current?.paint !== mounted?.paint && (current || !unknown.includes(which)));
     div.classList.toggle(`withdrawn-slot-${which}`, replacesMounted && Boolean(mounted));
     const layer = stageFurnitureSlot(div, which, replacesMounted ? current : null, nextPaper);
     if (current?.generation != null && current.generation === id) attested[which] = current;
@@ -2651,6 +3006,7 @@ function renderPage(dl, flash, mayDefer = false) {
     if (families.some(family => !readyFonts.has(family))) {
       return traceStage('fonts-waiting', dl.page, { families: families.filter(family => !readyFonts.has(family)) });
     }
+    if (div?.openingSpacing?.wait(dl)) return;
     // Font promises can resolve while the SVG is still detached. Its
     // pending markers must be cleared here as well as in injectFonts().
     staging.querySelectorAll('text[data-font-pending]').forEach(node => node.removeAttribute('data-font-pending'));
@@ -2760,7 +3116,10 @@ function commandMarkup(cmd) {
     const glyphs = [...String(cmd.text)];
     const placed = Array.isArray(cmd.xs) && cmd.xs.length === glyphs.length
       ? glyphs.map((ch, k) => `<tspan x="${cmd.xs[k]}">${escapeXml(ch)}</tspan>`).join('') : escapeXml(cmd.text);
-    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${cmd.color || '#1a1a1a'}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
+    // (a list leaves TeX's black out, display-list.js: the PDF's black, so
+    // the line weighs what it does on the PDF before and after it)
+    const fill = cmd.color || (cmd.fam ? '#000000' : '#1a1a1a');
+    return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${fill}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
   }
   if (cmd.op === 'outline') {
     // Glyphs drawn from the font TeX used: the paths pdftocairo writes for
@@ -2776,7 +3135,7 @@ function commandMarkup(cmd) {
       `${cmd.mtext ? ' data-math="1"' : ` data-text="${escapeXml(String(cmd.text ?? ''))}"`} data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}">${glyphs}${rules}</g>`;
   }
   if (cmd.op === 'rule' && cmd.w > 0 && cmd.h > 0) {
-    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#1a1a1a'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
+    return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#000000'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
   }
   if (cmd.op === 'editbox') {
     return `<rect class="tdom-edit-hit" x="${cmd.x}" y="${cmd.y}" width="${Math.max(cmd.w, 0.5)}" height="${Math.max(cmd.h, 0.5)}" fill="transparent" data-src="${cmd.src}" data-edit="${escapeXml(cmd.edit)}"/>`;
@@ -3220,6 +3579,7 @@ function releaseHeldPatches(frozen = false) {
 // of pages no later report sends. The held patches go, and the lists are
 // owed until /doc brings them.
 function streamReconnected() {
+  if (docResync.handoff) return requestResident({ documentEpoch: docResync.handoff.epoch, lost: true });
   if (docResync.boot) docResync.boot.invalid = true;
   cancelLayoutRead();
   dropHeldPatches();
@@ -3371,6 +3731,11 @@ function pauseDocResync() {
 }
 function teardownDocRecovery() {
   docResync.stopped = true;
+  if (docResync.handoff?.probe != null) clearTimeout(docResync.handoff.probe);
+  docResync.backing?.();
+  docResync.handoff = null;
+  docResync.reopen?.close();
+  docResync.reopen = null;
   cancelDocBoot();
   cancelLayoutRead();
   dropHeldPatches();
@@ -3416,6 +3781,7 @@ function adoptResyncDoc(doc) {
   docResync.pages.clear();
   if (newer) {
     // the report the stream did not bring, with the snapshot's lists
+    if (srcRev > appliedSrcRev) docResync.backing?.unmask();
     injectFonts(doc.fonts);
     const canonicalNow = Number(canonical?.id) >= Number(doc.canonical?.id) ? canonical : doc.canonical ?? report.canonical;
     applyReport({ ...report, canonical: canonicalNow, patches, resyncLayoutRev: layoutRev,
@@ -3489,7 +3855,8 @@ function canonicalAnchorForPage(pageNumber) {
 function emptyStructuredCanonicalFallback(pageNumber, page, image) {
   if (!page || !image || usesCanonicalSurface() || documentReset.pending ||
       page.canonRetired || 'prov' in page.dataset || !Number.isInteger(pageNumber) || pageNumber < 1 ||
-      pageNumber > Number(canonical?.pageCount)) return false;
+      pageNumber > Number(canonical?.pageCount) ||
+      page.querySelector?.('svg[data-opening-hold] path[data-char]')) return false;
   const presented = presentedPageState(page);
   const expectedSrc = `/canonical/${pageNumber}.svg?c=${Number(canonical?.id)}`;
   return Boolean(
@@ -3880,7 +4247,7 @@ function activePaperGeometry(page = null) {
 function prepareOpaqueShell(div) {
   if (!div || !usesCanonicalSurface()) return;
   if (div.heldBody) releaseHeldBody(div);
-  div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
+  if (!div.openingCover) div.querySelector(':scope > svg:not(.tdom-canonical-delta)')?.remove();
   div.querySelectorAll('.chunkwin, .tdom-staged-furniture').forEach((element) => element.remove());
   delete div.stagedFurniture;
   div.classList.remove('patched', 'fading', 'withdrawn-slot-h', 'withdrawn-slot-f');
@@ -3888,7 +4255,7 @@ function prepareOpaqueShell(div) {
   delete div.dataset.provNativeHold;
   div.paintedResidentPage = null;
   const current = div.querySelector('img.canon');
-  div.classList.toggle('awaiting-canonical', !current);
+  div.classList.toggle('awaiting-canonical', !current && !div.openingCover);
   // Never stretch old exact pixels to a new compile's paper size. Existing
   // images carry their committed dimensions; a brand-new shell may use the
   // current canonical size until its first image arrives.
@@ -5336,6 +5703,7 @@ function updateCanonState(n) {
     );
     div.classList.toggle('is-final', targetPresented);
     div.classList.remove('is-partial', 'phantom');
+    showRetainedFurniture(div);
     if (targetPresented) {
       if (div.heldBody) releaseHeldBody(div, { keepExact: true });
       tryApplyPendingCanonicalAnchor();
@@ -5474,6 +5842,7 @@ function updateCanonState(n) {
   // Page-count metadata alone cannot retire ink. The canonical generation
   // barrier removes surplus pages only after its surviving pages commit.
   div.classList.remove('phantom');
+  showRetainedFurniture(div);
 }
 
 function updateBadge() {
@@ -11626,6 +11995,17 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return false;
       if (!outer.every(outerSheetDecoded)) return false;
       if (required.some(([, page]) => page.dataset.canonFallback === '1')) return false;
+      const view = required.find(([, page]) => page.reopenView)?.[1].reopenView;
+      if (window.TdomReopenView && required.length &&
+          !window.TdomReopenView.covers(required, pagesEl.getBoundingClientRect(), pageDivs)) return false;
+      if (view) {
+        const { sheet } = view;
+        if (view.settling) return false;
+        return sheet.epoch === documentReset.adoptedEpoch && !!sheet.patches &&
+          required.every(([, page]) => page.reopenView === view &&
+            page.dataset.reopen === String(sheet.seq) && !!page.querySelector('svg[data-reopen]') &&
+            !page.classList.contains('is-final') && !page.classList.contains('awaiting-canonical'));
+      }
       if (usesCanonicalSurface()) {
         return required.every(([, page]) => {
           const shipping = presentedShippingPageState(page);
@@ -11639,8 +12019,11 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           );
         });
       }
-      return required.every(([, page]) =>
-        Boolean(page.querySelector('svg') ||
+      // (a hidden shell is no paper, even with a head or foot staged on it:
+      // the host's cover went and the sheet stayed white until its list came)
+      return required.every(([, page]) => !page.classList.contains('awaiting-canonical') &&
+        !awaitsRetainedFurniture(page) &&
+        Boolean(!page.openingCover && page.querySelector('svg') ||
           page.classList.contains('is-final') && page.querySelector('img.canon')?.complete)
       );
     };
@@ -11649,6 +12032,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return true;
       if (!outer.every(outerSheetDecoded)) return true;
       return required.some(([n, page]) => {
+        if (page.openingCover) return true;
+        if (page.reopenView) return page.dataset.reopen !== String(page.reopenView.sheet.seq);
         if (provisionalRemovedPages.has(n)) return true;
         const dirtyRev = pageDirtyRev.get(n) ?? 0;
         if (page.classList.contains('is-final')) {
@@ -11746,14 +12131,15 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     // decoded canonical, Build or last-good image. An empty shell is a place,
     // not paper: the host keeps its cover over it (tex64-internal #121).
     const previewPainted = (required, outer = []) => (required.length > 0 || outer.length > 0) &&
-      outer.every(outerSheetDecoded) && required.every(([, page]) =>
-        Boolean(page.querySelector('svg')) ||
-        [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0));
+      outer.every(outerSheetDecoded) && required.every(([, page]) => !page.classList.contains('awaiting-canonical') &&
+        (Boolean(page.querySelector('svg')) ||
+          [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0)));
     const postEmbedSnapshot = () => {
       try {
         const visible = visiblePageSnapshot();
         const pending = presentationPending(visible.required, visible.outer);
         const ready = previewReady(visible.required, visible.outer);
+        if (ready) docResync.reopen?.protectScroll(pagesEl);
         const firstPaperPainted = !ready && bootComplete && documentReset.acceptsReady(documentReset.adoptedEpoch) &&
           visible.required.length > 0 && visible.required.every(([, page]) => {
             if (!page.classList.contains('is-final') || page.dataset.canonFallback === '1') return false;
@@ -11822,6 +12208,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         postEmbedSnapshot();
       });
     };
+    docResync.painted = scheduleEmbedSnapshot;
     pagesEl.addEventListener('focusin', scheduleEmbedSnapshot);
     pagesEl.addEventListener('focusout', scheduleEmbedSnapshot);
     const pageEntryFor = (n) => {
@@ -12341,7 +12728,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // (a handoff naming the reader's source line goes to that line on this
       // paper, wherever a repaginating edit has put it: handoffLinePlace)
       let line = handoff ? handoffLinePlace(data) : null;
-      if (handoff && data.sourceAnchor?.text) {
+      if (handoff && data.sourceAnchor?.text && !entry[1].reopenView) {
         const job = stageHandoffContent(data);
         if (documentReset.pending || job && job.result === undefined) return;
         if (job?.result) {
@@ -12409,7 +12796,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       }
       if (d.activationId && d.activationId !== embedActivationId) return;
       if (d.action === 'reset-ack') {
-        if (documentReset.acknowledge(d.documentEpoch)) {
+        if (documentReset.acknowledge(d.documentEpoch) || docResync.openingEpoch === Number(d.documentEpoch)) {
           maybeAdoptCompletedReset(Number(d.documentEpoch));
         }
       } else if (d.action === 'zoom-in') setZoom(zoom * 1.1);
@@ -12672,6 +13059,11 @@ function resolveStreamLists(msg) {
   return true;
 }
 let sse = null;
+function forwardOpening(surface) {
+  if (!embeddedHost || !surface || surface.epoch < (documentReset.pending?.epoch ?? documentReset.adoptedEpoch)) return;
+  window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+    action: 'opening-patch', documentEpoch: surface.epoch, surface }, '*');
+}
 function openEventStream() {
   const stream = new EventSource('/events?lists=cut');
   sse = stream;
@@ -12690,6 +13082,7 @@ function openEventStream() {
       const tracing = Array.isArray(globalThis.__tdomStageTrace);
       if (tracing) traceStage('event', null, { bytes: ev.data.length });
       const msg = JSON.parse(ev.data);
+      if (msg.kind === 'opening-patch') return forwardOpening(msg.surface);
       if (!resolveStreamLists(msg)) {
         // Not reachable while both ends keep to the stream's order. If it
         // ever is, nothing built on this event can be trusted: take a new
@@ -12703,7 +13096,16 @@ function openEventStream() {
         return;
       }
       if (tracing) traceStage('parsed', null, { kind: msg.kind });
-      if (docResync.boot && msg.kind !== 'reset' && msg.kind !== 'reset-pending') {
+      // A newer opening can overtake an older /doc with its own reset-pending
+      // missing. Retire the old reader before it can buffer that opening.
+      if ((msg.kind === 'reopen' && msg.sheet?.epoch === msg.documentEpoch ||
+          msg.kind === 'reopen-end' || msg.kind === 'opening-settled') &&
+          msg.documentEpoch > (documentReset.pending?.epoch ?? docResync.handoff?.epoch)) {
+        beginClientDocumentReset(msg.documentEpoch);
+      }
+      if (docResync.handoff && (msg.kind === 'reopen' || msg.kind === 'reopen-end')) {
+        receivePreviewEvent(msg);
+      } else if (docResync.boot && msg.kind !== 'reset' && msg.kind !== 'reset-pending') {
         holdBootEvent(docResync.boot, msg, ev.data.length);
       } else receivePreviewEvent(msg);
     } catch {
@@ -12720,14 +13122,38 @@ window.tdomTeardown = () => {
 };
 function receivePreviewEvent(msg) {
   try {
+    if (msg.kind === 'reopen') {
+      if (msg.sheet?.epoch !== msg.documentEpoch) return;
+      if (docResync.reopen) docResync.reopen.update(msg.sheet);
+      else if (documentReset.pending?.epoch === msg.documentEpoch) {
+        docResync.openingEpoch = msg.documentEpoch;
+        maybeAdoptCompletedReset(msg.documentEpoch);
+      }
+      return;
+    }
+    if (docResync.handoff && msg.documentEpoch === docResync.handoff.epoch) {
+      if (msg.kind === 'reopen-end' || msg.kind === 'update' || msg.kind === 'opening-settled' ||
+          msg.kind === 'reset') requestResident(msg);
+      return;
+    }
+    if (docResync.backing && msg.documentEpoch === documentReset.adoptedEpoch &&
+        (msg.kind === 'update' || msg.kind === 'canonical' && msg.canonical?.error)) {
+      docResync.backing.unmask(msg.kind === 'update' && msg.report?.srcRev === appliedSrcRev);
+    }
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;
     }
-    if (msg.kind === 'reset') {
+    if (docResync.aheadOfReset != null && msg.documentEpoch === docResync.aheadOfReset &&
+        (msg.kind === 'reset' || msg.kind === 'opening-settled')) {
+      docResync.aheadOfReset = null;
+      if (docResync.boot) docResync.boot.invalid = true;
+      else if (!documentReset.pending) streamReconnected();
+    }
+    if (msg.kind === 'reset' || msg.kind === 'opening-settled' && documentReset.pending?.epoch === msg.documentEpoch) {
       // A reconnect can miss reset-pending. Starting the same gate here is
       // still safe: the new DOM waits for the host's static-view ack.
-      if (!documentReset.pending) beginClientDocumentReset(msg.documentEpoch);
+      if (documentReset.pending?.epoch !== msg.documentEpoch) beginClientDocumentReset(msg.documentEpoch);
       completeClientDocumentReset(msg.documentEpoch);
       return;
     }
@@ -12750,6 +13176,14 @@ function receivePreviewEvent(msg) {
     }
     if (msg.kind === 'opening-settled') {
       openingPreview = false;
+      const unverified = documentReset.openingFence === msg.documentEpoch && !Number.isSafeInteger(msg.srcRev);
+      documentReset.openingFence = null;
+      if (unverified || msg.srcRev > appliedSrcRev) {
+        // A resident document already owns the pages. Reconcile its lists
+        // in place so an outstanding exact image keeps its backing.
+        pauseDocResync();
+        streamReconnected();
+      }
       return;
     }
     if (msg.kind === 'ship-repaginated') {
@@ -12915,6 +13349,10 @@ function receivePreviewEvent(msg) {
       return;
     }
     if (msg.kind === 'update' && msg.report.rev > appliedReportRev) {
+      // A refresh after a lost opening edit can carry no patches at all.
+      // Recover the lists before treating untouched pages as up to date.
+      if (documentReset.openingFence != null && documentReset.openingFence === msg.documentEpoch &&
+          msg.report.srcRev > appliedSrcRev + 1) streamReconnected();
       if (msg.dom) adoptPushedSnapshot(msg.dom, msg.documentEpoch);
       applyReport(msg.report);
       renderInspector(msg.report, null);
