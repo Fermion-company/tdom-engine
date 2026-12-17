@@ -32,13 +32,15 @@ async function snapshot(root, artifact, target, signal) {
 
 // Keep an index, never a whole decompressed SyncTeX file. Relative input
 // names are reported from the Build cwd, not the root file's directory.
-export async function readSheets(input, file, source, cwd = path.dirname(file), select = null) {
+// `file`: the name the map has for the file, or the names it may have.
+export async function readSheets(input, file, source, cwd = path.dirname([].concat(file)[0]), select = null) {
   let lines = 2;
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
   const index = select ? { length: lines, select, x: {}, y: {} } : new Int32Array(lines);
   if (!select) index.y = new Float32Array(lines);
   index.frames = select ? {} : new Int32Array(lines * 6);
   const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
+  const names = new Set([].concat(file).map(normal));
   let post = false;
   let tag, carry = '', sheet = 0, header = '';
   const reader = createGunzip();
@@ -61,7 +63,7 @@ export async function readSheets(input, file, source, cwd = path.dirname(file), 
         if (header.length > budget / 32) return null;
       }
       for (const m of rows.matchAll(/^Input:(\d+):(.+)$/gm)) {
-        if (normal(m[2]) !== normal(file)) continue;
+        if (!names.has(normal(m[2]))) continue;
         if (tag && tag !== +m[1]) return null;
         tag = +m[1];
       }
@@ -108,16 +110,22 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
     // edited lines. The read-only trace stays bound to this Build.
     let lines = 2;
     for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
-    if (lines * 36 > budget / 8) {
+    // (`proof.others`: the files the root reads, [{ names, text }] from the
+    // second on; their lines are looked up in the same map when typed in)
+    const others = Array.isArray(proof.others) && proof.others.length ? proof.others : null;
+    const read = (names, text, select) => readSheets(createReadStream(trace, { signal }), names, text, syncDir, select);
+    const large = lines * 36 > budget / 8;
+    const sheets = large ? null : await read(syncFile, source);
+    if (!large && !sheets || signal.aborted) throw new Error('unavailable source map');
+    const paper = new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
+    if (large || others) {
       keepTrace = true;
-      const paper = new ReopenPaper({ source, pdf, papers, pageCount, signal, render });
       paper.trace = trace;
-      paper.lookup = select => readSheets(createReadStream(trace, { signal }), syncFile, source, syncDir, select);
-      return paper;
+      if (large) paper.lookup = select => read(syncFile, source, select);
+      paper.others = others;
+      paper.read = read;
     }
-    const sheets = await readSheets(createReadStream(trace, { signal }), syncFile, source, syncDir);
-    if (!sheets || signal.aborted) throw new Error('unavailable source map');
-    return new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
+    return paper;
   } catch {
     await unlink(pdf).catch(() => {});
     return null;
@@ -175,13 +183,31 @@ export class ReopenPaper {
     return task;
   }
 
-  async patchesFor(text, seq, typeset) {
+  // The text the paper shows of file `file` (0: the root; from 1: the files
+  // the root reads, as the record lists them).
+  textOf(file) {
+    return file ? this.others?.[file - 1]?.text ?? null : this.source;
+  }
+
+  // Line to page and baseline for one file. A file the root reads is
+  // indexed when it is first typed in.
+  sheetsFor(file, numbers) {
+    if (!file) return this.sheets ?? this.lookup(numbers);
+    const other = this.others?.[file - 1];
+    if (!other || !this.read) return null;
+    return other.sheets ??= this.read(other.names, other.text).catch(() => null);
+  }
+
+  async patchesFor(text, seq, typeset, file = 0) {
     if (this.closed || this.seq !== seq) return null;
-    const changes = changedLines(this.source, text, budget / 4, !!this.saved);
+    const then = this.textOf(file);
+    if (typeof then !== 'string') return null;
+    const changes = changedLines(then, text, budget / 4, !!this.saved, file > 0);
     if (!changes) return null;
     if (!changes.length) return [];
     if (!typeset) return null;
-    const sheets = this.sheets ?? await this.lookup(new Set(changes.map(edit => edit.number)));
+    if (file) for (const edit of changes) edit.file = file;
+    const sheets = await this.sheetsFor(file, new Set(changes.map(edit => edit.number)));
     if (!sheets || this.closed || this.seq !== seq) return null;
     const byPage = new Map();
     for (const edit of changes) {

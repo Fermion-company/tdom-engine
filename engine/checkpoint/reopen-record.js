@@ -85,8 +85,12 @@ export function reopenSnapshot(engine, busy) {
     const name = block.file ?? null;
     let i = index.get(name);
     if (i === undefined) {
-      const text = engine.includes.get(path.resolve(engine.docDir, name))?.text;
-      i = typeof text === 'string' ? files.push({ path: name, text }) - 1 : -1;
+      const logical = path.resolve(engine.docDir, name);
+      const text = engine.includes.get(logical)?.text;
+      // (`sync`: the name the paper's source map has for it, when not its own:
+      // a text not saved yet is read from the engine's copy)
+      const sync = paper.syncInputAliases?.get(logical);
+      i = typeof text === 'string' ? files.push({ path: name, text, ...(typeof sync === 'string' ? { sync } : {}) }) - 1 : -1;
       index.set(name, i);
     }
     return i >= 0 && files[i].text.slice(block.start, block.end) === block.text ? i : -1;

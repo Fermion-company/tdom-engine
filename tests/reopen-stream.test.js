@@ -169,7 +169,7 @@ test('origin metadata requires the sealed root source, never an included file', 
 test('a text still waiting for the saved paper reads as owed, not as settled without a patch', async () => {
   const events = [];
   let resolve;
-  const paper = { papers: [{ w: 600, h: 800 }], pageCount: 1, close() {},
+  const paper = { source: 'base', papers: [{ w: 600, h: 800 }], pageCount: 1, close() {},
     patchesFor: () => new Promise(() => {}) };
   const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, savedOnly: true, publish: event => events.push(event) });
   session.prepare = () => new Promise(r => { resolve = r; });

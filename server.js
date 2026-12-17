@@ -4605,12 +4605,13 @@ const server = http.createServer(async (req, res) => {
           editStream = null;
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
-          if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot && !context.overlays.size &&
+          if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot &&
               typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
             const previousRoot = engine.checkpoints?.get(0);
             const importLease = requestedImport && engine.canonical.buildLease;
             owner = reopening = new ReopenSession({ savedOnly: true, base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
+              overlaid: context.overlays.keys(),
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),
               ahead: request => engine.skimReopen({ ...request, importLease }, previousRoot) });
           }

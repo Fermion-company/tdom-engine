@@ -1,5 +1,6 @@
 import { totalmem } from 'node:os';
-import { previewBudget, currentPreview } from './reopen-preview.js';
+import path from 'node:path';
+import { previewBudget, currentPreview, typedOnly } from './reopen-preview.js';
 import { readKept, digest } from './checkpoint/reopen-state.js';
 import { TOOL } from './checkpoint/reopen-record.js';
 import { ReopenReplay } from './checkpoint/reopen-run.js';
@@ -11,10 +12,15 @@ const budget = previewBudget(totalmem());
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
+  // `overlaid`: the files whose text at the open is not the saved one.
   constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead, savedOnly = false,
-    load = reopenPaper, read = readKept }) {
+    overlaid = [], load = reopenPaper, read = readKept }) {
     Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, load, read });
     this.savedOnly = savedOnly;
+    this.overlaid = new Set([...overlaid].map(name => path.resolve(name)));
+    // The files the root reads that the editor holds a text of: path to
+    // { open, now }, the text at the open and the text now.
+    this.typed = new Map();
     this.controller = new AbortController();
     this.seq = -1;
     this.sealed = 0;
@@ -60,12 +66,20 @@ export class ReopenSession {
     if (!this.savedOnly) return this.load(this.work, this.file, proof, this.cwd, signal);
     const saved = await this.read(this.kept, this.cwd, this.file, signal);
     if (!saved || signal.aborted || saved.env?.tool !== TOOL || proof?.pdf !== saved.paper.pdf) return null;
+    const at = name => path.resolve(this.cwd, name);
+    // (a text not saved that TeX read outside the record's files: the
+    // record was checked against the saved one, and is not of this open)
+    const inputs = saved.inputs ?? [];
+    if (inputs.some(([name]) => this.overlaid.has(at(name)))) return null;
     const source = saved.files[0].text;
+    const others = saved.files.slice(1).map(f => ({ names: [f.sync, at(f.path)].filter(Boolean), text: f.text }));
     const paper = await this.load(this.work, this.file, { source, rootHash: digest(source), pdf: saved.pdf,
-      synctex: saved.synctex, home: saved.dir, sync: saved.paper.sync ?? undefined }, this.cwd, signal);
+      synctex: saved.synctex, home: saved.dir, sync: saved.paper.sync ?? undefined, others }, this.cwd, signal);
     if (paper) {
       paper.saved = saved;
       paper.replay = new ReopenReplay(saved);
+      paper.index = new Map(saved.files.map((f, i) => [i ? at(f.path) : this.file ? path.resolve(this.file) : '', i]));
+      paper.inputs = new Set(inputs.map(([name]) => at(name)));
     }
     return paper;
   }
@@ -78,9 +92,13 @@ export class ReopenSession {
   lead() {
     const paper = this.paper;
     if (this.closed || !paper?.replay || !this.ahead || !Number.isSafeInteger(this.caret)) return;
-    const now = typeof this.source === 'string' ? this.source : paper.source, then = paper.source;
+    // (a file the root reads, not typed in yet, is taken to read as the paper has it)
+    const file = this.caretFile ? paper.index?.get(this.caretFile) : 0;
+    const then = file >= 0 ? paper.textOf?.(file) ?? (file ? null : paper.source) : null;
+    const now = file ? this.typed.get(this.caretFile)?.now ?? then : typeof this.source === 'string' ? this.source : then;
     let offset = this.caret;
-    this.caret = null;
+    this.caret = this.caretFile = null;
+    if (typeof then !== 'string') return;
     if (now !== then) {
       const most = Math.min(now.length, then.length);
       let head = 0, tail = 0;
@@ -90,17 +108,58 @@ export class ReopenSession {
     }
     if (!(offset >= 0 && offset <= then.length)) return;
     const { signal } = this.controller;
-    Promise.resolve().then(() => this.ahead({ replay: paper.replay, offset, signal, rev: this.rev,
+    Promise.resolve().then(() => this.ahead({ replay: paper.replay, offset, file, signal, rev: this.rev,
       current: () => !this.closed && this.paper === paper })).catch(() => { /* the keystroke makes its own way */ });
   }
 
-  expand(value) {
+  expand(value, base = this.base) {
     if (typeof value === 'string') return value.length * 2 <= budget / 8 ? value : null;
     const { start, end, text } = value ?? {};
-    if (typeof this.base !== 'string' || typeof text !== 'string' || !Number.isSafeInteger(start) ||
-        !Number.isSafeInteger(end) || start < 0 || end < start || end > this.base.length ||
+    if (typeof base !== 'string' || typeof text !== 'string' || !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) || start < 0 || end < start || end > base.length ||
         text.length * 2 > budget / 8) return null;
-    return this.base.slice(0, start) + text + this.base.slice(end);
+    return base.slice(0, start) + text + base.slice(end);
+  }
+
+  // The texts the host sent of files other than the root:
+  // [{ path, open, text }], `open` with a file's first, `text` whole or as
+  // the span of `open` it replaces. False when one cannot be taken.
+  take(others) {
+    if (others === undefined) return true;
+    if (!Array.isArray(others)) return false;
+    for (const item of others) {
+      const key = typeof item?.path === 'string' && path.isAbsolute(item.path) ? path.resolve(item.path) : null;
+      const open = key && (this.typed.get(key)?.open ?? this.expand(item.open, null));
+      const now = typeof open === 'string' ? this.expand(item.text, open) : null;
+      if (now === null) return false;
+      this.typed.set(key, { open, now });
+    }
+    return true;
+  }
+
+  // What the paper is to read, file by file: [{ file, text }] for each
+  // whose text is not the paper's. `typed`: with what was typed in this
+  // session only (what else differs was typed before it, after the paper
+  // was made; those lines stay as the paper has them). Null: no such text.
+  wanted(typed) {
+    const paper = this.paper, out = [];
+    const pick = (file, open, now) => {
+      const then = paper.textOf?.(file) ?? (file ? null : paper.source);
+      const text = typeof then !== 'string' ? null : typed ? typedOnly(then, typeof open === 'string' ? open : then, now) : now;
+      if (text === null) return false;
+      if (text !== then) out.push({ file, text });
+      return true;
+    };
+    if (!pick(0, this.base, this.source)) return null;
+    for (const [key, { open, now }] of this.typed) {
+      const file = paper.index?.get(key);
+      // (TeX read it outside the record's files: nothing made from the
+      // record stands once it is typed in; any other file is not its)
+      if (file === undefined) {
+        if (now !== open && paper.inputs?.has(key)) return null;
+      } else if (!file || !pick(file, open, now)) return null;
+    }
+    return out;
   }
 
   renew() {
@@ -111,29 +170,36 @@ export class ReopenSession {
     return true;
   }
 
-  async receive({ stream, seq, source, proof, through, keepalive, caret }) {
+  async receive({ stream, seq, source, proof, through, keepalive, caret, file, others }) {
     if (keepalive === true) return stream === this.stream && this.renew();
+    // (`file`: the file the caret is in, when not the root)
+    const caretFile = typeof file === 'string' && path.isAbsolute(file) ? path.resolve(file) : null;
     if (seq === undefined && Number.isSafeInteger(caret)) {
-      trace?.('caret', { caret, closed: !!this.closed, paper: !!this.paper });
+      trace?.('caret', { caret, other: !!caretFile, closed: !!this.closed, paper: !!this.paper });
       if (this.closed || stream !== this.stream) return false;
       this.caret = caret;
+      this.caretFile = caretFile;
       this.lead();
       return true;
     }
     if (this.closed || stream !== this.stream || !Number.isSafeInteger(seq) || seq <= this.seq) return false;
     source = this.expand(source);
-    trace?.('text', { seq, caret, length: source?.length ?? null, paper: !!this.paper });
+    trace?.('text', { seq, caret, length: source?.length ?? null, others: others?.length ?? 0, paper: !!this.paper });
+    if (source !== null && !this.take(others)) source = null;
     if (source === null) {
       this.invalidate(Number.isSafeInteger(through) && through >= 0 && through < seq ? through : seq);
       return false;
     }
     if (!this.renew()) return false;
-    this.onlyNoop = this.seq === 0 && seq === 1 && source === this.source;
+    this.onlyNoop = this.seq === 0 && seq === 1 && source === this.source && !others?.length;
     this.seq = seq;
     this.source = source;
     this.patches = null;
     // (the caret that came with the first text: led to once the paper is read)
-    if (!this.paper && Number.isSafeInteger(caret)) this.caret = caret;
+    if (!this.paper && Number.isSafeInteger(caret)) {
+      this.caret = caret;
+      this.caretFile = caretFile;
+    }
     // (owed from here: a /doc poll while the paper loads must not read this
     // seq as settled without a patch, the host keeps a seq's settled state)
     this.pending = true;
@@ -170,7 +236,17 @@ export class ReopenSession {
     try {
       const typeset = this.typeset && (args => this.typeset({ ...args, rev: this.rev,
         decline: why => { reason = why; return null; } }));
-      patches = await this.paper.patchesFor(this.source, request.seq, typeset);
+      // All that differs from the paper, when one paragraph holds it; else
+      // what was typed in this session, on the paper as it is.
+      let tried = null;
+      if (!this.savedOnly) patches = await this.paper.patchesFor(this.source, request.seq, typeset);
+      else for (const typed of [false, true]) {
+        const want = this.wanted(typed);
+        if (!want || want.length > 1 || tried && want[0]?.file === tried.file && want[0]?.text === tried.text) continue;
+        tried = want[0] ?? {};
+        patches = want.length ? await this.paper.patchesFor(want[0].text, request.seq, typeset, want[0].file) : [];
+        if (patches || !currentPreview(this, request)) break;
+      }
       if (patches && JSON.stringify(patches).length * 2 > budget / 16) {
         patches = null;
         reason = 'budget';
@@ -223,9 +299,12 @@ export class ReopenSession {
     clearTimeout(this.deadline);
     if (!this.paper) return this.abort();
     this.through = Math.max(0, this.seq);
+    // (what was typed during the open, in the root or in a file it reads,
+    // reaches the engine as edits after it: the changes stay until then)
+    const same = source === this.source && ![...this.typed.values()].some(({ open, now }) => open !== now);
     if (source === this.source) this.matchingRev = this.rev;
-    this.resident = this.through > 0 && !this.onlyNoop || this.source !== source;
-    if (!this.resident || this.source === source) return this.release();
+    this.resident = this.through > 0 && !this.onlyNoop || !same;
+    if (!this.resident || same) return this.release();
     // Expiry frees Poppler and the source. It cannot authorize old ink.
     this.deadline = setTimeout(() => this.release(), 2500);
     this.deadline?.unref?.();
@@ -258,6 +337,7 @@ export class ReopenSession {
     clearTimeout(this.deadline);
     this.controller.abort();
     this.typeset = this.source = this.base = this.initialProof = this.patches = null;
+    this.typed.clear();
     if (this.paper) this.paper.close();
     else this.loading?.then(paper => paper?.close()).catch(() => {});
     this.loading = this.paper = null;

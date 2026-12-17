@@ -499,3 +499,87 @@ test('a keystroke that takes another one\'s place finds the run where it has got
     () => true, job, () => last.sent.length < 2), /superseded/);
   assert.equal(last.sent.length, 2);
 });
+
+test('a text typed in a file the root reads is asked of that file, and only what this session typed when the paper is older', async () => {
+  const root = '\\begin{document}\n\\input{ch1}\n\\end{document}\n';
+  const then = 'one one\n\ntwo two\n\nthree three\n';
+  const chapter = '/p/ch1.tex', style = '/p/own.sty';
+  const open = (overlaid = []) => {
+    const asked = [];
+    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p',
+      overlaid, publish() {}, ahead: async request => { asked.push(['ahead', request.file, request.offset]); },
+      read: async () => ({ env: { tool: TOOL }, files: [{ path: 'main.tex', text: root }, { path: chapter, text: then, sync: '/w/overlay/ch1.tex' }],
+        inputs: [['own.sty', 'h', 1, 1]], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
+      load: async (work, file, proof) => ({ source: proof.source, others: proof.others, papers: [{ w: 1, h: 1 }], close() {},
+        textOf(n) { return n ? this.others[n - 1].text : this.source; },
+        // (one paragraph's worth is made, not more)
+        patchesFor: async (text, seq, typeset, n) => {
+          asked.push([n, text]);
+          const a = (n ? then : root).split('\n'), b = text.split('\n');
+          return a.length === b.length && a.filter((line, i) => line !== b[i]).length < 2 ? [{ page: 1, rows: [] }] : null;
+        } }) });
+    const send = (seq, others, more = {}) => session.receive({ stream: 'demo', seq, source: root, proof: { pdf: 'p' }, others, ...more });
+    const settled = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
+    return { session, asked, send, settled };
+  };
+  {
+    // the file reads as the paper has it at the open; a keystroke in it
+    const { session, asked, send, settled } = open();
+    assert.equal(await send(0), true);
+    await settled();
+    assert.deepEqual(session.paper.others, [{ names: ['/w/overlay/ch1.tex', chapter], text: then }], 'the names its lines may have in the map');
+    const now = then.replace('two two', 'two 2 two');
+    assert.equal(await send(1, [{ path: chapter, open: then, text: now }]), true);
+    await settled();
+    assert.deepEqual(asked, [[1, now]]);
+    assert.equal(session.outcome.result, 'placed');
+    // (the next keystroke comes as the span of the open text it replaces)
+    const start = then.indexOf('two two') + 4;
+    assert.equal(await send(2, [{ path: chapter, text: { start, end: start, text: '22 ' } }]), true);
+    await settled();
+    assert.deepEqual(asked.at(-1), [1, then.replace('two two', 'two 22 two')]);
+    // the caret in that file is led to in the paper's text
+    assert.equal(await session.receive({ stream: 'demo', caret: now.indexOf('three') + 1, file: chapter }), true);
+    await settled();
+    assert.deepEqual(asked.at(-1), ['ahead', 1, then.indexOf('three')]);
+    // a second file typed in: more than one paragraph's worth, nothing is made
+    assert.equal(await send(3, [{ path: '/p/else.tex', open: 'x', text: 'xy' }]), true, 'a file TeX did not read is no part of it');
+    await settled();
+    assert.equal(session.outcome.result, 'placed');
+    assert.equal(await send(4, [{ path: style, open: 'x', text: 'xy' }]), true);
+    await settled();
+    assert.equal(session.outcome.result, 'unsupported', 'a file TeX read outside the record');
+    session.abort();
+  }
+  {
+    // the paper is older than the file: what was typed before the session stays as the paper has it
+    const { session, asked, send, settled } = open();
+    const before = then.replace('one one', 'one, one');
+    await send(0);
+    await settled();
+    assert.equal(await send(1, [{ path: chapter, open: before, text: before.replace('two two', 'two 2 two') }]), true);
+    await settled();
+    assert.deepEqual(asked.at(-1), [1, then.replace('two two', 'two 2 two')]);
+    // (the session's line among those typed before it: no such text)
+    assert.equal(await send(2, [{ path: chapter, text: before.replace('one, one', 'one, 1 one').replace('three three', 'three 3 three') }]), true);
+    await settled();
+    assert.equal(session.outcome.result, 'unsupported');
+    // what was typed is still owed after the open: the changes stay until the edits arrive
+    session.opened(root);
+    assert.equal(session.resident, true);
+    session.abort();
+  }
+  {
+    // a text not saved at the open: of the record's files it is that file's open text, of TeX's other inputs it voids the record
+    const mine = open([chapter]);
+    assert.equal(await mine.send(0, [{ path: chapter, open: then, text: then }]), true);
+    await mine.settled();
+    assert.equal(mine.session.outcome.result, 'unchanged');
+    mine.session.abort();
+    const other = open([style]);
+    await other.send(0);
+    await other.settled();
+    assert.equal(other.session.outcome.result, 'no-state');
+    other.session.abort();
+  }
+});
