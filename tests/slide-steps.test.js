@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../web/slide-steps.js', import.meta.url), 'utf8'), context);
-const { plan, moveFrame } = context.TdomSlideSteps;
+const { plan, moveFrame, dropBy } = context.TdomSlideSteps;
 const MAP = { pages: 5, frames: [{ index: 1, from: 1, to: 1, steps: 1 }, { index: 2, from: 2, to: 4, steps: 3 }, { index: 3, from: 5, to: 5, steps: 1 }] };
 const row = (steps, page) => ({ ...steps.get(page) });
 
@@ -72,7 +72,7 @@ a \pause b
 \end{frame}
 \end{document}
 `);
-  assert.deepEqual(edit.frames.map(({ index, was, from, to, fromLine, toLine }) => [index, was, from, to, fromLine, toLine]),
+  assert.deepEqual(Array.from(edit.frames, (({ index, was, from, to, fromLine, toLine }) => [index, was, from, to, fromLine, toLine])),
     [[1, 1, 1, 1, 3, 3], [2, 3, 2, 2, 5, 7], [3, 2, 3, 4, 10, 12]]);
 });
 
@@ -80,7 +80,7 @@ test('moving a frame earlier is the same trade from the other side, and twice is
   const earlier = moveFrame(TEXT, FRAMES, 2, -1);
   const once = applyEdit(TEXT, earlier);
   assert.ok(once.indexOf('{Two}') < once.indexOf('titlepage'));
-  assert.deepEqual(earlier.frames.map(({ was, from, to, fromLine, toLine }) => [was, from, to, fromLine, toLine]),
+  assert.deepEqual(Array.from(earlier.frames, (({ was, from, to, fromLine, toLine }) => [was, from, to, fromLine, toLine])),
     [[2, 1, 2, 3, 5], [1, 3, 3, 7, 7], [3, 4, 4, 10, 12]]);
   const back = moveFrame(once, earlier.frames, 1, 1);
   assert.equal(applyEdit(once, back), TEXT);
@@ -94,4 +94,33 @@ test('no move past either end, nor of a frame that shares its lines with other t
   const tail = TEXT.replace('c\n' + String.raw`\end{frame}`, 'c\n' + String.raw`\end{frame} y`);
   assert.equal(moveFrame(tail, FRAMES, 2, 1), null);
   assert.equal(moveFrame(TEXT, FRAMES.map(({ fromLine, toLine, ...frame }) => frame), 2, 1), null);
+});
+
+test('a frame moved past several takes the far place and the ones passed step back one each', () => {
+  const edit = moveFrame(TEXT, FRAMES, 1, 2);
+  const moved = applyEdit(TEXT, edit);
+  assert.equal(moved, String.raw`\documentclass{beamer}
+\begin{document}
+\begin{frame}{Two}
+a \pause b
+\end{frame}
+% between one and two
+\begin{frame}{Three}
+c
+\end{frame}
+
+\section{S}
+\begin{frame}\titlepage\end{frame}
+\end{document}
+`);
+  assert.deepEqual(Array.from(edit.frames, (({ index, was, from, to, fromLine, toLine }) => [index, was, from, to, fromLine, toLine])),
+    [[1, 2, 1, 2, 3, 5], [2, 3, 3, 3, 7, 9], [3, 1, 4, 4, 12, 12]]);
+  assert.equal(applyEdit(moved, moveFrame(moved, edit.frames, 3, -2)), TEXT);
+  assert.equal(moveFrame(TEXT, FRAMES, 1, 3), null);
+  assert.equal(moveFrame(TEXT, FRAMES, 2, 0), null);
+});
+
+test('a drop in a gap beside the frame is no move; elsewhere it is the places between', () => {
+  assert.deepEqual([0, 1, 2, 3, 4].map((gap) => dropBy(2, gap)), [-1, 0, 0, 1, 2]);
+  assert.deepEqual([0, 1, 2].map((gap) => dropBy(1, gap)), [0, 0, 1]);
 });

@@ -5802,6 +5802,12 @@ for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click'])
 const slideMoveBar = document.createElement('div');
 slideMoveBar.className = 'slide-move-bar';
 slideMoveBar.hidden = true;
+const slideMoveGrip = document.createElement('button');
+slideMoveGrip.type = 'button';
+slideMoveGrip.className = 'slide-move-grip';
+slideMoveGrip.textContent = '⠿';
+slideMoveGrip.title = 'つかんで並べ替え / Drag to reorder';
+slideMoveBar.appendChild(slideMoveGrip);
 for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1, '↓', '1 つ後ろへ / Move later']]) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -5813,8 +5819,10 @@ for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1,
 document.body.appendChild(slideMoveBar);
 let slideMoveSeq = 0;
 let slideMoveBusy = false;
+let slideDrag = null;
 function placeSlideMoveBar(page) {
   const frames = slideMap?.sourcePaired ? slideMap.frames : null;
+  if (slideDrag) return;
   if (!embeddedHost || !frames || !page || isSmallSlideStep(page) || !page.dataset.slideFrame) {
     slideMoveBar.hidden = true;
     return;
@@ -5823,27 +5831,27 @@ function placeSlideMoveBar(page) {
   const rect = page.getBoundingClientRect();
   const bounds = pagesEl.getBoundingClientRect();
   slideMoveBar.dataset.frame = String(frame);
-  slideMoveBar.children[0].disabled = frame <= 1;
-  slideMoveBar.children[1].disabled = frame >= frames.length;
+  slideMoveBar.children[1].disabled = frame <= 1;
+  slideMoveBar.children[2].disabled = frame >= frames.length;
   // (the right edge, under the step label: a slide's heading stands at its top left)
-  slideMoveBar.style.left = `${Math.round(rect.right - 60)}px`;
+  slideMoveBar.style.left = `${Math.round(rect.right - 86)}px`;
   slideMoveBar.style.top = `${Math.round(Math.max(rect.top, bounds.top) + 30)}px`;
   slideMoveBar.hidden = false;
 }
-pagesEl.addEventListener('mouseover', (ev) => {
+// (mousemove, not mouseover: after a move the pages regroup under a pointer
+// at rest, and the slide then under it is entered without a mouseover)
+pagesEl.addEventListener('mousemove', (ev) => {
   const page = ev.target instanceof Element ? ev.target.closest('#pages.slide-steps > .page') : null;
-  if (page) placeSlideMoveBar(page);
-});
+  if (page && (slideMoveBar.hidden || slideMoveBar.dataset.frame !== page.dataset.slideFrame || isSmallSlideStep(page))) placeSlideMoveBar(page);
+}, { passive: true });
 pagesEl.addEventListener('mouseleave', (ev) => {
-  if (!(ev.relatedTarget instanceof Node && slideMoveBar.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+  if (!slideDrag && !(ev.relatedTarget instanceof Node && slideMoveBar.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
 });
 slideMoveBar.addEventListener('mouseleave', (ev) => {
-  if (!(ev.relatedTarget instanceof Node && pagesEl.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+  if (!slideDrag && !(ev.relatedTarget instanceof Node && pagesEl.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
 });
-pagesEl.addEventListener('scroll', () => { slideMoveBar.hidden = true; }, { passive: true });
-slideMoveBar.addEventListener('click', async (ev) => {
-  const by = Number(ev.target instanceof Element ? ev.target.closest('button')?.dataset.by : NaN);
-  const frame = Number(slideMoveBar.dataset.frame);
+pagesEl.addEventListener('scroll', () => { if (!slideDrag) slideMoveBar.hidden = true; }, { passive: true });
+async function moveSlide(frame, by) {
   if (!by || !frame || slideMoveBusy) return;
   slideMoveBusy = true;
   try {
@@ -5872,7 +5880,98 @@ slideMoveBar.addEventListener('click', async (ev) => {
   } catch { /* nothing moved */ } finally {
     slideMoveBusy = false;
   }
+}
+slideMoveBar.addEventListener('click', (ev) => {
+  const by = Number(ev.target instanceof Element ? ev.target.closest('button')?.dataset.by : NaN);
+  void moveSlide(Number(slideMoveBar.dataset.frame), by);
 });
+
+// Drag by the grip: a line shows the gap the slide would drop into (between
+// two slides, above the first, below the last); the release moves it there
+// in one replacement. Escape, or a release in a gap beside the slide, moves
+// nothing.
+const slideDropLine = document.createElement('div');
+slideDropLine.className = 'slide-drop-line';
+slideDropLine.hidden = true;
+document.body.appendChild(slideDropLine);
+const slideDragTag = document.createElement('div');
+slideDragTag.className = 'slide-drag-tag';
+slideDragTag.hidden = true;
+document.body.appendChild(slideDragTag);
+function slideDropGap(y) {
+  // The slides as they stand: the shown step of each, top to bottom.
+  const shown = [...pagesEl.querySelectorAll(':scope > .page[data-slide-frame]:not(.slide-step-small)')]
+    .map((page) => ({ frame: Number(page.dataset.slideFrame), rect: page.getBoundingClientRect() }))
+    .sort((a, b) => a.frame - b.frame);
+  let gap = 0;
+  while (gap < shown.length && y > (shown[gap].rect.top + shown[gap].rect.bottom) / 2) gap += 1;
+  // The line stands just above the slide below the gap; under the last
+  // slide, below everything of it (its small steps too).
+  let lineY;
+  if (gap < shown.length) lineY = shown[gap].rect.top - 8;
+  else {
+    lineY = shown.length ? shown[shown.length - 1].rect.bottom : 0;
+    for (const page of pagesEl.querySelectorAll(':scope > .page.slide-step-small')) lineY = Math.max(lineY, page.getBoundingClientRect().bottom);
+    lineY += 6;
+  }
+  const side = shown.length ? shown[Math.min(gap, shown.length - 1)].rect : pagesEl.getBoundingClientRect();
+  return { gap, lineY, left: side.left, width: side.width };
+}
+function trackSlideDrag() {
+  if (!slideDrag) return;
+  const bounds = pagesEl.getBoundingClientRect();
+  // Near the top or bottom edge the paper scrolls, faster the nearer.
+  const edge = Math.min(60, bounds.height / 4);
+  const over = slideDrag.y < bounds.top + edge ? slideDrag.y - (bounds.top + edge)
+    : slideDrag.y > bounds.bottom - edge ? slideDrag.y - (bounds.bottom - edge) : 0;
+  if (over) pagesEl.scrollTop += Math.max(-edge, Math.min(edge, over)) / 3;
+  const drop = slideDropGap(slideDrag.y);
+  slideDrag.by = window.TdomSlideSteps.dropBy(slideDrag.frame, drop.gap);
+  slideDropLine.hidden = !slideDrag.by || drop.lineY < bounds.top || drop.lineY > bounds.bottom;
+  slideDropLine.style.top = `${Math.round(drop.lineY)}px`;
+  slideDropLine.style.left = `${Math.round(drop.left)}px`;
+  slideDropLine.style.width = `${Math.round(drop.width)}px`;
+  slideDragTag.style.left = `${Math.round(slideDrag.x + 14)}px`;
+  slideDragTag.style.top = `${Math.round(slideDrag.y + 10)}px`;
+  slideDrag.raf = requestAnimationFrame(trackSlideDrag);
+}
+function endSlideDrag(drop) {
+  const drag = slideDrag;
+  if (!drag) return;
+  slideDrag = null;
+  cancelAnimationFrame(drag.raf);
+  slideDropLine.hidden = true;
+  slideDragTag.hidden = true;
+  slideMoveBar.hidden = true;
+  document.body.classList.remove('slide-dragging');
+  drag.page?.classList.remove('slide-drag-source');
+  if (drop && drag.by) void moveSlide(drag.frame, drag.by);
+}
+slideMoveGrip.addEventListener('pointerdown', (ev) => {
+  const frame = Number(slideMoveBar.dataset.frame);
+  if (ev.button !== 0 || !frame || slideMoveBusy || slideDrag) return;
+  ev.preventDefault();
+  // (the keys come here while it is held: Escape must reach this frame, not the host's editor)
+  slideMoveGrip.focus({ preventScroll: true });
+  slideMoveGrip.setPointerCapture(ev.pointerId);
+  const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
+  slideDrag = { frame, page, x: ev.clientX, y: ev.clientY, by: 0, raf: 0 };
+  page?.classList.add('slide-drag-source');
+  document.body.classList.add('slide-dragging');
+  slideDragTag.textContent = `${frame}`;
+  slideDragTag.hidden = false;
+  trackSlideDrag();
+});
+slideMoveGrip.addEventListener('pointermove', (ev) => {
+  if (slideDrag) { slideDrag.x = ev.clientX; slideDrag.y = ev.clientY; }
+});
+slideMoveGrip.addEventListener('pointerup', () => endSlideDrag(true));
+slideMoveGrip.addEventListener('pointercancel', () => endSlideDrag(false));
+slideMoveGrip.addEventListener('lostpointercapture', () => endSlideDrag(false));
+window.addEventListener('keydown', (ev) => {
+  if (slideDrag && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); endSlideDrag(false); }
+}, true);
+window.addEventListener('blur', () => endSlideDrag(false));
 
 function syncCanonical() {
   void loadSlideMap();

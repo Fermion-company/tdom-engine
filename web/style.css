@@ -486,6 +486,33 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
 }
 .slide-move-bar button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
 .slide-move-bar button:disabled { opacity: 0.35; cursor: default; }
+.slide-move-bar .slide-move-grip { cursor: grab; touch-action: none; }
+body.slide-dragging, body.slide-dragging * { cursor: grabbing !important; user-select: none; }
+#pages.slide-steps > .page.slide-drag-source { opacity: 0.45; }
+/* (held, the grip keeps the pointer: the bar stays in the tree, unseen) */
+body.slide-dragging .slide-move-bar { opacity: 0; }
+.slide-drop-line {
+  position: fixed;
+  z-index: 41;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: var(--accent, #2f6fed);
+  pointer-events: none;
+}
+.slide-drop-line[hidden], .slide-drag-tag[hidden] { display: none; }
+.slide-drag-tag {
+  position: fixed;
+  z-index: 42;
+  min-width: 22px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--accent, #2f6fed);
+  color: #fff;
+  font: 600 12px/1.2 system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
 #pages.slide-steps > .page[data-slide-step]::after {
   content: attr(data-slide-step);
   position: absolute;

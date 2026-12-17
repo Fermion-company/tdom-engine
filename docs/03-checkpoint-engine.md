@@ -205,7 +205,7 @@ viewer は `web/slide-steps.js` でこの表を使う。frame ごとに、表示
 
 beamer は frame の中身を引数として読み、手ごとに組み直すので、SyncTeX は frame の中の多くの行に記録を持たない。`jumpToSource` は、表が行と対応づいている（`sourcePaired`）とき、frame の中の行からの Jump をその frame のページで答える。行自身の記録がその frame のページを指していればそれを使い、そうでなければ frame の `\end{frame}` の行の記録を使う。枠の位置は frame の単位でしか分からない。viewer は Jump の行き先が小さい手なら、手を切り替えずに、その frame の表示中の手の同じ位置へ行く（`\item<2->` の行の記録は、まだその項目が出ていない 1 手目を指すため）。handoff とページ番号での移動は、名指しされたページを表示中の手にする。
 
-embed 表示では、表示中の手にポインタを乗せると ↑ ↓ のボタンが出る。押すと viewer は `GET /slides/source`（root の本文と、その本文の slide map。正確な紙面が現在の source のもので、行と対応づいているときだけ答える）を取り、`moveFrame` で隣の frame と入れ替える 1 回の置換を作って、紙面上の直接編集と同じ `edit` メッセージで host に送る。入れ替わるのは 2 つの frame の行だけで、間にある行（空行、`\section`、コメント）は動かさない。frame が自分の行を占有していない（`\begin{frame}` の前や `\end{frame}` の後ろに同じ行の文字がある）ときは動かさない。送った直後は、frame の手数が変わらない前提で入れ替え後の表を自分で作って並べ直し、次の canonical の表が届いたら置き換える。
+embed 表示では、表示中の手にポインタを乗せると、つかむ取っ手と ↑ ↓ のボタンが出る。押すと viewer は `GET /slides/source`（root の本文と、その本文の slide map。正確な紙面が現在の source のもので、行と対応づいているときだけ答える）を取り、`moveFrame` で隣の frame と入れ替える 1 回の置換を作って、紙面上の直接編集と同じ `edit` メッセージで host に送る。入れ替わるのは 2 つの frame の行だけで、間にある行（空行、`\section`、コメント）は動かさない。frame が自分の行を占有していない（`\begin{frame}` の前や `\end{frame}` の後ろに同じ行の文字がある）ときは動かさない。取っ手をつかんで動かすと、落ちる位置（slide と slide の間、先頭の上、末尾の下）に線が出て、離すとそこへ 1 回の置換で移る（`dropBy` が何個ぶん動くかを決め、`moveFrame` は通り過ぎた frame を 1 つずつ反対へ送る）。紙面の上下の端に寄せると紙面が自分で送られる。Escape か、元の位置の隣で離したときは何も動かさない。送った直後は、frame の手数が変わらない前提で入れ替え後の表を自分で作って並べ直し、次の canonical の表が届いたら置き換える。
 
 structured safety は raw 本文だけでは判定しない。preamble と展開済み project body にある
 ローカル定義（`newcommand` / primitive `def` / `let` / `newenvironment` / xparse 系）を軽量 lexer で読み、

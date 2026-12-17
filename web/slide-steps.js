@@ -81,45 +81,60 @@
   function moveFrame(text, frames, index, by) {
     const at = frames.findIndex((frame) => frame.index === index);
     const other = at + by;
-    if (at < 0 || (by !== 1 && by !== -1) || other < 0 || other >= frames.length) return null;
-    const first = frames[Math.min(at, other)];
-    const second = frames[Math.max(at, other)];
+    if (at < 0 || !Number.isInteger(by) || by === 0 || other < 0 || other >= frames.length) return null;
+    const lo = Math.min(at, other);
+    const hi = Math.max(at, other);
     const lines = String(text).split('\n');
     const owns = (frame) => Number.isInteger(frame.fromLine) && Number.isInteger(frame.toLine) &&
       frame.fromLine >= 1 && frame.toLine <= lines.length && frame.toLine >= frame.fromLine &&
       /^\s*\\begin\s*\{frame\}/.test(lines[frame.fromLine - 1]) &&
       /\\end\s*\{frame\}\s*(?:%.*)?\r?$/.test(lines[frame.toLine - 1]);
-    if (!owns(first) || !owns(second) || second.fromLine <= first.toLine) return null;
-    const cut = (from, to) => lines.slice(from - 1, to).join('\n');
-    const a = cut(first.fromLine, first.toLine);
-    const between = lines.slice(first.toLine, second.fromLine - 1);
-    const b = cut(second.fromLine, second.toLine);
-    const join = (x, y) => [x, ...between, y].join('\n');
-    // Pages: the two frames trade places and keep their step counts.
-    const order = frames.map((frame) => frame);
-    order[Math.min(at, other)] = second;
-    order[Math.max(at, other)] = first;
+    // The places from the frame's own to the one it goes to: the frame takes
+    // the far one and each frame passed steps one place the other way. What
+    // stands between two places (blank lines, \section, comments) stays there.
+    const places = frames.slice(lo, hi + 1);
+    for (let i = 0; i < places.length; i++) {
+      if (!owns(places[i]) || (i > 0 && places[i].fromLine <= places[i - 1].toLine)) return null;
+    }
+    const taken = by > 0 ? [...places.slice(1), places[0]] : [places[places.length - 1], ...places.slice(0, -1)];
+    const out = [];
+    const lineOf = new Map();
+    let line = places[0].fromLine;
+    taken.forEach((frame, i) => {
+      if (i > 0) {
+        const between = lines.slice(places[i - 1].toLine, places[i].fromLine - 1);
+        out.push(...between);
+        line += between.length;
+      }
+      lineOf.set(frame, line);
+      out.push(...lines.slice(frame.fromLine - 1, frame.toLine));
+      line += frame.toLine - frame.fromLine + 1;
+    });
+    // Pages: every frame keeps its step count.
+    const order = [...frames.slice(0, lo), ...taken, ...frames.slice(hi + 1)];
     let page = 1;
-    let line = 0;
     const moved = order.map((frame, i) => {
       const from = page;
       page += frame.steps;
-      // (lines: only the two that moved change; the second's start shifts by the difference in length)
-      const span = frame.toLine - frame.fromLine;
-      const fromLine = frame === second ? first.fromLine
-        : frame === first ? first.fromLine + (second.toLine - second.fromLine) + 1 + between.length
-        : frame.fromLine;
-      line = fromLine + span;
-      return { ...frame, index: i + 1, was: frame.index, from, to: page - 1, fromLine, toLine: line };
+      const fromLine = lineOf.has(frame) ? lineOf.get(frame) : frame.fromLine;
+      return { ...frame, index: i + 1, was: frame.index, from, to: page - 1,
+        fromLine, toLine: fromLine + frame.toLine - frame.fromLine };
     });
+    const last = places[places.length - 1];
     return {
-      start: { line: first.fromLine, column: 1 },
-      end: { line: second.toLine, column: lines[second.toLine - 1].replace(/\r$/, '').length + 1 },
-      baseValue: join(a, b).replace(/\r$/, ''),
-      replacement: join(b.replace(/\r$/, ''), a).replace(/\r$/, ''),
+      start: { line: places[0].fromLine, column: 1 },
+      end: { line: last.toLine, column: lines[last.toLine - 1].replace(/\r$/, '').length + 1 },
+      baseValue: lines.slice(places[0].fromLine - 1, last.toLine).join('\n').replace(/\r$/, ''),
+      replacement: out.join('\n').replace(/\r$/, ''),
       frames: moved,
     };
   }
 
-  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame });
+  // How many places frame `index` moves when dropped in gap `gap` (0 = above
+  // the first frame, n = below the last). 0: it already stands there.
+  function dropBy(index, gap) {
+    return gap < index - 1 ? gap - (index - 1) : gap > index ? gap - index : 0;
+  }
+
+  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame, dropBy });
 })(typeof window === 'undefined' ? globalThis : window);
