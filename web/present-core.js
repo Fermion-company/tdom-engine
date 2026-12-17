@@ -97,6 +97,31 @@
     return keys;
   }
 
+  /**
+   * Where the talk stands against the run before: how long that run took to
+   * come as far as this one has.
+   * keys: Map(frame index -> slide name); before: Map(slide name -> ms) of
+   * the earlier run; start: the frame this run's clock started on; current:
+   * the frame that is up; onCurrent: ms since the talk came to it; elapsed:
+   * this run's clock.
+   * The earlier run's time to here is its time on every slide from `start`
+   * up to the one before `current`, and of `current` as much as has been
+   * spent on it now (no more than it took then: staying longer is falling
+   * behind). Returns { behindMs } (negative: ahead), or null where the
+   * comparison has no ground: the talk is before its starting slide, or a
+   * slide on the way has no earlier time.
+   */
+  function pace(keys, before, start, current, onCurrent, elapsed) {
+    if (!Number.isInteger(start) || !Number.isInteger(current) || current < start) return null;
+    let then = 0;
+    for (let index = start; index <= current; index++) {
+      const ms = before.get(keys.get(index));
+      if (!Number.isFinite(ms)) return null;
+      then += index < current ? ms : Math.min(ms, Math.max(0, onCurrent));
+    }
+    return { behindMs: elapsed - then };
+  }
+
   // m:ss, or h:mm:ss from an hour on.
   function clock(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -104,5 +129,5 @@
     return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
   }
 
-  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, clock });
+  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, pace, clock });
 })(typeof window === 'undefined' ? globalThis : window);

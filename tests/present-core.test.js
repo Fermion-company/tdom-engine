@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(new URL('../web/present-core.js', import.meta.url), 'utf8'), context);
-const { clamp, pageOf, move, frameNotes, frameKeys, clock } = context.TdomPresent;
+const { clamp, pageOf, move, frameNotes, frameKeys, pace, clock } = context.TdomPresent;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 const MAP = { pages: 6, frames: [
@@ -78,4 +78,21 @@ test('a slide is named by its opening line and its turn among the same lines, so
 `;
   assert.equal(frameKeys(b, [{ index: 1, fromLine: 1 }, { index: 2, fromLine: 3 }]).get(1), String.raw`\begin{frame}{B}#1`);
   assert.equal(frameKeys(a, [{ index: 1 }]).size, 0);
+});
+
+test('the pace is this run\'s clock against the earlier run\'s time to the same point', () => {
+  const keys = new Map([[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd']]);
+  const before = new Map([['a', 10_000], ['b', 60_000], ['c', 30_000]]);
+  // on slide 2 for 20 s, 35 s in: the earlier run was 10 + 20 = 30 s in
+  assert.deepEqual(plain(pace(keys, before, 1, 2, 20_000, 35_000)), { behindMs: 5_000 });
+  // still on slide 2 past the minute it took then: every second more is a second behind
+  assert.deepEqual(plain(pace(keys, before, 1, 2, 80_000, 90_000)), { behindMs: 20_000 });
+  // on to slide 3 early
+  assert.deepEqual(plain(pace(keys, before, 1, 3, 0, 50_000)), { behindMs: -20_000 });
+  // a run started on slide 2 is compared from slide 2
+  assert.deepEqual(plain(pace(keys, before, 2, 3, 5_000, 65_000)), { behindMs: 0 });
+  // no ground: a slide without an earlier time on the way, or before the start
+  assert.equal(pace(keys, before, 1, 4, 0, 100_000), null);
+  assert.equal(pace(keys, before, 3, 2, 0, 1_000), null);
+  assert.equal(pace(keys, before, null, 2, 0, 1_000), null);
 });

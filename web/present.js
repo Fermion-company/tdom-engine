@@ -91,10 +91,19 @@
   }
 
   // ---- time: runs from the first move forward, or from 開始 ----
-  const timer = { ran: 0, since: null, slideSince: null };
+  const timer = { ran: 0, since: null, slideSince: null, startFrame: null, pausedAt: null };
   const elapsed = () => timer.ran + (timer.since === null ? 0 : performance.now() - timer.since);
-  function startTimer() { if (timer.since === null) { timer.since = performance.now(); timer.slideSince ??= timer.since; } }
-  function pauseTimer() { if (timer.since !== null) { account(); timer.ran = elapsed(); timer.since = null; spentAt = null; sendTimings(); } }
+  function startTimer() {
+    if (timer.since !== null) return;
+    // (the slide a run's clock starts on: where its pace is counted from)
+    if (!timer.ran) timer.startFrame = pos.frame;
+    timer.since = performance.now();
+    // (the time on the slide does not count the pause)
+    if (timer.slideSince !== null && timer.pausedAt !== null) timer.slideSince += timer.since - timer.pausedAt;
+    timer.pausedAt = null;
+    timer.slideSince ??= timer.since;
+  }
+  function pauseTimer() { if (timer.since !== null) { account(); timer.ran = elapsed(); timer.pausedAt = performance.now(); timer.since = null; spentAt = null; sendTimings(); } }
   // The time since the last count goes to the slide that is up.
   function account() {
     const now = performance.now();
@@ -121,6 +130,13 @@
     $('slide-time').textContent = timer.slideSince === null ? '' : `このスライド ${core.clock(performance.now() - timer.slideSince)}`;
     const earlier = before.get(keys.get(pos.frame));
     $('slide-before').textContent = earlier === undefined ? '' : `前回 ${core.clock(earlier)}`;
+    // Against the run before, at the same point of the talk. Shown from a
+    // second's difference: under that the two runs are level.
+    const pace = timer.since === null ? null
+      : core.pace(keys, before, timer.startFrame, pos.frame, performance.now() - timer.slideSince, elapsed());
+    const behind = pace ? Math.trunc(pace.behindMs / 1000) : 0;
+    $('pace').textContent = !pace ? '' : behind > 0 ? `前回より ${core.clock(behind * 1000)} 遅れ` : behind < 0 ? `前回より ${core.clock(-behind * 1000)} 早い` : '前回と同じペース';
+    $('pace').className = behind > 0 ? 'behind' : behind < 0 ? 'ahead' : '';
     const now = new Date();
     $('wall').textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
@@ -233,7 +249,7 @@
   } else {
     $('now').addEventListener('click', () => step('next'));
     $('timer-toggle').addEventListener('click', () => { if (timer.since === null) startTimer(); else pauseTimer(); tick(); });
-    $('timer-reset').addEventListener('click', () => { pauseTimer(); timer.ran = 0; timer.slideSince = null; spent.clear(); tick(); });
+    $('timer-reset').addEventListener('click', () => { pauseTimer(); timer.ran = 0; timer.slideSince = null; timer.startFrame = null; timer.pausedAt = null; spent.clear(); tick(); });
     window.addEventListener('pagehide', () => { account(); sendTimings(); });
     $('times-clear').addEventListener('click', () => {
       if (!window.confirm('各スライドの時間の記録をすべて消します。元には戻せません。')) return;
