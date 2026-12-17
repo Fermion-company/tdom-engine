@@ -444,6 +444,34 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
   box-shadow: var(--page-shadow);
 }
 .page.awaiting-canonical { visibility: hidden; }
+/* beamer (slide-steps.js): a frame is the step shown, at the paper's width,
+   and its other steps small on the rows beneath. A grid, so that the shown
+   step, spanning every column, always starts a row of its own. */
+#pages.slide-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(var(--fit-width) * var(--zoom) * 0.2));
+  justify-content: center;
+  align-content: start;
+  gap: 10px;
+}
+#pages.slide-steps > .page:not(.slide-step-small),
+#pages.slide-steps .outer-page { grid-column: 1 / -1; justify-self: center; margin-top: 18px; }
+#pages.slide-steps > .page.slide-step-small { width: 100%; cursor: pointer; opacity: 0.82; }
+#pages.slide-steps > .page.slide-step-small:hover { opacity: 1; outline: 2px solid var(--accent, #2f6fed); outline-offset: 1px; }
+#pages.slide-steps > .page.slide-step-small > * { pointer-events: none; }
+#pages.slide-steps > .page[data-slide-step]::after {
+  content: attr(data-slide-step);
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: rgba(20, 24, 31, 0.62);
+  color: #fff;
+  font: 600 11px/1.5 system-ui, sans-serif;
+  pointer-events: none;
+}
+#pages.slide-steps > .page[data-slide-step$="/1"]::after { content: none; }
 /* Sheets of the last full Build around the live pages (app.js "outer paper"):
    the run adds no box of its own, its sheets line up with the pages. */
 .outer-run { display: contents; }

@@ -3433,6 +3433,7 @@ const server = http.createServer(async (req, res) => {
         url.pathname === '/direct-edit-geometry.js' ||
         url.pathname === '/viewport-math.js' ||
         url.pathname === '/view-anchor.js' ||
+        url.pathname === '/slide-steps.js' ||
         url.pathname === '/source-line-map.js' ||
         url.pathname === '/canonical-anchor-raster.js' ||
         url.pathname === '/style.css' ||

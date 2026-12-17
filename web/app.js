@@ -5626,7 +5626,54 @@ function ensureShell(n) {
 }
 
 /** Reconcile shells + per-page overlays after a canonical compile lands. */
+// ---- beamer: the steps of a frame as one slide (slide-steps.js) ----
+// The map is the canonical generation's (GET /canonical/slides), so it is of
+// the paper on screen only while that paper has the generation's pages:
+// TdomSlideSteps.plan answers nothing otherwise and the pages stack plainly.
+let slideMap = null;
+let slideMapFor = null; // the canonical id asked for last
+const slideShown = new Map(); // frame -> the step shown in place of the last
+function refreshSlideSteps() {
+  const map = previewPolicy === 'shipping-exact' ? slideMap : null;
+  window.TdomSlideSteps.apply(pagesEl, window.TdomSlideSteps.plan(map, pageDivs.size, slideShown));
+}
+async function loadSlideMap() {
+  const id = previewPolicy === 'shipping-exact' ? Number(canonical?.id) || null : null;
+  if (id === slideMapFor) return refreshSlideSteps();
+  slideMapFor = id;
+  let map = null;
+  if (id) {
+    try {
+      const res = await fetch(`/canonical/slides?c=${id}`, { cache: 'no-store' });
+      if (res.ok) map = await res.json();
+    } catch { /* no map: the plain stack */ }
+    if (slideMapFor !== id) return;
+  }
+  slideMap = map;
+  refreshSlideSteps();
+}
+// A page box made or dropped after the map came (a shell for a page first
+// scrolled to, a paper that grew) takes its place, or ends the grouping.
+new MutationObserver((records) => {
+  if (slideMap && records.some((record) => record.addedNodes.length || record.removedNodes.length)) refreshSlideSteps();
+}).observe(pagesEl, { childList: true });
+// A small step is a control, not paper: the press that picks it must not
+// reach the handlers that read a press on a page as a place in the source.
+for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click']) {
+  pagesEl.addEventListener(type, (ev) => {
+    const small = ev.target instanceof Element ? ev.target.closest('.page.slide-step-small') : null;
+    if (!small || ev.button !== 0) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    if (type !== 'click') return;
+    const [step] = String(small.dataset.slideStep).split('/');
+    slideShown.set(Number(small.dataset.slideFrame), Number(step));
+    refreshSlideSteps();
+  }, true);
+}
+
 function syncCanonical() {
+  void loadSlideMap();
   if (docResync.boot) return;
   let opaqueBatch = null;
   if (canonical && canonical.id) {
