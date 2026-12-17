@@ -1,5 +1,7 @@
 import { collectionFaceFile } from './font-collection.js';
 import { existsSync, readFileSync } from 'node:fs';
+import { glyphIndexFont } from './glyph-fonts.js';
+import { programFontFile } from './font-outlines.js';
 
 export function source(store, file) {
   return store.get(file);
@@ -14,10 +16,14 @@ export function geometry(geo) {
 }
 
 export function fontFile(fontFiles, key) {
+  if (!fontFiles.has(key)) return programFontFile(key);
   const p = fontFiles.get(key);
-  if (p && typeof p === 'object') return collectionFaceFile(p.collection, p.face);
+  if (p && typeof p === 'object') {
+    const face = collectionFaceFile(p.collection, p.face);
+    return face && glyphIndexFont(face);
+  }
   if (!p || !existsSync(p)) return null;
-  return readFileSync(p);
+  return glyphIndexFont(readFileSync(p));
 }
 
 export function fontManifest(fontFiles) {

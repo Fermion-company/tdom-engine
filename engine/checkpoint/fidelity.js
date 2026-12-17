@@ -38,7 +38,7 @@
 //      'none'    no browser-drawable representation exists
 
 import { classifyResidentRun } from './run-semantics.js';
-import { cmapAgrees, glyphPieces } from './font-outlines.js';
+import { cmapAgrees, glyphPieces, servedByIndex } from './font-outlines.js';
 
 export const SAFE_GLYPH = 'safe-glyph';
 export const EXACT_PREVIEW = 'exact-preview-required';
@@ -86,8 +86,10 @@ export function glyphRunDrawable(run, fonts) {
  * The outlines of `run`, each glyph's at its place from the run's origin
  * (font-outlines.js glyphPieces: the path pdftocairo writes for it, a
  * virtual font's characters as the glyphs and rules they are made of):
- * [{ d, x, y } | { rule: [x, top, w, h] }], or null when one glyph has no
- * outline here or the run does not say where its glyphs stand.
+ * [{ d, x, y, set } | { rule: [x, top, w, h] }], or null when one glyph has no
+ * outline here or the run does not say where its glyphs stand. `set` is the
+ * glyph as text of a font the browser is given ({ family, ch, size, matrix }),
+ * or null.
  */
 export function runOutlinePieces(run, fonts) {
   if (!run?.t || run.rule || !(run.s > 0)) return null;
@@ -95,7 +97,10 @@ export function runOutlinePieces(run, fonts) {
   if (chars.length > 1 && (!Array.isArray(run.gp) || run.gp.length !== chars.length)) return null;
   if (Array.isArray(run.gc) && run.gc.length !== chars.length) return null;
   if (Array.isArray(run.ge) && run.ge.length !== chars.length) return null;
-  if (!fonts.has(run.f)) return null;
+  const meta = fonts.get(run.f);
+  if (!meta) return null;
+  // (the font's own file, as it is served: font-registry.js)
+  const own = fontTier(meta) === 'native' && servedByIndex(run.f) ? meta.family : null;
   const out = [];
   for (let i = 0; i < chars.length; i++) {
     const slot = Array.isArray(run.gc) ? run.gc[i] : chars[i].codePointAt(0);
@@ -105,11 +110,13 @@ export function runOutlinePieces(run, fonts) {
     if (!pieces) return null;
     for (const piece of pieces) {
       out.push(piece.rule ? { rule: [piece.rule[0] + at, piece.rule[1], piece.rule[2], piece.rule[3]] }
-        : { d: piece.d, x: piece.x + at, y: piece.y });
+        : { d: piece.d, x: piece.x + at, y: piece.y, set: asServed(piece.set, own) });
     }
   }
   return out;
 }
+
+const asServed = (set, own) => (!set || set.family ? set : own ? { ...set, family: own } : null);
 
 /** Fidelity of one galley line (a harvested box item). */
 export function lineFidelity(item, fonts, backend = null) {

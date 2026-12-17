@@ -1367,6 +1367,7 @@ test('Chromium composites exact and rendered furniture independently and preserv
       ...commands.filter(cmd => cmd.op === 'rule').map(cmd =>
         '<rect x="' + cmd.x + '" y="' + cmd.y + '" width="' + cmd.w + '" height="' + cmd.h + '" fill="' + cmd.color + '"/>'),
       '</svg>'];
+    ${span('function listFamilies', 'function injectFonts')}
     ${stagingOf(span)}
     const sheet = document.getElementById('sheet');
     const head = { op: 'chunk', src: '_hf', hfSlot: 'h', chunk: '__hf-1-h', x: 0, y: 0, w: 100, h: 20, sy: 0 };

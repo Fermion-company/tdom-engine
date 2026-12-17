@@ -2,7 +2,8 @@ import { execFile } from '../proc.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { waitForPdf } from './util/fs.js';
-import { pdfPageSvgArgs, r2 } from './util/svg.js';
+import { r2 } from './util/svg.js';
+import { drawPagePicture } from './page-picture.js';
 import { buildLastskipPrimer } from './job-body.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
@@ -301,15 +302,15 @@ function checkReport(dir, block, plan) {
 }
 
 function convertPage(engine, pdf, page, out) {
-  return new Promise((resolve, reject) => {
-    const child = execFile('pdftocairo', pdfPageSvgArgs(page, pdf, out), { timeout: 30_000 }, (err) => {
+  return drawPagePicture(page, pdf, out, (args) => new Promise((resolve, reject) => {
+    const child = execFile('pdftocairo', args, { timeout: 30_000 }, (err) => {
       engine.isoChildren?.delete(child);
       if (err) reject(err);
       else resolve();
     });
     // (closeEngine kills what is left in isoChildren)
     engine.isoChildren?.add(child);
-  });
+  }));
 }
 
 /**
@@ -392,8 +393,7 @@ export async function renderPageArt(engine, block, callbacks) {
     const pictures = [];
     for (let k = 1; k <= plan.segs.length; k++) {
       const out = path.join(path.dirname(final), `art-${k}.svg`);
-      await convertPage(engine, final, k, out);
-      const svg = readFileSync(out, 'utf8');
+      const svg = await convertPage(engine, final, k, out);
       const ink = inkBounds(svg);
       pictures.push({ svg, foot: !!ink && ink.y1 > footTop + 0.5 });
     }

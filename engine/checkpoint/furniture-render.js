@@ -2,7 +2,8 @@ import { execFile } from '../proc.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { waitForPdf } from './util/fs.js';
-import { cropSvgAt, pdfPageSvgArgs } from './util/svg.js';
+import { cropSvgAt } from './util/svg.js';
+import { drawPagePicture } from './page-picture.js';
 import { runShipCommand } from './resident-render.js';
 import { hfBandChunkKey, hfRenderChunkKey, hfSlotExtent } from './display-list.js';
 import { HF_PARITY, hfRenderBody } from './page-metadata.js';
@@ -308,14 +309,14 @@ function readSlotTrace(pdf) {
 }
 
 function convertPage(engine, pdf, page, out) {
-  return new Promise((resolve, reject) => {
-    const child = execFile('nice', ['-n', '10', 'pdftocairo', ...pdfPageSvgArgs(page, pdf, out)], { timeout: 30_000 }, (err) => {
+  return drawPagePicture(page, pdf, out, (args) => new Promise((resolve, reject) => {
+    const child = execFile('nice', ['-n', '10', 'pdftocairo', ...args], { timeout: 30_000 }, (err) => {
       engine.isoChildren?.delete(child);
       if (err) reject(err);
       else resolve();
     });
     engine.isoChildren?.add(child);
-  });
+  }));
 }
 
 const renderKey = furnitureRenderKey;
@@ -496,8 +497,7 @@ export async function renderFurniture(engine, helpers) {
     for (const [k, n] of order.entries()) {
       if (!(await waitForIdle(current))) return 'superseded';
       const out = path.join(path.dirname(final), `hf-${n}.svg`);
-      await convertPage(engine, final, k + 1, out);
-      svgs.set(n, readFileSync(out, 'utf8'));
+      svgs.set(n, await convertPage(engine, final, k + 1, out));
     }
     // (the band less the text area's edge, as bandInk reads it: what the
     // exact page has there of the body is not the furniture's)

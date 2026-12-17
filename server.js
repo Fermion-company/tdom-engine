@@ -70,7 +70,7 @@ import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
 import { eventBacklog, EVENT_RETRY_MS } from './engine/event-backlog.js';
-import { pdfPageSvgArgs } from './engine/checkpoint/util/svg.js';
+import { drawPagePicture, shownPicture } from './engine/checkpoint/page-picture.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4633);
@@ -806,7 +806,8 @@ async function outerPageSvg(sheet) {
   const paper = outerPaper;
   if (!paper || !Number.isInteger(sheet) || sheet < 1 || sheet > paper.pages ||
       (sheet > paper.before && sheet < paper.afterFrom)) return null;
-  const file = path.join(paper.dir, `${sheet}.svg`);
+  // (a folder an engine before page-picture.js filled has `${sheet}.svg`, without the sizes)
+  const file = path.join(paper.dir, `sheet-${sheet}.svg`);
   if (existsSync(file)) return file;
   let pending = outerRenders.get(sheet);
   if (!pending) {
@@ -816,7 +817,7 @@ async function outerPageSvg(sheet) {
       outerRendering++;
       try {
         const tmp = `${file}.${process.pid}.tmp`;
-        await execFileP('pdftocairo', pdfPageSvgArgs(sheet, paper.pdf, tmp), { timeout: 30_000 });
+        writeFileSync(tmp, await drawPagePicture(sheet, paper.pdf, tmp, (args) => execFileP('pdftocairo', args, { timeout: 30_000 })));
         renameSync(tmp, file);
         return file;
       } finally {
@@ -2395,12 +2396,13 @@ engine.onShipWave = (info) => {
   broadcast({ kind: 'ship-wave', ...info });
 };
 
-// The geometry reader needs image viewports and transforms but never pixels.
-// Keep generation selection and glyph paths identical to the displayed SVG.
+// What is shown has its glyphs as text (page-picture.js). The geometry reader
+// gets the outlines the text was made from, where every glyph stands in the
+// same place; it needs image viewports and transforms but never pixels.
 function paperSvgResponse(svg, url) {
   return url.searchParams.get('geometry') === '1'
     ? String(svg).replace(/((?:xlink:)?href=")data:image\/[a-z0-9.+-]+;base64,[^"]*"/gi, '$1"')
-    : svg;
+    : shownPicture(String(svg));
 }
 
 const MIME = {
@@ -4335,6 +4337,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         return res.end('no canonical page');
       }
+      const shown = await paperSvgResponse(svg, url);
       res.writeHead(200, {
         'Content-Type': 'image/svg+xml',
         // Compile IDs restart with each local engine process, while the same
@@ -4342,7 +4345,7 @@ const server = http.createServer(async (req, res) => {
         // another document after a restart.
         'Cache-Control': 'no-store',
       });
-      return res.end(paperSvgResponse(svg, url));
+      return res.end(shown);
     }
     if (req.method === 'POST' && url.pathname === '/outer') {
       const body = JSON.parse((await readBody(req)) || '{}');
@@ -4361,8 +4364,9 @@ const server = http.createServer(async (req, res) => {
         return res.end('no outer page');
       }
       // the key names the Build paper by its bytes' time and size
+      const shown = await shownPicture(readFileSync(file, 'utf8'));
       res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'private, max-age=86400' });
-      return res.end(readFileSync(file));
+      return res.end(shown);
     }
     if (req.method === 'GET' && url.pathname === '/ship-source-rows') {
       const chain = engine.shipping, gen = Number(url.searchParams.get('g')), rev = Number(url.searchParams.get('r'));
@@ -4422,11 +4426,12 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         return res.end('no shipped page');
       }
+      const shown = await paperSvgResponse(svg, url);
       res.writeHead(200, {
         'Content-Type': 'image/svg+xml',
         'Cache-Control': 'no-store',
       });
-      return res.end(paperSvgResponse(svg, url));
+      return res.end(shown);
     }
     if (req.method === 'GET' && url.pathname === '/chunk-glyphs') {
       const key = url.searchParams.get('key');
@@ -4466,11 +4471,12 @@ const server = http.createServer(async (req, res) => {
         return json(res, { error: 'superseded chunk' }, 404);
       }
       const immutable = requestedVersion != null && requestedDocument != null && url.searchParams.get('b') === BOOT_ID;
+      const shown = await shownPicture(svg);
       res.writeHead(200, {
         'Content-Type': 'image/svg+xml',
         'Cache-Control': immutable ? 'private, max-age=31536000, immutable' : 'no-cache',
       });
-      return res.end(svg);
+      return res.end(shown);
     }
     if (req.method === 'GET' && url.pathname.startsWith('/font/')) {
       const key = decodeURIComponent(url.pathname.slice('/font/'.length));
