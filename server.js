@@ -4346,7 +4346,8 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       const id = url.searchParams.get('c');
       const slides = engine.canonical.slideMap(id ? Number(id) : null);
-      return json(res, slides ?? { frames: [] }, slides ? 200 : 404);
+      // (`file`: the root the frames' lines are lines of, for a viewer that shows a frame's source)
+      return json(res, slides ? { ...slides, file: activeProject.filePath } : { frames: [] }, slides ? 200 : 404);
     }
     if (req.method === 'GET' && url.pathname === '/canonical/text') {
       const id = url.searchParams.get('c');

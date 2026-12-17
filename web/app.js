@@ -6054,6 +6054,39 @@ window.addEventListener('keydown', (ev) => {
 }, true);
 window.addEventListener('blur', () => endSlideDrag(false));
 
+// ---- beamer: the paper and the editor follow the talk ----
+// A presenter's screen of this engine (present.js) tells its windows where
+// the talk is over a BroadcastChannel. The viewer listens too: the slide
+// that is up is brought into view at its step, and, embedded, the host is
+// asked to show the slide's source (the `source` message a click on the
+// paper sends). So what was noticed while rehearsing is under the hand
+// when the presenter turns back to the editor.
+let slideFollowed = null; // the frame the talk was on when last followed
+if ('BroadcastChannel' in window) {
+  new BroadcastChannel('tdom-present').addEventListener('message', (ev) => {
+    const pos = ev.data?.type === 'pos' ? ev.data.pos : null;
+    const frame = slideMap?.frames?.find((f) => f.index === Number(pos?.frame));
+    if (!frame || previewPolicy !== 'shipping-exact') return;
+    const step = Math.min(Math.max(Math.trunc(Number(pos.step)) || 1, 1), frame.steps);
+    slideShown.set(frame.index, step);
+    refreshSlideSteps();
+    const page = pageDivs.get(frame.from + step - 1);
+    if (page?.isConnected && !isSmallSlideStep(page)) {
+      // (not when the slide is already whole in view: a step within it moves nothing)
+      const rect = page.getBoundingClientRect();
+      const bounds = pagesEl.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) pagesEl.scrollTop += rect.top - bounds.top - 16;
+    }
+    if (slideFollowed === frame.index) return;
+    slideFollowed = frame.index;
+    if (embeddedHost && slideMap.sourcePaired && slideMap.file && Number.isInteger(frame.fromLine)) {
+      window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+        documentEpoch: documentReset.adoptedEpoch, action: 'source',
+        file: slideMap.file, line: frame.fromLine, column: 1 }, '*');
+    }
+  });
+}
+
 function syncCanonical() {
   void loadSlideMap();
   if (docResync.boot) return;
