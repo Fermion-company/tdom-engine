@@ -23,6 +23,32 @@
   const hash = new URLSearchParams(location.hash.slice(1));
   let pos = { frame: Number(hash.get('frame')) || 1, step: Number(hash.get('step')) || 1 };
 
+  // ---- the paper ahead of the exact one ----
+  // A key in the editor is on the viewer's paper in a fraction of a second,
+  // from the resident run's pages (`/ship/N.svg`); the exact paper follows
+  // seconds later. The presenter's screens take those pages too, while they
+  // are pages of the same talk: as many pages as the slide map has, of a
+  // revision later than the map's. A wave of another page count is a step
+  // or a slide typed in or out; where its pages stand is in the next map,
+  // so the exact paper stays up until that comes.
+  let ship = null; // { gen, srcRev, pass }
+  function pictureOf(page) {
+    if (ship && map && ship.pageCount === map.pages && ship.srcRev > map.rev) {
+      return `/ship/${page}.svg?g=${ship.gen}&r=${ship.srcRev}${ship.pass ? `&p=${ship.pass}` : ''}`;
+    }
+    return `/canonical/${page}.svg?c=${map.id}`;
+  }
+  if ('EventSource' in window) {
+    const stream = new EventSource('/present/events');
+    stream.addEventListener('message', (ev) => {
+      let wave = null;
+      try { wave = JSON.parse(ev.data); } catch { return; }
+      if (wave?.kind !== 'ship-wave') return;
+      ship = { gen: wave.gen, srcRev: Number(wave.srcRev), pass: wave.pass, pageCount: wave.pageCount };
+      if (map) render();
+    });
+  }
+
   // ---- pictures: the new one is decoded before it replaces the old ----
   const shownSrc = new WeakMap();
   function show(paper, page, endText = '') {
@@ -35,7 +61,7 @@
       if (endText) end.textContent = endText;
       return;
     }
-    const src = `/canonical/${page}.svg?c=${map.id}`;
+    const src = pictureOf(page);
     if (shownSrc.get(paper) === src) return;
     shownSrc.set(paper, src);
     const next = new Image();
@@ -44,6 +70,13 @@
       img.src = src;
       img.hidden = false;
       end.hidden = true;
+    };
+    // (a wave's page a newer key has replaced is gone: the exact paper's page stands until the next wave)
+    next.onerror = () => {
+      if (shownSrc.get(paper) !== src || !src.startsWith('/ship/')) return;
+      shownSrc.set(paper, null);
+      ship = null;
+      render();
     };
     next.src = src;
   }

@@ -2394,7 +2394,22 @@ engine.onCanonical = (info) => {
 engine.onShipRepaginated = (srcRev) => broadcast({ kind: 'ship-repaginated', srcRev });
 engine.onShipWave = (info) => {
   broadcast({ kind: 'ship-wave', ...info });
+  tellPresenters(info);
 };
+
+// A presenter's screen (web/present.js) shows two pages and is told only
+// that a complete wave has come: which generation, of which revision, of how
+// many pages. It is not a viewer on /events, where every key's display
+// lists would be written for it too.
+const presentClients = new Set();
+function tellPresenters(wave) {
+  if (!presentClients.size || wave.partial || wave.overtaken || !Array.isArray(wave.pages)) return;
+  const event = `data: ${JSON.stringify({ kind: 'ship-wave', documentEpoch, gen: wave.gen, srcRev: wave.srcRev,
+    pass: wave.pass ?? null, pageCount: wave.pages.length, changedPages: wave.changedPages ?? null })}\n\n`;
+  for (const res of presentClients) {
+    try { res.write(event); } catch { presentClients.delete(res); }
+  }
+}
 
 // What is shown has its glyphs as text (page-picture.js). The geometry reader
 // gets the outlines the text was made from, where every glyph stands in the
@@ -4548,6 +4563,13 @@ const server = http.createServer(async (req, res) => {
         'Content-Disposition': 'inline; filename="tdom-export.pdf"',
       });
       return res.end(pdf);
+    }
+    if (req.method === 'GET' && url.pathname === '/present/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(`retry: ${EVENT_RETRY_MS}\n:ok\n\n`);
+      presentClients.add(res);
+      req.on('close', () => presentClients.delete(res));
+      return;
     }
     if (req.method === 'GET' && url.pathname === '/events') {
       res.writeHead(200, {
