@@ -3,13 +3,17 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { readIsoPageKeys } from './iso-page-cache.js';
-import { pdfPageSvgArgs } from './util/svg.js';
+import { drawPagePicture } from './page-picture.js';
 
 const execFileP = promisify(execFile);
 
+async function drawPage(page, pdf, out) {
+  writeFileSync(out, await drawPagePicture(page, pdf, out, (args) => execFileP('pdftocairo', args, { timeout: 30_000 })));
+}
+
 // A rescue owns one immutable PDF. Two conversion lanes overlap process
 // startup without spawning one child for every page of a large environment.
-export async function renderIsoPages(jobdir, pdf, pages, convert = execFileP, cache = null, readKeys = readIsoPageKeys) {
+export async function renderIsoPages(jobdir, pdf, pages, draw = drawPage, cache = null, readKeys = readIsoPageKeys) {
   const paths = Array.from({ length: pages }, (_, index) =>
     path.join(jobdir, index === pages - 1 ? 'iso.svg' : `page-${index + 1}.svg`));
   const keys = cache && pages > 1 ? await readKeys(pdf, pages) : null;
@@ -24,8 +28,7 @@ export async function renderIsoPages(jobdir, pdf, pages, convert = execFileP, ca
           writeFileSync(paths[index], previous);
           continue;
         }
-        await convert('pdftocairo', pdfPageSvgArgs(index + 1, pdf, paths[index]),
-          { timeout: 30_000 });
+        await draw(index + 1, pdf, paths[index]);
         if (keys) {
           const svg = readFileSync(paths[index]);
           if (previous && !previous.equals(svg)) throw new Error('ISO page cache differs from fresh SVG');

@@ -47,7 +47,7 @@ canonical layer は通常の `lualatex` を一時ディレクトリで実行し�
 | 取得物 | 経路 |
 | --- | --- |
 | PDF | `lualatex` fixed-point run |
-| SVG page | `pdftocairo -svg` |
+| SVG page | `pdftocairo -svg`（配るときに字を `<text>` にする。第4章§4.4） |
 | page text | `pdftotext` |
 | paper size | `pdfinfo` |
 | block exact crop | canonical SVG から block bbox を crop |

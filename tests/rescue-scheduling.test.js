@@ -96,15 +96,14 @@ test('timed rescue wake and repeated notifications release every waiter once', a
 
 test('large rescue PDFs have only two converters and preserve page order', async () => {
   const active = new Map(), calls = [];
-  const convert = (command, args) => new Promise(resolve => {
-    assert.equal(command, 'pdftocairo');
-    const page = Number(args[2]);
-    assert.equal(args[4], String(page));
+  const draw = (page, pdf, out) => new Promise(resolve => {
+    assert.equal(pdf, '/tmp/input.pdf');
+    assert.equal(out, `/tmp/rescue-pages/${page === 7 ? 'iso' : `page-${page}`}.svg`);
     calls.push(page);
     active.set(page, () => { active.delete(page); resolve(); });
     assert.ok(active.size <= 2);
   });
-  const run = renderIsoPages('/tmp/rescue-pages', '/tmp/input.pdf', 7, convert);
+  const run = renderIsoPages('/tmp/rescue-pages', '/tmp/input.pdf', 7, draw);
   assert.deepEqual(calls, [1, 2]);
   while (active.size) {
     active.get(Math.max(...active.keys()))();

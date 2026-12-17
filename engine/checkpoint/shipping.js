@@ -24,7 +24,7 @@ import {
 } from '../fs.js';
 import path from 'node:path';
 import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
 import { documentBodyRange } from './subfile.js';
@@ -36,8 +36,8 @@ import {
 import { ensureShim } from './forkshim.js';
 import { distinctCheckpointPeerCount } from './checkpoint-retirement.js';
 import { readSyncTeXSourcePage, sourceBoxesOnPage } from './pdf-source-boxes.js';
-import { pdfPageSvgArgs } from './util/svg.js';
-import { PdfReader } from './pdf-reader.js';
+import { drawPagePicture } from './page-picture.js';
+import { PdfReader, pdfjsBuild } from './pdf-reader.js';
 
 const execFileP = promisify(execFile);
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -909,21 +909,7 @@ export class ShippingChain {
 
   /** The reader of finished PDFs: a thread of its own (pdf-reader.js). */
   #pdfReader() {
-    if (!this.pdfReader) {
-      const configured = String(process.env.TDOM_PDFJS_PATH ?? '').trim();
-      const local = path.join(DIR, '../../web/pdfjs/pdf.min.mjs');
-      const worker = configured && path.isAbsolute(configured)
-        ? path.join(path.dirname(configured), path.basename(configured).includes('.min.')
-          ? 'pdf.worker.min.mjs'
-          : 'pdf.worker.mjs')
-        : path.join(DIR, '../../web/pdfjs/pdf.worker.min.mjs');
-      this.pdfReader = new PdfReader({
-        specifier: configured
-          ? (path.isAbsolute(configured) ? pathToFileURL(configured).href : configured)
-          : pathToFileURL(local).href,
-        workerSrc: pathToFileURL(worker).href,
-      });
-    }
+    this.pdfReader ??= new PdfReader(pdfjsBuild());
     return this.pdfReader;
   }
 
@@ -2624,8 +2610,7 @@ export class ShippingChain {
     // made page N and N+1 overwrite each other before readFileSync, which
     // either cancelled the atomic batch or returned the wrong page.
     const svgPath = path.join(path.dirname(pdf), `driver-ship-g${this.gen}-p${page}.svg`);
-    await execFileP('pdftocairo', pdfPageSvgArgs(page, pdf, svgPath), { timeout: 30_000 });
-    const svg = readFileSync(svgPath, 'utf8');
+    const svg = await drawPagePicture(page, pdf, svgPath, (args) => execFileP('pdftocairo', args, { timeout: 30_000 }));
     this.svgCache.set(key, svg);
     if (this.svgCache.size > 200) {
       this.svgCache.delete(this.svgCache.keys().next().value);

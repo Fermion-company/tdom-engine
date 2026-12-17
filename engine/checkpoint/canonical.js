@@ -59,7 +59,7 @@ import {
   parseJumpText, parseJumpTsv, parseJumpRecords, jumpRecords, jumpAnchor, locateJump, indexStartRecords,
   verticalRowAtPoint, locateVerticalSource,
 } from './jump-sync.js';
-import { pdfPageSvgArgs } from './util/svg.js';
+import { drawPagePicture } from './page-picture.js';
 
 const execFileP = promisify(execFile);
 // A pass's SyncTeX is read a line at a time, keeping only what a lookup
@@ -3423,10 +3423,7 @@ export class CanonicalRenderer {
     let job;
     job = (async () => {
       try {
-        await this.#exec('pdftocairo', pdfPageSvgArgs(n, generation.pdf, out), {
-          timeout: 60_000,
-        });
-        const svg = readFileSync(out, 'utf8');
+        const svg = await drawPagePicture(n, generation.pdf, out, (args) => this.#exec('pdftocairo', args, { timeout: 60_000 }));
         if (!generation.retired) {
           this.svgCache.set(key, svg);
           while (this.svgCache.size > SVG_CACHE_MAX) {

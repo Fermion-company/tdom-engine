@@ -2,7 +2,28 @@
 // that does nothing else, so that parsing a file and building its fonts
 // never stands between a keystroke and its answer.
 import { Worker } from 'node:worker_threads';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { PdfDesk } from './pdf-desk.js';
+
+const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../web/pdfjs');
+
+/** The pdf.js build a reader uses: the host's (TDOM_PDFJS_PATH), else the
+ * one the viewer ships. */
+export function pdfjsBuild() {
+  const configured = String(process.env.TDOM_PDFJS_PATH ?? '').trim();
+  const worker = configured && path.isAbsolute(configured)
+    ? path.join(path.dirname(configured), path.basename(configured).includes('.min.')
+      ? 'pdf.worker.min.mjs'
+      : 'pdf.worker.mjs')
+    : path.join(WEB, 'pdf.worker.min.mjs');
+  return {
+    specifier: configured
+      ? (path.isAbsolute(configured) ? pathToFileURL(configured).href : configured)
+      : pathToFileURL(path.join(WEB, 'pdf.min.mjs')).href,
+    workerSrc: pathToFileURL(worker).href,
+  };
+}
 
 export class PdfReader {
   constructor(options) {

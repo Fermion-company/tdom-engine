@@ -97,13 +97,13 @@ test('reuse skips converters but returns every page in order and caches only com
   try {
     const cache = new IsoPageCache(), calls = [];
     cache.set('same', Buffer.from('unchanged SVG'));
-    const convert = async (_cmd, args) => { calls.push(Number(args[2])); writeFileSync(args.at(-1), 'new SVG'); };
-    const paths = await renderIsoPages(dir, 'doc.pdf', 2, convert, cache, async () => ['same', 'new']);
+    const draw = async (page, _pdf, out) => { calls.push(page); writeFileSync(out, 'new SVG'); };
+    const paths = await renderIsoPages(dir, 'doc.pdf', 2, draw, cache, async () => ['same', 'new']);
     assert.deepEqual(calls, [2]);
     assert.deepEqual(paths.map(p => readFileSync(p, 'utf8')), ['unchanged SVG', 'new SVG']);
-    await assert.rejects(renderIsoPages(dir, 'doc.pdf', 2, async (_cmd, args) => {
-      if (args[2] === '2') throw new Error('conversion failed');
-      writeFileSync(args.at(-1), 'uncommitted');
+    await assert.rejects(renderIsoPages(dir, 'doc.pdf', 2, async (page, _pdf, out) => {
+      if (page === 2) throw new Error('conversion failed');
+      writeFileSync(out, 'uncommitted');
     }, cache, async () => ['uncommitted', 'failed']), /conversion failed/);
     assert.equal(cache.get('uncommitted'), undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
