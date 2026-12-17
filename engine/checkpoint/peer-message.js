@@ -36,8 +36,11 @@ export function handlePeerMessage(engine, peer, msg) {
     case 'CKPT':
       if (msg.idx < -1) {
         const key = 'opening:' + msg.idx;
-        if (peer.pid === msg.pid && msg.pid > 0 && engine.waiters.has(key)) engine._fulfill(key, peer);
-        else peer.send('DIE\n');
+        if (peer.pid === msg.pid && msg.pid > 0 && engine.waiters.has(key)) {
+          // (what the child holds live: how many of them the open may park, reopen-run.js)
+          if (Number.isFinite(msg.gcFloorKb) && msg.gcFloorKb > 0) peer.gcFloorKb = msg.gcFloorKb;
+          engine._fulfill(key, peer);
+        } else peer.send('DIE\n');
         break;
       }
       // accept only ANNOUNCED checkpoints someone is waiting for: a late

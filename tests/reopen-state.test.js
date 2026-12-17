@@ -306,7 +306,7 @@ const record = texts => ({
 test('a child is led to the block typed in and stays in front of it; typing elsewhere forks, never moves it', async () => {
   const { engine, root, dead, sent } = fakeEngine();
   const saved = record(['one', 'two', 'three', 'four']);
-  const replay = new ReopenReplay(saved);
+  const replay = new ReopenReplay(saved, 8);
   const seen = [];
   const job = async (e, peer, raw) => { seen.push([peer.pid, raw.toString()]); return { closure: 'native', items: [{ k: 'box' }] }; };
   const signal = new AbortController().signal;
@@ -450,4 +450,52 @@ test('allow side bearings in the transparent gutter but no clipped ink', () => {
   assert.ok(fits(-0.3, 1));
   assert.equal(fits(15.6, 1), false);
   assert.equal(fits(15, 2.01), false);
+});
+
+test('an open parks as many children as an eighth of the memory carries of the document', async () => {
+  const { parkedLimit } = await import('../engine/checkpoint/reopen-run.js');
+  const GB = 2 ** 30, MB = 1024;
+  assert.equal(parkedLimit(250 * MB, 16 * GB), 8);
+  assert.equal(parkedLimit(250 * MB, 8 * GB), 4);
+  assert.equal(parkedLimit(700 * MB, 16 * GB), 2);
+  assert.equal(parkedLimit(700 * MB, 64 * GB), 11);
+  assert.equal(parkedLimit(50 * MB, 64 * GB), 12, 'never more than twelve');
+  assert.equal(parkedLimit(2000 * MB, 8 * GB), 2, 'never fewer than two');
+  assert.equal(parkedLimit(0, 16 * GB), 2, 'not known yet');
+});
+
+test('a keystroke that takes another one\'s place finds the run where it has got to', async () => {
+  const texts = ['one', 'two', 'three', 'four', 'five', 'six'];
+  const saved = record(texts);
+  const signal = new AbortController().signal;
+  const at = text => saved.files[0].text.indexOf(text);
+  const { engine, root, sent } = fakeEngine();
+  const replay = new ReopenReplay(saved, 8);
+  const job = async () => ({ closure: 'native', items: [{ k: 'box' }] });
+  // the first request is superseded as soon as the run has made its first step
+  let newest = true;
+  const first = restoredJobs(engine, root, replay, [{ line: 'six', now: '6', offset: at('six') }], signal,
+    () => newest && sent.length < 1, job, () => true);
+  await assert.rejects(first, /superseded/);
+  const forks = () => sent.filter(s => s[0] === 'JOB').length;
+  // (the run went on without it)
+  const second = await restoredJobs(engine, root, replay, [{ line: 'six', now: '6', offset: at('six') }], signal, () => true, job, () => true);
+  assert.equal(second.length, 1);
+  assert.deepEqual(sent.map(s => s[2]), ['one', 'two', 'three', 'four', 'five'], 'each block once');
+  assert.equal(forks(), 1 + [16, 64, 256, 1024].filter(back => 5 - back > 0).length, 'one run');
+  assert.equal(replay.places.at(-1), 5);
+  // another block asked for: the run in flight stops where it is, and a new one starts from the children
+  const other = new ReopenReplay(saved, 8);
+  const far = fakeEngine();
+  const ahead = replayAhead(far.engine, far.root, other, at('six'), signal, () => true);
+  const near = restoredJobs(far.engine, far.root, other, [{ line: 'two', now: '2', offset: at('two') }], signal, () => true, job, () => true);
+  await assert.rejects(ahead, /superseded/);
+  await near;
+  assert.ok(other.places.includes(1));
+  // an open that no longer stands leads nobody anywhere
+  const gone = new ReopenReplay(saved, 8);
+  const last = fakeEngine();
+  await assert.rejects(restoredJobs(last.engine, last.root, gone, [{ line: 'six', now: '6', offset: at('six') }], signal,
+    () => true, job, () => last.sent.length < 2), /superseded/);
+  assert.equal(last.sent.length, 2);
 });

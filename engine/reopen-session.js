@@ -4,6 +4,7 @@ import { readKept, digest } from './checkpoint/reopen-state.js';
 import { TOOL } from './checkpoint/reopen-record.js';
 import { ReopenReplay } from './checkpoint/reopen-run.js';
 import { reopenPaper } from './reopen-paper.js';
+import { trace } from './checkpoint/reopen-trace.js';
 
 const budget = previewBudget(totalmem());
 
@@ -113,6 +114,7 @@ export class ReopenSession {
   async receive({ stream, seq, source, proof, through, keepalive, caret }) {
     if (keepalive === true) return stream === this.stream && this.renew();
     if (seq === undefined && Number.isSafeInteger(caret)) {
+      trace?.('caret', { caret, closed: !!this.closed, paper: !!this.paper });
       if (this.closed || stream !== this.stream) return false;
       this.caret = caret;
       this.lead();
@@ -120,6 +122,7 @@ export class ReopenSession {
     }
     if (this.closed || stream !== this.stream || !Number.isSafeInteger(seq) || seq <= this.seq) return false;
     source = this.expand(source);
+    trace?.('text', { seq, caret, length: source?.length ?? null, paper: !!this.paper });
     if (source === null) {
       this.invalidate(Number.isSafeInteger(through) && through >= 0 && through < seq ? through : seq);
       return false;
@@ -138,6 +141,7 @@ export class ReopenSession {
       if (proof && !this.savedOnly) proof = { ...proof, source: this.expand(proof.source) };
       const loading = this.loading ??= this.prepare(proof);
       const paper = await loading;
+      trace?.('paper', { seq, read: !!paper, closed: !!this.closed });
       if (this.closed) return false;
       if (!paper) {
         if (!this.savedOnly) return false;
@@ -160,6 +164,7 @@ export class ReopenSession {
   async paint() {
     this.busy = true;
     const request = this.sheet();
+    const began = performance.now();
     let patches = null;
     let reason;
     try {
@@ -173,6 +178,7 @@ export class ReopenSession {
     }
     catch { /* never change the result of /open or /edit */ }
     this.busy = false;
+    trace?.('painted', { seq: request.seq, now: this.seq, ms: Math.round(performance.now() - began), rows: patches?.[0]?.rows?.length ?? null, reason });
     if (this.closed) return;
     if (!currentPreview(this, request)) return void this.paint();
     this.pending = false;

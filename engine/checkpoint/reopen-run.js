@@ -3,16 +3,23 @@ import { totalmem } from 'node:os';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
 import { digest } from './reopen-state.js';
 import { jobBodyOf } from './reopen-record.js';
+import { trace } from './reopen-trace.js';
 
 let ticket = -2;
 const STEP_MS = 2500;
 // A replay that has not reached its block by now is given up for this text;
 // the ordinary open, which typesets the same blocks, is not far behind it.
 const REPLAY_MS = Number(process.env.TDOM_REOPEN_REPLAY_MS) > 0 ? Number(process.env.TDOM_REOPEN_REPLAY_MS) : 15000;
-// How many children one open may leave parked along the record: by the
-// machine's memory (a parked child shares its pages with the one it was
-// forked from until either writes them).
-const PARKED = Math.max(2, Math.min(12, Math.floor(totalmem() / 2 ** 31)));
+// How many children one open may leave parked along the record: as many as
+// an eighth of the machine's memory carries of this document. A child comes
+// to own its live heap, which the daemon reports when it forks one; the
+// engine's own grid of checkpoints is being made beside them (a quarter:
+// checkpoint-selection.js), and they are gone when the open ends.
+const SHARE = Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) > 0 ? Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) : 1 / 8;
+export function parkedLimit(heapKb, totalBytes = totalmem()) {
+  const heap = Number(heapKb) * 1024;
+  return heap > 0 ? Math.max(2, Math.min(12, Math.floor(totalBytes * SHARE / heap))) : 2;
+}
 // A run leaves a child parked at these distances before its end: a paragraph
 // a little above the one typed in is then a short run away, not the whole
 // way from the top.
@@ -99,9 +106,11 @@ export function recordedText(saved, i) {
 // child is forked from, never moved, once it stands where it was asked for:
 // typing returns to where it has been.
 export class ReopenReplay {
-  constructor(saved, limit = PARKED) {
+  // `limit`: a fixed number of children (tests); by default as many as the
+  // machine's memory carries of this document (parkedLimit).
+  constructor(saved, limit = null) {
     this.saved = saved;
-    this.limit = Math.max(1, limit);
+    this.fixed = limit == null ? null : Math.max(1, limit);
     this.root = null;
     this.parked = [];
     this.queue = Promise.resolve();
@@ -112,9 +121,11 @@ export class ReopenReplay {
   }
 
   drop() {
+    if (this.run) this.run.stop = true;
     for (const entry of this.parked) entry.peer.send('DIE\n');
     this.parked = [];
     this.root = null;
+    this.wall = null;
   }
 
   #release(entry) {
@@ -124,9 +135,17 @@ export class ReopenReplay {
     entry.peer.send('DIE\n');
   }
 
+  get limit() {
+    if (this.fixed != null) return this.fixed;
+    let heap = Number(this.root?.gcFloorKb) || 0;
+    for (const { peer } of this.parked) heap = Math.max(heap, Number(peer.gcFloorKb) || 0);
+    return parkedLimit(heap);
+  }
+
   // The least recently used go first.
   #trim(keep) {
-    while (this.parked.length > this.limit) {
+    const limit = this.limit;
+    while (this.parked.length > limit) {
       let oldest = null;
       for (const entry of this.parked) if (entry !== keep && (!oldest || entry.used < oldest.used)) oldest = entry;
       if (!oldest) return;
@@ -153,23 +172,58 @@ export class ReopenReplay {
     return this.parked.map(entry => entry.at).sort((a, b) => a - b);
   }
 
-  // A child in front of block `target` (inside `exclusive`).
-  async reach(engine, root, target, signal, current) {
+  // A child in front of block `target` (inside `exclusive`). The run that
+  // leads one there belongs to the open, not to its caller: a caller that is
+  // no longer `current` (a newer keystroke took its place) leaves, and the
+  // next one for the same block finds the run where it has got to. It stops
+  // when another block is asked for, or the open is no longer `alive`.
+  async reach(engine, root, target, signal, current, alive = current) {
     if (this.root !== root) {
       this.drop();
       this.root = root;
     }
-    let from = null;
-    for (const entry of this.parked) if (entry.at <= target && (!from || entry.at > from.at)) from = entry;
-    if (from) from.used = ++this.clock;
-    // (the first block is typeset in the root itself, which nothing advances)
-    if ((from?.at ?? 0) === target) return from?.peer ?? root;
+    let run = this.run;
+    if (run && run.target !== target) {
+      run.stop = true;
+      await run.done.catch(() => {});
+      run = null;
+    }
+    if (!run) {
+      if (this.root !== root) throw new Error('superseded');
+      // (a block the record cannot be replayed past: tried once)
+      if (this.wall != null && target > this.wall) throw new Error('prefix');
+      let from = null;
+      for (const entry of this.parked) if (entry.at <= target && (!from || entry.at > from.at)) from = entry;
+      if (from) from.used = ++this.clock;
+      // (the first block is typeset in the root itself, which nothing advances)
+      if ((from?.at ?? 0) === target) return from?.peer ?? root;
+      run = this.run = { target, stop: false, watching: new Set() };
+      run.done = this.#advance(engine, root, run, from, signal, alive).finally(() => {
+        if (this.run === run) this.run = null;
+      });
+      run.done.catch(() => { /* nobody may be waiting for it any more */ });
+    }
+    const led = run;
+    return new Promise((resolve, reject) => {
+      const watch = () => {
+        if (current()) return;
+        led.watching.delete(watch);
+        reject(new Error('superseded'));
+      };
+      led.watching.add(watch);
+      led.done.then(resolve, reject).finally(() => led.watching.delete(watch));
+      watch();
+    });
+  }
+
+  async #advance(engine, root, run, from, signal, alive) {
+    const { target } = run;
     const started = performance.now();
     const marks = new Set(MARK_BACK.map(back => target - back).filter(at => at > (from?.at ?? 0)));
     let at = from?.at ?? 0, peer = from?.peer ?? root, own = null;
     try {
       while (at < target) {
-        if (!current()) throw new Error('superseded');
+        if (run.stop || !alive() || this.root !== root) throw new Error('superseded');
         const body = Buffer.from(recordedBody(this.saved, at));
         // The state a run starts from, and a mark on its way, stay where
         // they are: the run goes on in a fork of them.
@@ -180,7 +234,13 @@ export class ReopenReplay {
         } catch (err) {
           // (a step that did not answer leaves its child in no known state)
           if (!fork) this.#release(own);
+          if (err.message === 'prefix') this.wall = at;
           throw err;
+        }
+        // (the children were dropped under it: this one has no place among them)
+        if (this.root !== root) {
+          if (fork) child.send('DIE\n');
+          throw new Error('superseded');
         }
         at++;
         this.steps++;
@@ -190,9 +250,11 @@ export class ReopenReplay {
           this.#trim(own);
         } else own.at = at;
         peer = child;
+        for (const watch of [...run.watching]) watch();
       }
     } finally {
       this.ms += performance.now() - started;
+      trace?.('reach', { from: from?.at ?? 0, target, at, ms: Math.round(performance.now() - started), parked: this.places });
     }
     own.used = ++this.clock;
     return peer;
@@ -204,26 +266,30 @@ const plain = g => g?.closure === 'native' && !g.gfx && !g.tdomTate && !g.tdomOp
 
 // Each paragraph as the record's own text of it and as the text typed since,
 // both typeset in the state the record's bodies lead to.
-export async function restoredJobs(engine, root, replay, paragraphs, signal, current, job) {
+// `current`: the request is still the newest; `alive`: the open still stands
+// (a child goes on being led there for the next request).
+export async function restoredJobs(engine, root, replay, paragraphs, signal, current, job, alive = current) {
   const { saved } = replay;
   const located = paragraphs.map(p => ({ p, at: saved.jobs.findIndex(j => j && j.raw == null &&
     j.file === (p.file ?? 0) && j.start <= p.offset && p.offset + p.line.length <= j.end) }))
     .sort((a, b) => a.at - b.at);
   if (located.some(({ at }, n) => at < 0 || n && at === located[n - 1].at)) throw new Error('boundary');
-  return replay.exclusive(() => restoredBlocks(engine, root, replay, located, signal, current, job));
+  return replay.exclusive(() => restoredBlocks(engine, root, replay, located, signal, current, job, alive));
 }
 
-async function restoredBlocks(engine, root, replay, located, signal, current, job) {
+async function restoredBlocks(engine, root, replay, located, signal, current, job, alive) {
   const { saved } = replay;
   const blocks = [];
   for (const { p, at } of located) {
-    const peer = await replay.reach(engine, root, at, signal, current);
+    const peer = await replay.reach(engine, root, at, signal, current, alive);
     const own = recordedText(saved, at);
     if (own.trim() !== p.line.trim() || !own.includes(p.line)) throw new Error('range');
     const results = [];
     for (const raw of [recordedBody(saved, at), recordedBody(saved, at, own.replace(p.line, () => p.now))]) {
       if (!current()) throw new Error('superseded');
+      const sent = performance.now();
       const g = await job(engine, peer, Buffer.from(raw), signal);
+      trace?.('paragraph', { at, ms: Math.round(performance.now() - sent), plain: plain(g) });
       if (!plain(g)) throw new Error('job');
       // (a paper of another TeX is not this one's to patch)
       if (saved.env?.backend && JSON.stringify(g.backend) !== JSON.stringify(saved.env.backend)) throw new Error('environment');
@@ -237,14 +303,14 @@ async function restoredBlocks(engine, root, replay, located, signal, current, jo
 // Before anything is typed: a child in front of the block the caret is in
 // (source offset `offset` of the record's root text), so that the first
 // keystroke there finds it. It gives way to any request (`ahead`).
-export function replayAhead(engine, root, replay, offset, signal, current) {
+export function replayAhead(engine, root, replay, offset, signal, current, file = 0) {
   const jobs = replay.saved.jobs;
   let target = -1;
   for (let i = 0; i < jobs.length; i++) {
     const job = jobs[i];
-    if (job.raw == null && job.file === 0 && job.start <= offset) target = i;
+    if (job.raw == null && job.file === file && job.start <= offset) target = i;
   }
   if (target < 1) return Promise.resolve(null);
-  return replay.exclusive(() => replay.reach(engine, root, target, signal, () => !replay.yields && current()), true)
+  return replay.exclusive(() => replay.reach(engine, root, target, signal, () => !replay.yields && current(), current), true)
     .then(() => target);
 }

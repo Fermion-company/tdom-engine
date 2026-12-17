@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
 import { paragraphEdits, locateParagraph } from './reopen-paragraph.js';
+import { trace } from './reopen-trace.js';
 
 // A detached JOB never consumes checkpoint zero, gets no continuation and
 // cannot preempt the walk. The only shared state is the daemon reply table.
@@ -78,7 +79,10 @@ async function openingRoot(engine, previous, { signal, current, rev, importLease
   }
   const owned = () => live() && engine.opening?.rev === rev && engine.checkpoints.get(0) === root;
   if (!root || !owned() || engine.mode !== 'structured' || engine.previewPolicy !== 'structured') return null;
-  return { root, owned };
+  // (the open still stands, whoever asked: what is made for it is of use to the next request)
+  const stands = () => !engine.closed && !signal.aborted && engine.opening?.rev === rev && engine.checkpoints.get(0) === root &&
+    (!engine.canonical.buildLease || engine.canonical.buildLease === importLease);
+  return { root, owned, stands };
 }
 
 // A deferred import holds its own lease until /open returns. Waiting
@@ -97,9 +101,11 @@ async function claimed(engine, run) {
 // Before a keystroke: a child led in front of the caret's block.
 export async function skimReopen(engine, previous, request) {
   const { signal, replay, offset } = request;
+  const asked = performance.now();
   const opening = await openingRoot(engine, previous, request).catch(() => null);
+  trace?.('ahead', { offset, root: !!opening, waited: Math.round(performance.now() - asked) });
   if (!opening) return null;
-  return claimed(engine, () => replayAhead(engine, opening.root, replay, offset, signal, opening.owned));
+  return claimed(engine, () => replayAhead(engine, opening.root, replay, offset, signal, opening.stands, request.file ?? 0));
 }
 
 // The paragraphs of one page that were typed in, each typeset twice in the
@@ -109,9 +115,11 @@ export async function skimReopen(engine, previous, request) {
 export async function typesetReopen(engine, previous, request) {
   const { signal, page, entry, edits, sheets, size, budget, decline, saved, replay } = request;
   if (!saved || !replay) return decline('state');
+  const asked = performance.now();
   const opening = await openingRoot(engine, previous, request).catch(() => null);
+  trace?.('typeset', { page, edits: edits.length, root: !!opening, waited: Math.round(performance.now() - asked) });
   if (!opening) return decline('checkpoint');
-  const { root, owned } = opening;
+  const { root, owned, stands } = opening;
   const group = paragraphEdits(edits, sheets, page, budget);
   if (!group) return decline('paragraph');
   const paragraphs = [];
@@ -122,11 +130,15 @@ export async function typesetReopen(engine, previous, request) {
   }
   return claimed(engine, async () => {
     try {
-      const blocks = await restoredJobs(engine, root, replay, paragraphs, signal, owned, paragraphJob);
+      const began = performance.now();
+      const blocks = await restoredJobs(engine, root, replay, paragraphs, signal, owned, paragraphJob, stands);
       if (!owned()) return decline('superseded');
+      const made = performance.now();
       const result = await draw({ blocks, image: entry.image, budget }, signal);
+      trace?.('drawn', { jobs: Math.round(made - began), draw: Math.round(performance.now() - made), rows: result?.rows?.length ?? null, reason: result?.reason });
       return owned() && result?.rows || decline(result?.reason ?? 'worker');
     } catch (err) {
+      trace?.('failed', { message: err.message });
       return decline(/^(?:input|prefix|state|incomplete|environment|lineage|boundary|range|job|expired|superseded)$/.test(err.message)
         ? err.message : 'replay');
     }
