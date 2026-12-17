@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../web/slide-steps.js', import.meta.url), 'utf8'), context);
-const { plan, moveFrame, dropBy } = context.TdomSlideSteps;
+const { plan, moveFrame, dropBy, copyFrame, addFrame, dropFrame } = context.TdomSlideSteps;
 const MAP = { pages: 5, frames: [{ index: 1, from: 1, to: 1, steps: 1 }, { index: 2, from: 2, to: 4, steps: 3 }, { index: 3, from: 5, to: 5, steps: 1 }] };
 const row = (steps, page) => ({ ...steps.get(page) });
 
@@ -123,4 +123,38 @@ c
 test('a drop in a gap beside the frame is no move; elsewhere it is the places between', () => {
   assert.deepEqual([0, 1, 2, 3, 4].map((gap) => dropBy(2, gap)), [-1, 0, 0, 1, 2]);
   assert.deepEqual([0, 1, 2].map((gap) => dropBy(1, gap)), [0, 0, 1]);
+});
+
+const shape = (edit) => Array.from(edit.frames, ({ index, was, from, to, fromLine, toLine }) => [index, was, from, to, fromLine, toLine]);
+
+test('a slide copied stands after itself, with its steps', () => {
+  const edit = copyFrame(TEXT, FRAMES, 2);
+  const out = applyEdit(TEXT, edit);
+  assert.equal(out.split(String.raw`\begin{frame}{Two}`).length, 3);
+  assert.ok(out.indexOf('\\section{S}') > out.lastIndexOf('{Two}'));
+  assert.equal(edit.pages, 6);
+  assert.deepEqual(shape(edit), [[1, 1, 1, 1, 3, 3], [2, 2, 2, 3, 5, 7], [3, null, 4, 5, 8, 10], [4, 3, 6, 6, 13, 15]]);
+});
+
+test('a slide added is an empty frame of one step after the one named', () => {
+  const edit = addFrame(TEXT, FRAMES, 1);
+  const out = applyEdit(TEXT, edit);
+  assert.ok(out.includes('\\titlepage\\end{frame}\n\\begin{frame}{}\n\n\\end{frame}\n% between'));
+  assert.equal(edit.pages, 5);
+  assert.deepEqual(shape(edit), [[1, 1, 1, 1, 3, 3], [2, null, 2, 2, 4, 6], [3, 2, 3, 4, 8, 10], [4, 3, 5, 5, 13, 15]]);
+});
+
+test('a slide taken out leaves the lines around it; the copy taken out again is the source', () => {
+  const edit = dropFrame(TEXT, FRAMES, 2);
+  const out = applyEdit(TEXT, edit);
+  assert.ok(!out.includes('{Two}'));
+  assert.ok(out.includes('% between one and two\n\n\\section{S}'));
+  assert.equal(edit.pages, 2);
+  assert.deepEqual(shape(edit), [[1, 1, 1, 1, 3, 3], [2, 3, 2, 2, 7, 9]]);
+  const copied = copyFrame(TEXT, FRAMES, 2);
+  assert.equal(applyEdit(applyEdit(TEXT, copied), dropFrame(applyEdit(TEXT, copied), copied.frames, 3)), TEXT);
+  assert.equal(dropFrame(TEXT, [FRAMES[0]], 1), null);
+  const shared = TEXT.replace(String.raw`\begin{frame}{Two}`, String.raw`x \begin{frame}{Two}`);
+  assert.equal(dropFrame(shared, FRAMES, 2), null);
+  assert.equal(copyFrame(shared, FRAMES, 2), null);
 });

@@ -130,11 +130,85 @@
     };
   }
 
+  // ---- a slide copied, added or taken out ----
+  // Like moveFrame: one replacement over whole lines of a frame that owns
+  // its lines, and the slide map the changed source will give (`was`: the
+  // frame's number before, null for a new one). The page count changes, so
+  // the map carries `pages` too.
+  const ownsLines = (lines, frame) => Number.isInteger(frame?.fromLine) && Number.isInteger(frame?.toLine) &&
+    frame.fromLine >= 1 && frame.toLine <= lines.length && frame.toLine >= frame.fromLine &&
+    /^\s*\\begin\s*\{frame\}/.test(lines[frame.fromLine - 1]) &&
+    /\\end\s*\{frame\}\s*(?:%.*)?\r?$/.test(lines[frame.toLine - 1]);
+  const remap = (order) => {
+    let page = 1;
+    let shift = 0;
+    const frames = order.map(({ frame, was, lines }, i) => {
+      const from = page;
+      page += frame.steps;
+      // (lines: a frame put in pushes the later ones down by its length, one taken out pulls them up)
+      const fromLine = lines ? lines.fromLine : frame.fromLine + shift;
+      if (lines) shift += lines.shift;
+      return { ...frame, index: i + 1, was, from, to: page - 1, fromLine, toLine: fromLine + frame.toLine - frame.fromLine };
+    });
+    return { frames, pages: page - 1 };
+  };
+  // The frame's last line and what follows it on new lines.
+  function after(text, frames, index, added, steps) {
+    const at = frames.findIndex((frame) => frame.index === index);
+    const lines = String(text).split('\n');
+    const frame = frames[at];
+    if (at < 0 || !ownsLines(lines, frame)) return null;
+    const last = lines[frame.toLine - 1];
+    const eol = last.endsWith('\r') ? '\r\n' : '\n';
+    const base = last.replace(/\r$/, '');
+    const fresh = { ...frame, steps, fromLine: frame.toLine + 1, toLine: frame.toLine + added.length };
+    const order = frames.map((f) => ({ frame: f, was: f.index }));
+    order.splice(at + 1, 0, { frame: fresh, was: null, lines: { fromLine: frame.toLine + 1, shift: added.length } });
+    return {
+      start: { line: frame.toLine, column: 1 },
+      end: { line: frame.toLine, column: base.length + 1 },
+      baseValue: base,
+      replacement: [base, ...added.map((line) => line.replace(/\r$/, ''))].join(eol),
+      ...remap(order),
+    };
+  }
+  function copyFrame(text, frames, index) {
+    const frame = frames.find((f) => f.index === index);
+    const lines = String(text).split('\n');
+    if (!frame || !ownsLines(lines, frame)) return null;
+    return after(text, frames, index, lines.slice(frame.fromLine - 1, frame.toLine), frame.steps);
+  }
+  // An empty slide after the frame, indented as the frame's opening line is.
+  function addFrame(text, frames, index) {
+    const frame = frames.find((f) => f.index === index);
+    const indent = /^\s*/.exec(String(text).split('\n')[(frame?.fromLine ?? 1) - 1] ?? '')[0];
+    return after(text, frames, index, [`${indent}\\begin{frame}{}`, indent, `${indent}\\end{frame}`], 1);
+  }
+  // The frame's lines go, with the line break after them (before them, for
+  // the text's last line). The only frame of a talk is not taken out.
+  function dropFrame(text, frames, index) {
+    const at = frames.findIndex((frame) => frame.index === index);
+    const lines = String(text).split('\n');
+    const frame = frames[at];
+    if (at < 0 || frames.length < 2 || !ownsLines(lines, frame)) return null;
+    const body = lines.slice(frame.fromLine - 1, frame.toLine).join('\n');
+    const count = frame.toLine - frame.fromLine + 1;
+    const order = frames.filter((f) => f !== frame).map((f) => ({ frame: f, was: f.index,
+      ...(f.fromLine > frame.toLine && { lines: { fromLine: f.fromLine - count, shift: 0 } }) }));
+    const range = frame.toLine < lines.length
+      ? { start: { line: frame.fromLine, column: 1 }, end: { line: frame.toLine + 1, column: 1 }, baseValue: `${body}\n` }
+      : frame.fromLine > 1
+        ? { start: { line: frame.fromLine - 1, column: lines[frame.fromLine - 2].length + 1 },
+          end: { line: frame.toLine, column: lines[frame.toLine - 1].length + 1 }, baseValue: `\n${body}` }
+        : null;
+    return range && { ...range, replacement: '', ...remap(order) };
+  }
+
   // How many places frame `index` moves when dropped in gap `gap` (0 = above
   // the first frame, n = below the last). 0: it already stands there.
   function dropBy(index, gap) {
     return gap < index - 1 ? gap - (index - 1) : gap > index ? gap - index : 0;
   }
 
-  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame, dropBy });
+  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame, dropBy, copyFrame, addFrame, dropFrame });
 })(typeof window === 'undefined' ? globalThis : window);

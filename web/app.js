@@ -5739,7 +5739,15 @@ function ensureShell(n) {
 let slideMap = null;
 let slideMapFor = null; // the canonical id asked for last
 const slideShown = new Map(); // frame -> the step shown in place of the last
+let slideMapAhead = null; // { map, shown, times } of a slide edit sent to the host (editSlide)
 function refreshSlideSteps() {
+  if (slideMapAhead && slideMapAhead.map.pages === pageDivs.size) {
+    slideMap = slideMapAhead.map;
+    slideShown.clear();
+    for (const [index, step] of slideMapAhead.shown) slideShown.set(index, step);
+    slideTimeOf = slideMapAhead.times;
+    slideMapAhead = null;
+  }
   const map = previewPolicy === 'shipping-exact' ? slideMap : null;
   window.TdomSlideSteps.apply(pagesEl, window.TdomSlideSteps.plan(map, pageDivs.size, slideShown));
   stampSlideTimes();
@@ -5789,6 +5797,7 @@ async function loadSlideMap() {
     if (slideMapFor !== id) return;
   }
   slideMap = map;
+  slideMapAhead = null;
   // (the times were by the frame numbers of the map before: read again for this one)
   slideTimeOf = new Map();
   refreshSlideSteps();
@@ -5866,6 +5875,16 @@ slidePresentButton.addEventListener('click', (ev) => {
   window.open(`/present#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
 });
 slideMoveBar.appendChild(slidePresentButton);
+// (a copy of the slide after it, an empty slide after it, the slide taken out:
+// each one replacement in the host's editor, undone there like any edit)
+for (const [op, label, title] of [['copyFrame', '⧉', '複製 / Duplicate'], ['addFrame', '＋', '後ろに空のスライドを追加 / New slide after'], ['dropFrame', '✕', 'このスライドを削除（エディタで元に戻せます） / Delete (undo in the editor)']]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.title = title;
+  button.dataset.op = op;
+  slideMoveBar.appendChild(button);
+}
 document.body.appendChild(slideMoveBar);
 let slideMoveSeq = 0;
 let slideMoveBusy = false;
@@ -5884,7 +5903,9 @@ function placeSlideMoveBar(page) {
   slideMoveBar.children[1].disabled = frame <= 1;
   slideMoveBar.children[2].disabled = frame >= frames.length;
   // (the right edge, under the step label: a slide's heading stands at its top left)
-  slideMoveBar.style.left = `${Math.round(rect.right - 112)}px`;
+  slideMoveBar.hidden = false;
+  slideMoveBar.querySelector('[data-op="dropFrame"]').disabled = frames.length < 2;
+  slideMoveBar.style.left = `${Math.round(rect.right - slideMoveBar.offsetWidth - 8)}px`;
   slideMoveBar.style.top = `${Math.round(Math.max(rect.top, bounds.top) + 30)}px`;
   slideMoveBar.hidden = false;
 }
@@ -5901,8 +5922,11 @@ slideMoveBar.addEventListener('mouseleave', (ev) => {
   if (!slideDrag && !(ev.relatedTarget instanceof Node && pagesEl.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
 });
 pagesEl.addEventListener('scroll', () => { if (!slideDrag) slideMoveBar.hidden = true; }, { passive: true });
-async function moveSlide(frame, by) {
-  if (!by || !frame || slideMoveBusy) return;
+const moveSlide = (frame, by) => (by ? editSlide(frame, (text, frames) => window.TdomSlideSteps.moveFrame(text, frames, frame, by)) : undefined);
+// `build(text, frames)` gives the one replacement and the map the changed
+// source will have (slide-steps.js moveFrame, copyFrame, addFrame, dropFrame).
+async function editSlide(frame, build) {
+  if (!frame || slideMoveBusy) return;
   slideMoveBusy = true;
   try {
     const res = await fetch('/slides/source', { cache: 'no-store' });
@@ -5910,7 +5934,7 @@ async function moveSlide(frame, by) {
     const doc = await res.json();
     // (the text fetched is the text on screen: same document, same revision)
     if (Number(doc.documentEpoch) !== documentReset.adoptedEpoch || Number(doc.srcRev) !== Number(appliedSrcRev)) return;
-    const edit = window.TdomSlideSteps.moveFrame(doc.text, doc.slides.frames, frame, by);
+    const edit = build(doc.text, doc.slides.frames);
     if (!edit) return;
     window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
       documentEpoch: documentReset.adoptedEpoch, action: 'edit',
@@ -5921,11 +5945,15 @@ async function moveSlide(frame, by) {
     // The map of the moved source, before its exact paper comes: a frame
     // keeps its steps, so the pages regroup as the moved slides will stand.
     // The map of the next canonical generation replaces it (loadSlideMap).
-    const shown = new Map(edit.frames.filter((f) => slideShown.has(f.was)).map((f) => [f.index, slideShown.get(f.was)]));
-    slideShown.clear();
-    for (const [index, step] of shown) slideShown.set(index, step);
-    slideTimeOf = new Map(edit.frames.filter((f) => slideTimeOf.has(f.was)).map((f) => [f.index, slideTimeOf.get(f.was)]));
-    slideMap = { ...doc.slides, frames: edit.frames.map(({ was, ...f }) => f) };
+    // Where the edit changes the count of pages (a slide copied, added,
+    // taken out), the paper on screen is the old one until its pages come:
+    // the old map stays with it, and the new one waits for a paper of its
+    // own count (refreshSlideSteps).
+    slideMapAhead = {
+      map: { ...doc.slides, pages: edit.pages ?? doc.slides.pages, frames: edit.frames.map(({ was, ...f }) => f) },
+      shown: new Map(edit.frames.filter((f) => slideShown.has(f.was)).map((f) => [f.index, slideShown.get(f.was)])),
+      times: new Map(edit.frames.filter((f) => slideTimeOf.has(f.was)).map((f) => [f.index, slideTimeOf.get(f.was)])),
+    };
     refreshSlideSteps();
     slideMoveBar.hidden = true;
   } catch { /* nothing moved */ } finally {
@@ -5933,8 +5961,10 @@ async function moveSlide(frame, by) {
   }
 }
 slideMoveBar.addEventListener('click', (ev) => {
-  const by = Number(ev.target instanceof Element ? ev.target.closest('button')?.dataset.by : NaN);
-  void moveSlide(Number(slideMoveBar.dataset.frame), by);
+  const button = ev.target instanceof Element ? ev.target.closest('button') : null;
+  const frame = Number(slideMoveBar.dataset.frame);
+  if (button?.dataset.by) void moveSlide(frame, Number(button.dataset.by));
+  else if (button?.dataset.op) void editSlide(frame, (text, frames) => window.TdomSlideSteps[button.dataset.op](text, frames, frame));
 });
 
 // Drag by the grip: a line shows the gap the slide would drop into (between
