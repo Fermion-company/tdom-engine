@@ -90,8 +90,6 @@
   button.primary { width: 34px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent-strong); }
   button.primary:hover { background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent) 18%); color: var(--accent-strong); }
   button.danger:hover { background: var(--danger-soft); color: var(--danger-text); }
-  #timer-toggle .pause, #timer-toggle[data-running] .play { display: none; }
-  #timer-toggle[data-running] .pause { display: block; }
   /* (a key as the host shows one: theme.css .zotero-keys kbd) */
   kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid var(--panel-border-strong); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--mono); text-align: center; color: var(--text-soft); }
 
@@ -105,42 +103,45 @@
   .paper .end { color: var(--text-soft); font-size: 15px; }
   .label { color: var(--text-soft); font-size: 12px; line-height: 16px; }
 
-  /* the presenter's own screen */
+  /* The presenter's own screen is laid out as the host's window is: a top
+     bar under a hairline, a narrow rail of tools at the left, the work in the
+     middle (the slide, its notes beneath), and a side column under its own
+     hairline (what comes next, then the time). */
   body.presenter #audience-only { display: none; }
-  #presenter { height: 100%; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px 16px; padding: 10px 16px 14px; }
-  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; }
+  #presenter { height: 100%; display: grid; grid-template-columns: 48px minmax(0, 1fr) minmax(260px, 30%); grid-template-rows: 44px minmax(0, 1fr); }
+  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 12px 0 16px; border-bottom: 1px solid var(--panel-border); }
   #bar .spacer { flex: 1; }
-  #place { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  #message { color: var(--text-soft); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .keys { display: flex; align-items: center; gap: 4px; color: var(--text-soft); font-size: 12px; white-space: nowrap; }
-  .keys kbd + span { margin-right: 8px; }
-  /* (narrower, the keys would push the button out of the row) */
-  @media (max-width: 800px) { .keys { display: none; } }
-  #now-col { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
+  #place { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #step { margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--panel-border); color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #step:empty { display: none; }
+  #message { margin-left: 12px; color: var(--text-soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 10px; border-right: 1px solid var(--panel-border); }
+  #rail button { width: 34px; height: 34px; }
+  #main { display: grid; grid-template-rows: minmax(0, 1.9fr) auto minmax(72px, 1fr); gap: 6px; min-width: 0; min-height: 0; padding: 20px 20px 16px; }
+  #main .label { margin-top: 10px; }
   #now { cursor: pointer; }
-  #side { display: grid; grid-template-rows: auto minmax(0, 0.9fr) auto minmax(0, 1fr); gap: 6px; min-height: 0; }
-  #next + .label { margin-top: 6px; }
-  /* the notes are read at arm's length: the host's panel, a reading size */
+  #side { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 16px 20px; border-left: 1px solid var(--panel-border); overflow: auto; }
+  #next { flex: none; aspect-ratio: 16 / 9.6; }
+  /* the notes: the host's settings card, a muted fill without an edge */
   #notes { background: var(--panel-muted); border-radius: var(--radius-md); padding: 14px 16px; overflow: auto; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
   #notes:empty::before { content: attr(data-empty); color: var(--text-soft); font-size: 13px; }
   #notes p { margin: 0 0 .7em; }
-  /* The time, to be read from a step away: the clock first and largest, the
-     slide's times beside it, the pace in the host's warning
-     and success colours, the controls and the hour at the end. */
-  #foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
-  #foot .spacer { flex: 1; }
-  .clock { display: flex; flex-direction: column; gap: 2px; }
-  #elapsed { font-size: 52px; font-weight: 600; letter-spacing: -0.01em; line-height: 1; font-variant-numeric: tabular-nums; }
+  /* the time: the clock first and largest with its controls on its line,
+     then each figure on a row of its own, name left and figure right */
+  .group { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--panel-border); }
+  .clock { display: flex; align-items: center; gap: 2px; }
+  .clock .spacer { flex: 1; }
+  .clock .primary { margin-right: 6px; }
+  #elapsed { font-size: 44px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.1; font-variant-numeric: tabular-nums; }
   #elapsed.paused { color: var(--text-soft); }
-  .times { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .times:has(#slide-time:empty):has(#slide-before:empty) { display: none; }
-  #pace { color: var(--text-soft); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row:has(> span:last-child:empty) { display: none; }
+  #pace { color: var(--text-soft); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
   #pace:empty { display: none; }
   #pace.behind { color: var(--warning-text); }
   #pace.ahead { color: var(--success-text); }
-  .controls { display: flex; align-items: center; gap: 2px; }
-  .controls .primary { margin-right: 6px; }
-  #wall { font-size: 20px; font-weight: 400; line-height: 1; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+  #timer-toggle .pause, #timer-toggle[data-running] .play { display: none; }
+  #timer-toggle[data-running] .pause { display: block; }
 
   /* the audience's screen: the slide and nothing else */
   body.audience { background: #000; cursor: none; }
@@ -173,41 +174,39 @@
 <div id="presenter">
   <div id="bar">
     <span id="place"></span>
+    <span id="step"></span>
     <span id="message"></span>
     <span class="spacer"></span>
-    <span class="keys"><kbd>→</kbd><span>次</span><kbd>←</kbd><span>前</span><kbd>↓</kbd><kbd>↑</kbd><span>スライド単位</span><kbd>Home</kbd><kbd>End</kbd><span>最初・最後</span><kbd>G</kbd><span>一覧</span></span>
-    <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）" aria-label="スライド一覧"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg></button>
-    <button id="open-audience" type="button" title="聴衆用の画面を開く（聴衆に見せる窓を開く（プロジェクター側へ移して全画面に））" aria-label="聴衆用の画面を開く"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg></button>
+    <button id="go-prev" type="button" title="前へ（←）　スライド単位は ↑　最初へは Home" aria-label="前へ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="go-next" type="button" title="次へ（→）　スライド単位は ↓　最後へは End" aria-label="次へ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
-  <div id="now-col">
-    <span class="label">いま</span>
+  <div id="rail">
+    <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）" aria-label="スライド一覧"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg></button>
+    <button id="open-audience" type="button" title="聴衆用の画面を開く（プロジェクター側へ移して F で全画面）" aria-label="聴衆用の画面を開く"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg></button>
+  </div>
+  <div id="main">
     <div class="paper" id="now" title="クリックで次へ"><img alt="" hidden><span class="end" hidden></span></div>
+    <span class="label">メモ</span>
+    <div id="notes" data-empty="このスライドに \note はありません"></div>
   </div>
   <div id="side">
     <span class="label" id="next-label">次</span>
     <div class="paper" id="next"><img alt="" hidden><span class="end" hidden>ここで終わり</span></div>
-    <span class="label">メモ（\note）</span>
-    <div id="notes" data-empty="このスライドに \note はありません"></div>
-  </div>
-  <div id="foot">
-    <div class="clock">
+    <div class="group">
       <span class="label">経過</span>
-      <span id="elapsed" class="paused" title="経過時間">0:00</span>
+      <div class="clock">
+        <span id="elapsed" class="paused" title="経過時間">0:00</span>
+        <span class="spacer"></span>
+        <button id="timer-toggle" class="primary" type="button" title="時計を動かす" aria-label="時計を動かす"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+        <button id="timer-reset" type="button" title="時計を 0 に戻す" aria-label="時計を 0 に戻す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+        <button id="times-clear" class="danger" type="button" title="時間の記録を消す（このスライド集について残してある、各スライドの時間の記録を消す）" aria-label="時間の記録を消す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg></button>
+      </div>
+      <div class="row" title="このスライドに入ってから"><span>このスライド</span><span id="slide-time"></span></div>
+      <div class="row" title="前のリハーサルでこのスライドにかけた時間"><span>前回</span><span id="slide-before"></span></div>
+      <span id="pace" title="前のリハーサルの同じ地点と比べた遅れ・進み"></span>
     </div>
-    <div class="times">
-      <span id="slide-time" title="このスライドに入ってから"></span>
-      <span id="slide-before" title="前のリハーサルでこのスライドにかけた時間"></span>
-    </div>
-    <span id="pace" title="前のリハーサルの同じ地点と比べた遅れ・進み"></span>
-    <span class="spacer"></span>
-    <div class="controls">
-      <button id="timer-toggle" class="primary" type="button" title="時計を動かす" aria-label="時計を動かす"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
-      <button id="timer-reset" type="button" title="時計を 0 に戻す" aria-label="時計を 0 に戻す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-      <button id="times-clear" class="danger" type="button" title="時間の記録を消す（このスライド集について残してある、各スライドの時間の記録を消す）" aria-label="時間の記録を消す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg></button>
-    </div>
-    <div class="clock">
-      <span class="label">時刻</span>
-      <span id="wall"></span>
+    <div class="group">
+      <div class="row"><span>時刻</span><span id="wall"></span></div>
     </div>
   </div>
 </div>

@@ -130,9 +130,9 @@
     const label = timer.since === null ? (timer.ran ? '時計を再開する' : '時計を動かす') : '時計を止める';
     toggle.toggleAttribute('data-running', timer.since !== null);
     if (toggle.title !== label) { toggle.title = label; toggle.setAttribute('aria-label', label); }
-    $('slide-time').textContent = timer.slideSince === null ? '' : `このスライド ${core.clock(performance.now() - timer.slideSince)}`;
+    $('slide-time').textContent = timer.slideSince === null ? '' : core.clock(performance.now() - timer.slideSince);
     const earlier = before.get(keys.get(pos.frame));
-    $('slide-before').textContent = earlier === undefined ? '' : `前回 ${core.clock(earlier)}`;
+    $('slide-before').textContent = earlier === undefined ? '' : core.clock(earlier);
     // Against the run before, at the same point of the talk. Shown from a
     // second's difference: under that the two runs are level.
     const pace = timer.since === null ? null
@@ -200,7 +200,8 @@
     show($('next'), after ? core.pageOf(map, after) : null);
     $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次（次のスライド）';
     const frame = map.frames.find((f) => f.index === pos.frame);
-    $('place').textContent = `スライド ${pos.frame} / ${map.frames.length}` + (frame.steps > 1 ? `　${pos.step} / ${frame.steps} 手目` : '');
+    $('place').textContent = `スライド ${pos.frame} / ${map.frames.length}`;
+    $('step').textContent = frame.steps > 1 ? `${pos.step} / ${frame.steps} 手目` : '';
     const notes = $('notes');
     notes.textContent = '';
     for (const note of notesOf.get(pos.frame) ?? []) {
@@ -303,6 +304,8 @@
     channel?.postMessage({ type: 'hello' });
   } else {
     $('now').addEventListener('click', () => step('next'));
+    $('go-prev').addEventListener('click', (ev) => { ev.currentTarget.blur(); step('prev'); });
+    $('go-next').addEventListener('click', (ev) => { ev.currentTarget.blur(); step('next'); });
     $('open-overview').addEventListener('click', (ev) => { ev.currentTarget.blur(); setOverview(true); });
     $('overview-grid').addEventListener('click', (ev) => {
       const tile = ev.target instanceof Element ? ev.target.closest('button[data-frame]') : null;
