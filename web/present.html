@@ -4,47 +4,141 @@
 <meta charset="utf-8">
 <title>発表 — tdom</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  // The host's theme: the viewer that opens this window passes the one the
+  // host gave it (?theme=, app.js); opened on its own, the system's. Set
+  // before the first paint. The audience's screen is black either way.
+  (() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('view') === 'audience') return;
+    const given = params.get('theme');
+    const system = window.matchMedia('(prefers-color-scheme: light)');
+    const apply = () => { document.documentElement.dataset.theme = given === 'light' || given === 'dark' ? given : system.matches ? 'light' : 'dark'; };
+    apply();
+    if (given !== 'light' && given !== 'dark') system.addEventListener('change', apply);
+  })();
+</script>
 <style>
-  :root { color-scheme: dark; --bg: #14181f; --panel: #1c2129; --line: #2c333f; --text: #e8ebf0; --dim: #97a0af; --accent: #6f9be8; }
+  /* A TeX64 window: each value copies the token of the same name in the
+     host's theme.css, dark (`:root`) and light (`:root[data-theme="light"]`). */
+  :root {
+    color-scheme: dark;
+    --bg: #141413;
+    --panel: #1C1C1B;
+    --panel-muted: #181817;
+    --panel-border: #2B2B29;
+    --panel-border-strong: #363634;
+    --control-bg: rgba(250, 249, 245, 0.05);
+    --text: #E9E7E0;
+    --text-soft: #A9A79F;
+    --accent: #1F7F79;
+    --accent-hover: #1C7570;
+    --focus-ring: rgba(127, 211, 220, 0.45);
+    --warning-soft: rgba(210, 153, 34, 0.15);
+    --warning-text: #E3B341;
+    --danger-faint: rgba(248, 81, 73, 0.05);
+    --danger-border: rgba(248, 81, 73, 0.4);
+    --danger-text: #FF7B72;
+    --success-soft: rgba(39, 201, 72, 0.15);
+    --success-text: #6fdca5;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    --mono: "SF Mono", Menlo, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #FFFFFF;
+    --panel: #FFFFFF;
+    --panel-muted: #F6F6F4;
+    --panel-border: #E6E5E1;
+    --panel-border-strong: #D3D2CC;
+    --control-bg: rgba(20, 20, 19, 0.05);
+    --text: #141413;
+    --text-soft: #5E5D59;
+    --accent: #1A7A75;
+    --accent-hover: #176B66;
+    --focus-ring: rgba(30, 138, 132, 0.4);
+    --warning-soft: rgba(217, 119, 6, 0.12);
+    --warning-text: #92400E;
+    --danger-faint: rgba(220, 38, 38, 0.05);
+    --danger-border: rgba(220, 38, 38, 0.28);
+    --danger-text: #B91C1C;
+    --success-soft: rgba(22, 163, 74, 0.1);
+    --success-text: #15803D;
+  }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Hiragino Sans", sans-serif; overflow: hidden; }
-  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 11px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  .paper { position: relative; background: #000; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
-  .paper img { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); letter-spacing: 0.01em; overflow: hidden; }
+  :focus:not(:focus-visible) { outline: none; }
+
+  /* the host's dialog button (theme.css .tool-button, .is-primary, .is-danger) */
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--panel-border-strong); border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+  button:hover { background: var(--control-bg); }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  button svg { flex: none; width: 16px; height: 16px; }
+  button.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.danger { border-color: var(--danger-border); color: var(--danger-text); }
+  button.danger:hover { background: var(--danger-faint); }
+  /* (a key as the host shows one: theme.css .zotero-keys kbd) */
+  kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid var(--panel-border-strong); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--mono); text-align: center; color: var(--text-soft); }
+
+  /* a slide: the host viewer's page (pdf-viewer.css .page radius) in a well */
+  .paper { position: relative; background: var(--panel-muted); border: 1px solid var(--panel-border); border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
+  /* (beamer paints its own background canvas: the well shows around the slide only) */
+  .paper img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .paper img[hidden] { display: none; }
-  .paper .end { color: var(--dim); font-size: 15px; }
-  .label { color: var(--dim); font-size: 12px; letter-spacing: .04em; }
+  .paper .end { color: var(--text-soft); font-size: 15px; }
+  .label { color: var(--text-soft); font-size: 12px; line-height: 16px; }
 
   /* the presenter's own screen */
   body.presenter #audience-only { display: none; }
-  #presenter { height: 100%; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px 16px; padding: 14px 16px; }
-  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+  #presenter { height: 100%; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px 16px; padding: 10px 16px 14px; }
+  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; }
   #bar .spacer { flex: 1; }
-  #place { font-variant-numeric: tabular-nums; }
+  #place { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #message { color: var(--text-soft); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .keys { display: flex; align-items: center; gap: 4px; color: var(--text-soft); font-size: 12px; white-space: nowrap; }
+  .keys kbd + span { margin-right: 8px; }
+  /* (narrower, the keys would push the button out of the row) */
+  @media (max-width: 800px) { .keys { display: none; } }
   #now-col { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
   #now { cursor: pointer; }
   #side { display: grid; grid-template-rows: auto minmax(0, 0.9fr) auto minmax(0, 1fr); gap: 6px; min-height: 0; }
-  #notes { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow: auto; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
-  #notes:empty::before { content: attr(data-empty); color: var(--dim); font-size: 13px; }
+  #next + .label { margin-top: 6px; }
+  /* the notes are read at arm's length: the host's panel, a reading size */
+  #notes { background: var(--panel); border: 1px solid var(--panel-border); border-radius: var(--radius-md); padding: 12px 14px; overflow: auto; white-space: pre-wrap; font-size: 17px; line-height: 1.7; }
+  #notes:empty::before { content: attr(data-empty); color: var(--text-soft); font-size: 13px; }
   #notes p { margin: 0 0 .7em; }
-  #foot { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 22px; }
-  #elapsed { font-size: 44px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
-  #elapsed.paused { color: var(--dim); }
-  #pace { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  #pace.behind { color: #f0b35a; }
-  #pace.ahead { color: #7fd1a1; }
-  #slide-time, #slide-before, #wall { font-size: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  /* The time, to be read from a step away: the clock first and largest, the
+     slide's times beside it, the pace as a tinted chip in the host's warning
+     and success colours, the controls and the hour at the end. */
+  #foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
   #foot .spacer { flex: 1; }
-  #message { color: var(--dim); }
+  .clock { display: flex; flex-direction: column; gap: 2px; }
+  #elapsed { font-size: 64px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+  #elapsed.paused { color: var(--text-soft); }
+  .times { display: flex; flex-direction: column; gap: 2px; font-size: 17px; color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .times:has(#slide-time:empty):has(#slide-before:empty) { display: none; }
+  #pace { padding: 6px 12px; border-radius: var(--radius-sm); background: var(--control-bg); color: var(--text-soft); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #pace:empty { display: none; }
+  #pace.behind { background: var(--warning-soft); color: var(--warning-text); }
+  #pace.ahead { background: var(--success-soft); color: var(--success-text); }
+  .controls { display: flex; align-items: center; gap: 8px; }
+  /* (wide enough for its longest word, 一時停止: the row does not shift as it changes) */
+  #timer-toggle { min-width: calc(4em + 30px); }
+  .controls .danger { margin-left: 8px; }
+  #wall { font-size: 28px; font-weight: 500; line-height: 1; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 
   /* the audience's screen: the slide and nothing else */
   body.audience { background: #000; cursor: none; }
   body.audience #presenter { display: none; }
-  body.audience #audience-only { height: 100%; border-radius: 0; }
+  body.audience #audience-only { height: 100%; border: 0; border-radius: 0; background: #000; }
   body.audience #audience-only img { background: #000; }
-  body.audience #audience-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); color: #9aa3b2; background: rgba(20, 24, 31, .8); padding: 5px 12px; border-radius: 7px; font-size: 13px; transition: opacity .4s; }
+  body.audience #audience-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; color: #A9A79F; background: #1F1E1D; border: 1px solid #363634; padding: 6px 12px; border-radius: 8px; font: 13px/18px var(--ui); white-space: nowrap; transition: opacity .4s; }
+  body.audience #audience-hint kbd { border-color: #363634; color: #A9A79F; }
+  body.audience #audience-hint kbd + span { margin-right: 8px; }
   body.audience #audience-hint.gone { opacity: 0; pointer-events: none; }
   body.presenter #audience-hint { display: none; }
 </style>
@@ -55,7 +149,8 @@
     <span id="place"></span>
     <span id="message"></span>
     <span class="spacer"></span>
-    <button id="open-audience" type="button" title="聴衆に見せる窓を開く（プロジェクター側へ移して全画面に）">聴衆用の画面を開く</button>
+    <span class="keys"><kbd>→</kbd><span>次</span><kbd>←</kbd><span>前</span><kbd>↓</kbd><kbd>↑</kbd><span>スライド単位</span><kbd>Home</kbd><kbd>End</kbd><span>最初・最後</span></span>
+    <button id="open-audience" type="button" title="聴衆に見せる窓を開く（プロジェクター側へ移して全画面に）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg><span>聴衆用の画面を開く</span></button>
   </div>
   <div id="now-col">
     <span class="label">いま</span>
@@ -68,20 +163,29 @@
     <div id="notes" data-empty="このスライドに \note はありません"></div>
   </div>
   <div id="foot">
-    <span id="elapsed" class="paused" title="経過時間">0:00</span>
-    <span id="slide-time" title="このスライドに入ってから"></span>
-    <span id="slide-before" title="前のリハーサルでこのスライドにかけた時間"></span>
+    <div class="clock">
+      <span class="label">経過</span>
+      <span id="elapsed" class="paused" title="経過時間">0:00</span>
+    </div>
+    <div class="times">
+      <span id="slide-time" title="このスライドに入ってから"></span>
+      <span id="slide-before" title="前のリハーサルでこのスライドにかけた時間"></span>
+    </div>
     <span id="pace" title="前のリハーサルの同じ地点と比べた遅れ・進み"></span>
-    <button id="timer-toggle" type="button">開始</button>
-    <button id="timer-reset" type="button">0 に戻す</button>
-    <button id="times-clear" type="button" title="このスライド集について残してある、各スライドの時間の記録を消す">時間の記録を消す</button>
     <span class="spacer"></span>
-    <span class="label">→ 次　← 前　↓ ↑ スライド単位　Home / End</span>
-    <span id="wall"></span>
+    <div class="controls">
+      <button id="timer-toggle" class="primary" type="button">開始</button>
+      <button id="timer-reset" type="button">0 に戻す</button>
+      <button id="times-clear" class="danger" type="button" title="このスライド集について残してある、各スライドの時間の記録を消す">時間の記録を消す</button>
+    </div>
+    <div class="clock">
+      <span class="label">時刻</span>
+      <span id="wall"></span>
+    </div>
   </div>
 </div>
 <div class="paper" id="audience-only"><img alt="" hidden><span class="end" hidden></span></div>
-<div id="audience-hint">F で全画面　→ ← で送り戻し</div>
+<div id="audience-hint"><kbd>F</kbd><span>で全画面</span><kbd>→</kbd><kbd>←</kbd><span>で送り戻し</span></div>
 <script src="/present-core.js"></script>
 <script src="/present.js"></script>
 </body>
