@@ -23,6 +23,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { CheckpointEngine } from './engine/checkpoint/engine-v3.js';
 import { scoreReverseText } from './engine/checkpoint/jump-sync.js';
+import { readRehearsalTimes, writeRehearsalTimes } from './engine/checkpoint/rehearsal-times.js';
 import { documentBounds, segmentBody } from './engine/segmenter.js';
 import { SourceStore } from './engine/source-store.js';
 import { editPageRenderIds } from './engine/checkpoint/update-helpers.js';
@@ -2404,11 +2405,24 @@ engine.onShipWave = (info) => {
 const presentClients = new Set();
 // The time a rehearsal spent on each slide (web/present.js), kept under the
 // slide's key (present-core.js frameKeys) for the viewer to show on the
-// slides. Of the document that is open; in memory only.
-let slideTimings = { epoch: null, slides: new Map() };
+// slides. Of the document that is open, kept with its project
+// (engine/checkpoint/rehearsal-times.js).
+let slideTimings = { epoch: null, file: null, slides: new Map() };
+// (the engine's own sample is no project: its times stay in memory)
+const rehearsalProject = () => (activeProject.overlayDir ? activeProject.docDir : null);
 function currentSlideTimings() {
-  if (slideTimings.epoch !== documentEpoch) slideTimings = { epoch: documentEpoch, slides: new Map() };
+  if (slideTimings.epoch !== documentEpoch || slideTimings.file !== activeProject.filePath) {
+    const project = rehearsalProject();
+    slideTimings = { epoch: documentEpoch, file: activeProject.filePath,
+      slides: project ? readRehearsalTimes(project, activeProject.filePath) : new Map() };
+  }
   return slideTimings;
+}
+function keepSlideTimings(timings) {
+  const project = rehearsalProject();
+  if (!project) return;
+  try { writeRehearsalTimes(project, timings.file, timings.slides); }
+  catch (error) { console.warn(`[tdom] rehearsal times not written: ${error.message}`); }
 }
 function tellPresenters(wave) {
   if (!presentClients.size || wave.partial || wave.overtaken || !Array.isArray(wave.pages)) return;
@@ -4587,6 +4601,7 @@ const server = http.createServer(async (req, res) => {
           if (typeof slide?.key === 'string' && slide.key && Number.isFinite(slide.ms) && slide.ms >= 0) timings.slides.set(slide.key, Math.round(slide.ms));
         }
       }
+      keepSlideTimings(timings);
       broadcast({ kind: 'present-timings' });
       return json(res, { ok: true, slides: timings.slides.size });
     }

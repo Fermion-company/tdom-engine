@@ -235,6 +235,15 @@
     $('timer-toggle').addEventListener('click', () => { if (timer.since === null) startTimer(); else pauseTimer(); tick(); });
     $('timer-reset').addEventListener('click', () => { pauseTimer(); timer.ran = 0; timer.slideSince = null; spent.clear(); tick(); });
     window.addEventListener('pagehide', () => { account(); sendTimings(); });
+    $('times-clear').addEventListener('click', () => {
+      if (!window.confirm('各スライドの時間の記録をすべて消します。元には戻せません。')) return;
+      pauseTimer();
+      spent.clear();
+      before.clear();
+      unsent = false;
+      void fetch('/present/timings', { method: 'DELETE' }).catch(() => {});
+      tick();
+    });
     fetch('/present/timings', { cache: 'no-store' }).then((res) => res.json()).then((doc) => {
       for (const slide of doc.slides ?? []) before.set(slide.key, slide.ms);
     }).catch(() => {});
