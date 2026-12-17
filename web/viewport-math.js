@@ -16,8 +16,22 @@
     top: scrollTop + pageRect.top + anchor.yRatio * pageRect.height - anchor.clientY,
   });
 
+  // Intersection notifications and the host's viewport snapshot can straddle
+  // a scroll. `required`: the sheets taken to be in view, [number, element]
+  // in order; they are the viewport's when they are consecutive and neither
+  // neighbour reaches into it.
+  const sheetsCoverViewport = (required, viewport, pages) => {
+    if (!required.length) return false;
+    const first = required[0][0], last = required[required.length - 1][0];
+    if (last - first + 1 !== required.length) return false;
+    const before = pages.get(first - 1), after = pages.get(last + 1);
+    return !(before && before.getBoundingClientRect().bottom > viewport.top ||
+      after && after.getBoundingClientRect().top < viewport.bottom);
+  };
+
   root.TdomViewportMath = Object.freeze({
     capturePageAnchor,
     calculateAnchoredScroll,
+    sheetsCoverViewport,
   });
 })(globalThis);

@@ -208,7 +208,7 @@ export class ReopenPaper {
     if (this.closed || this.seq !== seq) return null;
     const then = this.textOf(file);
     if (typeof then !== 'string') return null;
-    const changes = changedLines(then, text, budget / 4, !!this.saved, file > 0);
+    const changes = changedLines(then, text, budget / 4, file > 0);
     trace?.('lines', { file, changed: changes?.length ?? null });
     if (!changes) return null;
     if (!changes.length) return [];
@@ -226,23 +226,16 @@ export class ReopenPaper {
       if (!byPage.has(n)) byPage.set(n, []);
       byPage.get(n).push(edit);
     }
-    if (this.saved && byPage.size !== 1) return null;
-    const patches = [];
-    let remaining = Math.floor(budget / 16) - 4;
-    for (const [page, edits] of [...byPage].sort(([a], [b]) => a - b)) {
-      const entry = await this.page(page);
-      if (!entry || this.seq !== seq || this.closed) return null;
-      const rows = await typeset({ page, saved: this.saved, replay: this.replay, size: this.papers[page - 1], entry, edits, sheets, budget,
-        signal: this.signal, current: () => !this.closed && this.seq === seq });
-      if (this.closed || this.seq !== seq) return null;
-      if (!rows) return null;
-      // An upstream line break invalidates every downstream Build anchor.
-      if (patches.length + 1 < byPage.size && rows.some(row => row.delta)) return null;
-      const patch = { page, rows };
-      remaining -= JSON.stringify(patch).length * 2 + (patches.length ? 2 : 0);
-      if (remaining < 0) return null;
-      patches.push(patch);
-    }
-    return patches;
+    // (one page: a line that breaks differently moves every anchor after it)
+    if (byPage.size !== 1) return null;
+    const [[page, edits]] = byPage;
+    const entry = await this.page(page);
+    if (!entry || this.seq !== seq || this.closed) return null;
+    const rows = await typeset({ page, saved: this.saved, replay: this.replay, size: this.papers[page - 1], entry, edits, sheets, budget,
+      signal: this.signal, current: () => !this.closed && this.seq === seq });
+    if (!rows || this.closed || this.seq !== seq) return null;
+    const patch = { page, rows };
+    if (JSON.stringify(patch).length * 2 > Math.floor(budget / 16) - 4) return null;
+    return [patch];
   }
 }

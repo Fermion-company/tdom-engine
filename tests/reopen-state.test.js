@@ -184,18 +184,17 @@ test('the keeper saves once it is quiet, once per paper, and looks again while t
   assert.deepEqual(saves, [1, 2]);
 });
 
-test('local formatting requires a saved prefix. Ref changes and incomplete commands still wait', () => {
-  const edit = (s, saved = true) => changedLines(source, source.replace('Hello', s), 65536, saved);
-  assert.equal(edit('\\textbf{new}', false), null);
+test('local formatting is taken in a line of plain text. Ref changes and incomplete commands still wait', () => {
+  const edit = s => changedLines(source, source.replace('Hello', s), 65536);
   assert.equal(edit('\\textbf{new}').length, 1);
   assert.equal(edit('\\emph{word}').length, 1);
   for (const s of ['\\textbf{', '\\label{z}', '\\input{z}', '\\textbf{\\input{a}}', '$a$', 'x\n\ny']) assert.equal(edit(s), null);
-  assert.equal(changedLines(source, source.replace('fig:a', 'fig:b'), 65536, true), null);
+  assert.equal(changedLines(source, source.replace('fig:a', 'fig:b'), 65536), null);
 });
 
 test('without a kept record the paper is never loaded and no paragraph job starts', async () => {
   let loaded = 0;
-  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: source,
+  const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: source,
     read: async () => null, load: async () => { loaded++; }, publish() {} });
   try {
     assert.equal(await session.receive({ stream: 'demo', seq: 0, source, proof: { pdf: 'x' } }), true);
@@ -212,7 +211,7 @@ test('the session works on the kept paper only while the host has that very PDF 
     pdf: { filePath: '/k/paper.pdf', sha256: 'kept-pdf' }, synctex: { filePath: '/k/paper.synctex.gz', sha256: 't' }, dir: '/k', jobs: [{}] };
   const open = async (proof, record = saved) => {
     let shown = null, surface;
-    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: source,
+    const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: source,
       read: async () => record, publish() {},
       load: async (work, file, proof) => { shown = proof; return { source, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }; } });
     try {
@@ -239,7 +238,7 @@ test('the caret is led to in the record\'s text, wherever the typing since has m
   const then = 'aaaa\n\nbbbb\n\ncccc';
   const led = [];
   const open = async (now, caret, early = false) => {
-    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: now,
+    const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: now,
       read: async () => ({ env: { tool: TOOL }, files: [{ text: then }], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
       publish() {}, ahead: async request => { led.push(request.offset); },
       load: async () => ({ source: then, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }) });
@@ -255,7 +254,7 @@ test('the caret is led to in the record\'s text, wherever the typing since has m
   assert.equal(await open(then, 7), 7, 'the same text');
   assert.equal(await open(then, 7, true), 7, 'a caret that came before the paper was read');
   {
-    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: then,
+    const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: then,
       read: async () => ({ env: { tool: TOOL }, files: [{ text: then }], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
       publish() {}, ahead: async request => { led.push(request.offset); },
       load: async () => ({ source: then, papers: [{ w: 1, h: 1 }], close() {}, patchesFor: async () => [] }) });
@@ -506,7 +505,7 @@ test('a text typed in a file the root reads is asked of that file, and only what
   const chapter = '/p/ch1.tex', style = '/p/own.sty';
   const open = (overlaid = []) => {
     const asked = [];
-    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p',
+    const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p',
       overlaid, publish() {}, ahead: async request => { asked.push(['ahead', request.file, request.offset]); },
       read: async () => ({ env: { tool: TOOL }, files: [{ path: 'main.tex', text: root }, { path: chapter, text: then, sync: '/w/overlay/ch1.tex' }],
         inputs: [['own.sty', 'h', 1, 1]], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
@@ -589,7 +588,7 @@ test('a file the record does not know is owed what is typed in it when a text re
   const chapter = 'one one\n\ntwo two\n';
   const open = ({ cwd = '/p', root = then, files = [{ path: 'main.tex', text: then }, { path: 'ch1.tex', text: chapter }] } = {}) => {
     const asked = [];
-    const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: path.join(cwd, 'main.tex'), cwd,
+    const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: root, file: path.join(cwd, 'main.tex'), cwd,
       publish() {}, read: async () => ({ env: { tool: TOOL }, files, inputs: [], paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
       load: async (work, file, proof) => ({ source: proof.source, others: proof.others, papers: [{ w: 1, h: 1 }], close() {},
         textOf(n) { return n ? this.others[n - 1].text : this.source; },
@@ -686,7 +685,7 @@ test('a parked child costs the machine what a Windows clone is charged, when tha
 });
 
 test('a file is the document\'s when a text reads it by name, whatever the command and however the name is kept', async () => {
-  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 1, rev: 1, file: '/p/main.tex', cwd: '/p', publish() {} });
+  const session = new ReopenSession({ stream: 'demo', epoch: 1, rev: 1, file: '/p/main.tex', cwd: '/p', publish() {} });
   const reads = (text, file = '/p/parts/ch2.tex') => { session.source = text; return session.reads(file); };
   for (const line of ['\\input{ch2}', '\\input{parts/ch2}', '\\input{./parts/ch2.tex}', '\\include{ch2}', '\\includeonly{ch1,ch2}',
     '\\includeonly{ch1, ch2 ,ch3}', '\\subfile{parts/ch2}', '\\import{parts/}{ch2}', '\\subimport{parts/}{ch2.tex}', 'a \\input{ch1} b \\input{ch2} c']) {
@@ -714,7 +713,7 @@ test('a file is the document\'s when a text reads it by name, whatever the comma
 test('a file that was none of the document\'s is one of them once a text typed in reads it', async () => {
   const root = '\\begin{document}\n\\input{ch1}\n\\end{document}\n';
   const chapter = 'one one\n\ntwo two\n';
-  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p', publish() {},
+  const session = new ReopenSession({ stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p', publish() {},
     read: async () => ({ env: { tool: TOOL }, files: [{ path: 'main.tex', text: root }, { path: 'ch1.tex', text: chapter }], inputs: [],
       paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
     load: async (work, file, proof) => ({ source: proof.source, others: proof.others, papers: [{ w: 1, h: 1 }], close() {},

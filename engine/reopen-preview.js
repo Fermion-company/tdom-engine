@@ -20,7 +20,7 @@ function localEdit(line, now, start, end) {
 }
 
 // `whole`: the text is a file the root reads inside its body, all of it body.
-export function changedLines(before, after, limit, saved = false, whole = false) {
+export function changedLines(before, after, limit, whole = false) {
   let remaining = limit;
   if (before === after) return [];
   const { body, hasBegin } = whole ? { body: { start: 0, end: before.length }, hasBegin: true } : documentBounds(before);
@@ -39,7 +39,7 @@ export function changedLines(before, after, limit, saved = false, whole = false)
       if (remaining < 0) return null;
       const [start, n, insert] = textSplice(line, now);
       if (offset + start < body.start || offset + start + n > body.end ||
-          !line.trim() || (saved ? !localEdit(line, now, start, start + n) : special.test(insert) || special.test(line.slice(start, start + n))) ||
+          !line.trim() || !localEdit(line, now, start, start + n) ||
           /[$%]|\\(?:footnote|section|chapter|begin|end|[()[\]])/.test(line) ||
           /\\[a-zA-Z@]*$/.test(line.slice(0, start)) ||
           edits.length >= Math.sqrt(limit) / 128 || line.length + now.length > Math.sqrt(limit) * 4) return null;
@@ -106,57 +106,6 @@ export function printedRows(tsv) {
     row.push({ x: +x, y: +y, width: +width, height: +height, text });
   }
   return rows;
-}
-
-// Match a whole printed row, left to right, just once. Do not try
-// every suffix of repeated words against every suffix of the source.
-function findSpan(rows, { line, start, end, insert, before, offset, baseline, anchorX }) {
-  let best;
-  for (const row of rows) {
-    if (!row.length) continue;
-    const first = row[0], last = row.at(-1);
-    if (baseline != null && !(first.y <= baseline && baseline <= first.y + first.height)) continue;
-    // The first SyncTeX mark may sit in the preceding interword space.
-    // It cannot be in another column, even if the baseline agrees.
-    if (anchorX != null && (!Number.isFinite(anchorX) ||
-        anchorX < first.x - first.height || anchorX > last.x + last.width + last.height)) continue;
-    const pos = line.indexOf(first.text);
-    if (pos < 0 || pos > start) continue;
-    let at = pos, top = first.y, bottom = top + first.height, right = first.x;
-    for (const word of row) {
-      while (line[at] === ' ') at++;
-      if (word.x < right - 0.5 || !line.startsWith(word.text, at) || special.test(word.text)) {
-        at = -1;
-        break;
-      }
-      at += word.text.length;
-      top = Math.min(top, word.y);
-      bottom = Math.max(bottom, word.y + word.height);
-      right = word.x + word.width;
-    }
-    if (at < end) continue;
-    const literal = line.slice(pos, at);
-    const book = before ?? line;
-    if (best || book.indexOf(literal) !== (offset ?? 0) + pos ||
-        book.indexOf(literal, (offset ?? 0) + pos + 1) !== -1) return null;
-    best = { x: first.x, y: top, width: last.x + last.width - first.x, height: bottom - top,
-      text: line.slice(pos, start) + insert + line.slice(end, at) };
-  }
-  return best ?? null;
-}
-
-export function matchRows(tsv, changes) {
-  if (!changes) return null;
-  const rows = printedRows(tsv);
-  if (!rows) return null;
-  const patches = [];
-  for (const change of changes) {
-    const box = findSpan(rows, change);
-    if (!box || patches.some(p => p.x < box.x + box.width && box.x < p.x + p.width &&
-        p.y < box.y + box.height && box.y < p.y + p.height)) return null;
-    patches.push(box);
-  }
-  return patches;
 }
 
 // What `then` (the text the kept paper shows) reads with the lines typed in

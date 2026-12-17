@@ -5,11 +5,13 @@ import { OpenRequestCache } from '../engine/open-request-cache.js';
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+// (the kept paper shows a text none of these type: every text sent differs from it)
 function preview() {
   const events = [], jobs = [];
-  const paper = { papers: [{ w: 600, h: 800 }], pageCount: 1, close() { this.closed = true; },
+  const paper = { source: 'paper', papers: [{ w: 600, h: 800 }], pageCount: 1, close() { this.closed = true; },
     patchesFor(source, seq) { return new Promise(resolve => jobs.push({ source, seq, resolve })); } };
-  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, publish: event => events.push(event), load: async () => paper });
+  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, publish: event => events.push(event) });
+  session.prepare = async () => paper;
   const send = (seq, source, stream = 'a') => session.receive({ stream, seq, source });
   return { session, paper, events, jobs, send };
 }
@@ -40,7 +42,7 @@ test('coalesce the latest text without accepting or editing the authoritative st
   assert.equal(jobs[1].source, 'base12');
   jobs[1].resolve(['new']);
   await turn();
-  assert.deepEqual(events.filter(e => e.sheet.patches).map(e => e.sheet.seq), [2]);
+  assert.deepEqual(events.filter(e => e.surface?.patch).map(e => e.surface.seq), [2]);
   session.close();
 });
 
@@ -54,7 +56,7 @@ test('handoff is finite and cannot be extended by unrelated background work', as
   jobs[0].resolve(['late']);
   await turn();
   assert.equal(paper.closed, true);
-  assert.equal(session.sheet(), null);
+  assert.equal(session.surface(), null);
   assert.equal(events.filter(e => e.kind === 'reopen-end').length, 1);
   assert.equal(await send(1, 'late'), false);
 });
@@ -65,9 +67,9 @@ test('child input invalidates the entire mirror and late pixels cannot restore i
   assert.equal(await send(1, null), false);
   jobs[0].resolve(['old']);
   await turn();
-  assert.equal(session.sheet(), null);
+  assert.equal(session.surface(), null);
   assert.equal(events.at(-1).kind, 'reopen-end');
-  assert.equal(events.at(-2).sheet.patches, null);
+  assert.deepEqual([events.at(-2).surface.seq, events.at(-2).surface.pending, events.at(-2).surface.patch], [1, false, undefined]);
 });
 
 test('viewer errors cannot reject a completed open or delay the next document', async () => {
@@ -89,7 +91,7 @@ test('a sealed prefix cannot complete an outstanding two-edit handoff', async ()
   session.seal(2);
   session.close();
   assert.equal(events.at(-1).kind, 'reopen-end');
-  assert.equal(session.sheet(), null);
+  assert.equal(session.surface(), null);
 });
 
 test('a cancelled mirror releases its images but keeps the prefix guard until the undo', async () => {
@@ -116,7 +118,7 @@ test('compact spans refer to the immutable opening snapshot, not the previous ed
   await send(2, { start: 2, end: 3, text: 'Y' });
   assert.equal(session.source, 'abYdef');
   assert.equal(await send(3, { start: 2, end: 8, text: 'Z' }), false);
-  assert.equal(session.sheet(), null);
+  assert.equal(session.surface(), null);
 });
 
 test('expiry during a long open does not invent an unacknowledgeable stream edit', async t => {
@@ -125,9 +127,8 @@ test('expiry during a long open does not invent an unacknowledgeable stream edit
     const { session, send, events } = preview();
     await send(seq, 'current');
     t.mock.timers.tick(120001);
-    assert.equal(session.sheet(), null);
-    assert.equal(events.at(-2).sheet.seq, seq);
-    assert.equal(events.at(-2).sheet.revoked, true);
+    assert.equal(session.surface(), null);
+    assert.deepEqual([events.at(-2).surface.seq, events.at(-2).surface.pending, events.at(-2).surface.patch], [seq, false, undefined]);
     assert.equal(events.at(-1).through, seq);
     session.opened('current');
     session.seal(seq);
@@ -146,24 +147,10 @@ test('a live host can renew a slow open, without producing a preview or moving i
   assert.ok(await session.receive({ stream: 'a', keepalive: true }));
   t.mock.timers.tick(30000);
   assert.equal(events.length, count);
-  assert.equal(session.sheet().seq, 0);
+  assert.equal(session.surface().seq, 0);
   session.opened('base');
   assert.equal(events.at(-1).through, 0);
   assert.equal(await session.receive({ stream: 'a', keepalive: true }), false);
-});
-
-test('origin metadata requires the sealed root source, never an included file', () => {
-  const { session } = preview();
-  const root = { file: 'root', start: 4, end: 7 };
-  session.targets = [root];
-  session.matchingRev = 9;
-  const block = { start: 2, end: 9, id: 'b1' };
-  const origins = (extra, srcRev = 9) => session.origins({ srcRev, blocks: [{ ...block, ...extra }] });
-  assert.deepEqual(origins({}), [{ ...root, id: 'b1' }]);
-  assert.deepEqual(origins({}, 8), []);
-  for (const extra of [{ file: 'child.tex' }, { sourceParts: [{}] }, { start: 6 }, { end: 6 }]) {
-    assert.deepEqual(origins(extra), []);
-  }
 });
 
 test('a text still waiting for the saved paper reads as owed, not as settled without a patch', async () => {
@@ -171,7 +158,7 @@ test('a text still waiting for the saved paper reads as owed, not as settled wit
   let resolve;
   const paper = { source: 'base', papers: [{ w: 600, h: 800 }], pageCount: 1, close() {},
     patchesFor: () => new Promise(() => {}) };
-  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, savedOnly: true, publish: event => events.push(event) });
+  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, publish: event => events.push(event) });
   session.prepare = () => new Promise(r => { resolve = r; });
   const sent = session.receive({ stream: 'a', seq: 2, source: 'base12' });
   // (the frame's /doc poll during the load forwards this surface; the host

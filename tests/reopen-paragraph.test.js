@@ -79,14 +79,14 @@ test('height changes move only ink below the patch inside the body', () => {
 });
 
 test('two edits in one multiline paragraph use one complete JOB pair', () => {
-  const before = '\\begin{document}\r\n\r\nalpha\r\nbeta\r\n\r\nnext\r\n\\end{document}';
+  const before = '\\begin{document}\n\nalpha\nbeta\n\nnext\n\\end{document}';
   const now = before.replace('alpha', 'alphaX').replace('beta','Ybeta');
   const edits = changedLines(before, now, 100000);
   const index = {3:1,4:1};
   const [block, extra] = paragraphEdits(edits, index, 1, 100000);
   assert.equal(extra, undefined);
-  assert.equal(block.line, 'alpha\r\nbeta');
-  assert.equal(block.now, 'alphaX\r\nYbeta');
+  assert.equal(block.line, 'alpha\nbeta');
+  assert.equal(block.now, 'alphaX\nYbeta');
   assert.equal(block.start, 5);
   assert.equal(block.last, 4);
   assert.equal(paragraphEdits(edits, {3:1,4:2}, 1, 100000), null);

@@ -22,10 +22,9 @@ const SOURCE_READS = String.raw`\\(?:input|include|includeonly|subfile|subfilein
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
   // `overlaid`: the files whose text at the open is not the saved one.
-  constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead, savedOnly = false,
+  constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead,
     overlaid = [], load = reopenPaper, read = readKept }) {
     Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, load, read });
-    this.savedOnly = savedOnly;
     this.overlaid = new Set([...overlaid].flatMap(name => both(path.resolve(name))));
     // The files the root reads that the editor holds a text of: path to
     // { open, now }, the text at the open and the text now.
@@ -40,17 +39,10 @@ export class ReopenSession {
     try { this.publish(message); } catch { /* the authoritative queue never depends on a viewer */ }
   }
 
-  sheet() {
-    if (this.closed || !this.paper) return null;
-    const { epoch, stream, seq, rev, patches } = this;
-    const { papers, pageCount } = this.paper;
-    return { epoch, stream, seq, rev, guarded: true, budget, patches, pending: this.pending, papers, pageCount, w: papers[0].w, h: papers[0].h };
-  }
-
   // The host keeps its PDF surface and its ordinary viewport. The live
   // iframe only transports the verified rows during its staging phase.
   surface() {
-    if (!this.savedOnly || this.closed) return null;
+    if (this.closed) return null;
     const { stream, epoch, seq, pending, patches } = this;
     const patch = patches?.[0];
     const size = patch && this.paper?.papers[patch.page - 1];
@@ -60,8 +52,7 @@ export class ReopenSession {
   }
 
   updateViewer() {
-    if (this.savedOnly) this.notify({ kind: 'opening-patch', surface: this.surface() });
-    else this.notify({ kind: 'reopen', sheet: this.sheet() });
+    this.notify({ kind: 'opening-patch', surface: this.surface() });
   }
 
   // The record this engine kept of the document (checkpoint/reopen-state.js),
@@ -72,7 +63,6 @@ export class ReopenSession {
   // what was typed, in the last session after the paper or in this one.
   async prepare(proof) {
     const { signal } = this.controller;
-    if (!this.savedOnly) return this.load(this.work, this.file, proof, this.cwd, signal);
     const saved = await this.read(this.kept, this.cwd, this.file, signal);
     if (!saved || signal.aborted || saved.env?.tool !== TOOL || proof?.pdf !== saved.paper.pdf) return null;
     const at = name => path.resolve(this.cwd, name);
@@ -238,13 +228,11 @@ export class ReopenSession {
     // seq as settled without a patch, the host keeps a seq's settled state)
     this.pending = true;
     if (!this.paper) {
-      if (proof && !this.savedOnly) proof = { ...proof, source: this.expand(proof.source) };
       const loading = this.loading ??= this.prepare(proof);
       const paper = await loading;
       trace?.('paper', { seq, read: !!paper, closed: !!this.closed });
       if (this.closed) return false;
       if (!paper) {
-        if (!this.savedOnly) return false;
         this.outcome = { seq, result: 'no-state' };
         this.pending = false;
         this.updateViewer();
@@ -263,7 +251,8 @@ export class ReopenSession {
 
   async paint() {
     this.busy = true;
-    const request = this.sheet();
+    const { epoch, stream, seq } = this;
+    const request = { epoch, stream, seq };
     const began = performance.now();
     let patches = null;
     let reason;
@@ -273,8 +262,7 @@ export class ReopenSession {
       // All that differs from the paper, when one paragraph holds it; else
       // what was typed in this session, on the paper as it is.
       let tried = null;
-      if (!this.savedOnly) patches = await this.paper.patchesFor(this.source, request.seq, typeset);
-      else for (const typed of [false, true]) {
+      for (const typed of [false, true]) {
         const want = this.wanted(typed);
         trace?.('want', { typed, files: want?.map(w => w.file) ?? null });
         if (!want || want.length > 1 || tried && want[0]?.file === tried.file && want[0]?.text === tried.text) continue;
@@ -294,23 +282,8 @@ export class ReopenSession {
     if (!currentPreview(this, request)) return void this.paint();
     this.pending = false;
     this.outcome = { seq: request.seq, result: patches ? (patches.length ? 'placed' : 'unchanged') : reason ?? 'unsupported' };
-    this.targets = patches?.flatMap(p => (p.rows ?? []).map(row => row.source).filter(Boolean));
     this.patches = patches;
     this.updateViewer();
-  }
-
-  // Only root ranges from the same certified source can be mapped back
-  // to resident block identities. Never export project paths to the view.
-  origins(engine) {
-    if (engine.srcRev !== this.matchingRev || !this.targets?.length || !engine.blocks) return [];
-    const spans = [];
-    for (const block of engine.blocks) {
-      if (block.file || block.sourceParts) continue;
-      for (const target of this.targets) {
-        if (target.start >= block.start && target.end <= block.end) spans.push({ ...target, id: block.id });
-      }
-    }
-    return spans;
   }
 
   invalidate(through = Math.max(0, this.seq)) {
@@ -322,8 +295,7 @@ export class ReopenSession {
     this.seq = this.through;
     this.pending = false;
     this.patches = null;
-    if (this.savedOnly) this.updateViewer();
-    else if (this.paper) this.notify({ kind: 'reopen', sheet: { ...this.sheet(), revoked: true } });
+    this.updateViewer();
     this.release();
   }
 
@@ -337,7 +309,6 @@ export class ReopenSession {
     // (what was typed during the open, in the root or in a file it reads,
     // reaches the engine as edits after it: the changes stay until then)
     const same = source === this.source && ![...this.typed.values()].some(({ open, now }) => open !== now);
-    if (source === this.source) this.matchingRev = this.rev;
     this.resident = this.through > 0 && !this.onlyNoop || !same;
     if (!this.resident || same) return this.release();
     // Expiry frees Poppler and the source. It cannot authorize old ink.
@@ -351,7 +322,7 @@ export class ReopenSession {
 
   close() {
     if (this.failed) {
-      if (this.savedOnly) this.invalidate();
+      this.invalidate();
       return this.abort();
     }
     if (this.resident && !(this.sealed >= this.through)) return;

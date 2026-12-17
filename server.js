@@ -1157,9 +1157,6 @@ async function runEdit(body, receivedAt = performance.now()) {
     }
     throw err;
   }
-  if (reopening?.resident && reopening.sealed >= reopening.through && engine.getSource() === reopening.source) {
-    reopening.matchingRev = engine.srcRev;
-  }
   if (reopening?.resident) reopening.close();
   if (inputUnchanged) return { status: 200, json: body.slim === true ? editAnswer(lastReport) : lastReport };
   // when this keystroke reached the server and left the engine (epoch ms)
@@ -3428,7 +3425,6 @@ const server = http.createServer(async (req, res) => {
     if (
       req.method === 'GET' &&
       (url.pathname === '/app.js' ||
-        url.pathname === '/reopen.js' ||
         url.pathname === '/reset-coordinator.js' ||
         url.pathname === '/opaque-editor-coordinator.js' ||
         url.pathname === '/math-macro-projection.cjs' ||
@@ -3848,31 +3844,10 @@ const server = http.createServer(async (req, res) => {
       const ready = await session.receive(body);
       return json(res, { ready: ready && session === reopening && !session.closed });
     }
-    if (req.method === 'GET' && url.pathname === '/reopen-page') {
-      const session = reopening;
-      if (!session?.paper || url.searchParams.get('stream') !== session.stream ||
-          Number(url.searchParams.get('epoch')) !== session.epoch) return json(res, {}, 404);
-      const entry = await session.paper.page(Number(url.searchParams.get('page')));
-      if (!entry || session.closed || session !== reopening) return json(res, {}, 404);
-      return json(res, { image: entry.image, bytes: entry.bytes });
-    }
     if (req.method === 'GET' && url.pathname === '/doc') {
-      const sheet = !reopening?.savedOnly && req.headers['x-tdom-reopen'] === '1' && reopening?.sheet();
-      if (sheet) return json(res, { documentEpoch, boot: BOOT_ID, guarded: true, reopen: sheet });
       if (openingMirror && (pendingDocumentReset || !lastReport || reopening?.failed ||
           reopening?.resident)) {
-        return json(res, reopening?.failed ? { failedStream: reopening.stream } : { opening: reopening?.surface() }, 503);
-      }
-      if (reopening && req.headers['x-tdom-resident'] === reopening.stream) {
-        // A prefix the closed stream cannot satisfy must not trigger
-        // repeated downloads of an entire book.
-        if (Number(req.headers['x-tdom-through']) > reopening.through) {
-          return json(res, { failedStream: reopening.stream }, 503);
-        }
-        return json(res, { ...docPayload(), handoff: {
-          stream: reopening.stream, through: reopening.through, matchingRev: reopening.matchingRev,
-          origins: reopening.origins(engine),
-        } });
+        return json(res, { opening: reopening?.surface() }, 503);
       }
       if (openingMirror && req.headers['x-tdom-reopen'] === '1') return json(res, { ...docPayload(), guarded: true });
       return json(res, docPayload());
@@ -4615,7 +4590,7 @@ const server = http.createServer(async (req, res) => {
               typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
             const previousRoot = engine.checkpoints?.get(0);
             const importLease = requestedImport && engine.canonical.buildLease;
-            owner = reopening = new ReopenSession({ savedOnly: true, base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
+            owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
               overlaid: context.overlays.keys(),
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),

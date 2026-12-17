@@ -41,16 +41,6 @@
       );
     }
 
-    // The Build may be shown under its own epoch after the host has
-    // covered the old surface. It cannot authorize a resident snapshot.
-    adoptPreview(rawEpoch) {
-      if (!this.pending) return this.adopt(rawEpoch);
-      if (this.pending.epoch !== rawEpoch || !this.pending.hostAcknowledged) return false;
-      this.adoptedEpoch = rawEpoch;
-      this.pending = null;
-      return true;
-    }
-
     adopt(rawEpoch) {
       const epoch = Number(rawEpoch);
       if (!Number.isInteger(epoch) || epoch < this.adoptedEpoch) return false;

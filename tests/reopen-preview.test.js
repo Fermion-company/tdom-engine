@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changedLines, matchRows, indexSheets, previewBudget, currentPreview, typedOnly } from '../engine/reopen-preview.js';
+import { changedLines, indexSheets, printedRows, previewBudget, currentPreview, typedOnly } from '../engine/reopen-preview.js';
 
 const document = body => '\\documentclass{article}\n\\begin{document}\n' + body + '\n\\end{document}\n';
 const original = 'Sample これは最初の段落。式';
@@ -8,11 +8,6 @@ const next = 'Another 別の段落です。';
 const base = document(original + '\n\n' + next);
 const edit = (after, limit = 100000) => changedLines(base, after, limit);
 const first = s => base.replace('これは', s + 'これは');
-const rows = [
-  '4\t7\t1\t0\t0\t0\t10\t20\t150\t14\t-1\t###LINE###',
-  '5\t7\t1\t0\t0\t0\t10\t20\t32\t14\t100\tSample',
-  '5\t7\t1\t0\t0\t1\t45\t20\t100\t14\t100\tこれは最初の段落。式',
-].join('\n');
 
 test('a preview is always relative to the Build, including undo', () => {
   assert.deepEqual(edit(base), []);
@@ -35,30 +30,6 @@ test('declines unbounded or structural changes and notes in comments', () => {
   assert.equal(edit(first('訳'), 1), null);
   const comment = document('Unchanged % comment');
   assert.equal(changedLines(comment, comment.replace('comment', 'new'), 10000), null);
-});
-
-test('match a whole literal row with its source position', () => {
-  const [patch] = matchRows(rows, edit(first('訳注')));
-  assert.equal(patch.text, 'Sample 訳注これは最初の段落。式');
-  assert.equal(patch.x, 10);
-  assert.equal(patch.width, 135);
-  assert.equal(patch.y, 20);
-  assert.equal(patch.height, 14);
-
-});
-
-test('deletion and replacement erase the old print exactly once', () => {
-  for (const replacement of ['', '第三', '特別な']) {
-    const out = matchRows(rows, edit(base.replace('最初', replacement)));
-    assert.equal(out.length, 1);
-    assert.equal(out[0].text, 'Sample これは' + replacement + 'の段落。式');
-  }
-});
-
-test('ambiguous, missing or malformed rows cannot be painted', () => {
-  for (const tsv of ['', rows + '\n' + rows, rows.replace('最初', '別'), rows.replace('100\t14', '-1\t14')]) {
-    assert.equal(matchRows(tsv, edit(first('訳'))), null);
-  }
 });
 
 test('only a uniquely mapped root line can claim a sheet', () => {
@@ -92,39 +63,11 @@ test('math, footnotes, headings and multiline splices wait for the resident', ()
   }
 });
 
-test('a hyphenated repeat cannot select the wrong printed paragraph', () => {
-  const text = document('international\n\ninternational');
-  const changes = changedLines(text, text.replace(/international\n\\end/, 'interXnational\n\\end'), 4096);
-  const word = s => '4\n5\t1\t1\t0\t0\t0\t1\t10\t82\t14\t100\t' + s;
-  assert.equal(matchRows([word('international'), word('inter-'), word('national')].join('\n'), changes), null);
-});
-
-test('a literal on a different baseline cannot stand in for an unmatched line', () => {
-  const edits = edit(first('訳'));
-  edits[0].baseline = 70;
-  assert.equal(matchRows(rows, edits), null);
-});
-
-test('a repeated word row has one comparison per word', () => {
-  const text = Array(128).fill('a').join(' ');
-  const line = new String(text);
-  let calls = 0;
-  line.startsWith = (...args) => { calls++; return text.startsWith(...args); };
-  const words = Array.from({ length: 128 }, (_, i) => '5\t1\t1\t0\t0\t0\t' + (12 * i) + '\t10\t10\t10\t100\ta');
-  const result = matchRows('4\n' + words.join('\n'), [{ line, start: text.length, end: text.length, insert: 'X' }]);
-  assert.equal(result[0].text, text + 'X');
-  assert.equal(calls, 128);
-});
-
-test('a horizontal SyncTeX anchor cannot select an identical word in another column', () => {
-  const edits = edit(first('訳'));
+test('a line\'s first mark is kept with its horizontal place, to tell one column from another', () => {
   const index = new Int32Array(8);
   index.y = new Float32Array(8);
   indexSheets('{1\nx2,5:658000,1645000\nx1,3:21050163,1645000\nx1,3:21050163,3025980\n', 1, index, 0, index.y);
   assert.ok(index.x[3] > 310);
-  edits[0].anchorX = index.x[3];
-  edits[0].baseline = index.y[3];
-  assert.equal(matchRows(rows, edits), null);
 });
 
 test('a long book can spend a small patch allowance on one short line', () => {
@@ -155,4 +98,17 @@ test('a line left empty before the session, at the edge of what was typed then, 
   // (the lines next to those still are the paper's)
   assert.equal(typedOnly('P\nR\nS\n', 'P\n\nR\nS\n', 'P\n\nR\nS!\n'), 'P\nR\nS!\n');
   assert.equal(typedOnly('O\nP\nR\n', 'O\nP\n\nR\n', 'O!\nP\n\nR\n'), 'O!\nP\nR\n');
+});
+
+test('printed words are grouped under their line record, and one malformed word voids the reading', () => {
+  const word = (x, text, width = 30, height = 14) => ['5', 7, 1, 0, 0, 0, x, 20, width, height, 100, text].join('\t');
+  const line = '4\t7\t1\t0\t0\t0\t10\t20\t150\t14\t-1\t###LINE###';
+  const at = (x, text) => ({ x, y: 20, width: 30, height: 14, text });
+  assert.deepEqual(printedRows([line, word(10, 'Sample'), word(45, 'text'), line, word(10, 'next')].join('\n')),
+    [[at(10, 'Sample'), at(45, 'text')], [at(10, 'next')]]);
+  // (a word before any line record belongs to no row)
+  assert.deepEqual(printedRows([word(10, 'stray'), line].join('\n')), [[]]);
+  for (const bad of [word(10, ''), word('x', 'a'), word(10, 'a', 0), word(10, 'a', 30, -1), word(10, 'a', 'wide')]) {
+    assert.equal(printedRows([line, word(10, 'ok'), bad].join('\n')), null);
+  }
 });

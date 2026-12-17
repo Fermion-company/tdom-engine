@@ -40,3 +40,19 @@ test('TDOM zoom clamps a gesture in the page margin to the paper edge', () => {
     yRatio: 1,
   });
 });
+
+test('the sheets in view are the viewport\'s only when they are consecutive and no neighbour reaches into it', () => {
+  const { sheetsCoverViewport } = globalThis.TdomViewportMath;
+  const shell = top => ({ getBoundingClientRect: () => ({ top, bottom: top + 200 }) });
+  const page = shell(0);
+  const pages = new Map([[1, shell(-190)], [2, page], [3, shell(230)]]);
+  const covered = bottom => sheetsCoverViewport([[2, page]], { top: 0, bottom }, pages);
+  // the sheet before still reaches into the viewport
+  assert.equal(covered(220), false);
+  pages.set(1, shell(-210));
+  // the sheet after has come into it
+  assert.equal(covered(240), false);
+  assert.equal(covered(220), true);
+  assert.equal(sheetsCoverViewport([], { top: 0, bottom: 220 }, pages), false);
+  assert.equal(sheetsCoverViewport([[1, pages.get(1)], [3, pages.get(3)]], { top: -400, bottom: 600 }, pages), false);
+});

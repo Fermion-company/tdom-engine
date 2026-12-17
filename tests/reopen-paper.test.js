@@ -125,17 +125,16 @@ test('a SyncTeX offset after the footer invalidates the whole index even across 
   }
 });
 
-test('a reflow upstream invalidates the entire set of edited pages', async () => {
-  const source = '\\begin{document}\na\n\nb\n\\end{document}';
-  const sheets = { 2: 1, 4: 2, y: { 2: 100, 4: 200 } };
+test('lines typed on two pages make nothing, lines on one page make its patch', async () => {
+  const source = '\\begin{document}\na\n\nb\n\nc\n\\end{document}';
+  const sheets = { 2: 1, 4: 2, 6: 2, y: { 2: 100, 4: 200, 6: 300 } };
   const p = new ReopenPaper({ source, sheets, papers: [{}, {}], pageCount: 2 });
   p.seq = 1;
   p.page = async () => ({});
-  const now = source.replace('\na\n', '\nax\n').replace('\nb\n', '\nby\n');
-  const tryRows = (a, b) => p.patchesFor(now, 1, ({page}) => [{ delta: page === 1 ? a : b }]);
-  for (const d of [-12, 12]) {
-    assert.equal(await tryRows(d, 0), null);
-    assert.equal((await tryRows(0, d)).length, 2);
-  }
+  const typeset = ({ page, edits }) => [{ page, lines: edits.map(edit => edit.number) }];
+  const two = source.replace('\na\n', '\nax\n').replace('\nb\n', '\nby\n');
+  assert.equal(await p.patchesFor(two, 1, typeset), null);
+  const one = source.replace('\nb\n', '\nby\n').replace('\nc\n', '\ncz\n');
+  assert.deepEqual(await p.patchesFor(one, 1, typeset), [{ page: 2, rows: [{ page: 2, lines: [4, 6] }] }]);
   p.close();
 });
