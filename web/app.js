@@ -2518,7 +2518,10 @@ function stageFurnitureSlot(div, which, slot, paper) {
     previous.layer.remove();
     delete div.stagedFurniture[which];
   }
-  if (!slot) return null;
+  // The page's exact image is waiting for the viewport. Its observer
+  // calls updateCanonState with the newest list on approach. Withdraw the
+  // old slot now, but don't fetch and decode a whole book of bands.
+  if (!slot || div.canonDeferred && slot.commands.some(cmd => cmd.op === 'chunk')) return null;
 
   const slots = div.stagedFurniture ??= {};
   const layer = document.createElement('div');
@@ -5246,6 +5249,7 @@ function queueCanonicalImageSwap(div, src, paper = null, generation = null) {
   // those images decode.
   if (!shipRegistration && !nearViewport && !observerReleased && canonicalStageObserver) {
     dropOpaqueCanonicalBatchPage(batchRegistration);
+    div.canonDeferred = true;
     canonicalStageObserver.observe(div);
     return current;
   }
@@ -5497,6 +5501,7 @@ function updateCanonState(n) {
   // until the replacement also covers the source under the user's caret.
   if ((shippingPresentationBlocked() || openingDirectInput?.waitingForShipMap) &&
       presentedShippingPageState(div)?.rev > (canonical?.rev ?? 0)) return;
+  div.canonDeferred = false;
   const anchorCanonical = div.canonRetired ? null : canonicalAnchorForPage(n);
   if (anchorCanonical) {
     // A canonical compile for an intermediate keystroke may arrive while a
