@@ -462,90 +462,163 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
    would be taken of them, not of the pane, and draw the slide narrower) */
 #pages.slide-steps > .page:not(.slide-step-small) { width: 100%; }
 #pages.slide-steps > .page.slide-step-small { width: 100%; cursor: pointer; opacity: 0.82; }
-#pages.slide-steps > .page.slide-step-small:hover { opacity: 1; outline: 2px solid var(--accent, #2f6fed); outline-offset: 1px; }
+#pages.slide-steps > .page.slide-step-small:hover { opacity: 1; outline: 2px solid var(--host-accent); outline-offset: 2px; }
 #pages.slide-steps > .page.slide-step-small > * { pointer-events: none; }
+/* The beamer controls (the bar, its badges, the drag) are the host's own
+   controls laid over its paper: the values below copy TeX64's theme.css
+   tokens of the same name, dark (`:root`) here and light
+   (`:root[data-theme="light"]`) for ?theme=light. Keep them in step with it. */
+body {
+  --host-bg: #141413;
+  --host-panel-strong: #1F1E1D;
+  --host-panel-border: #2B2B29;
+  --host-control-bg: rgba(250, 249, 245, 0.05);
+  --host-text: #E9E7E0;
+  --host-text-soft: #A9A79F;
+  --host-accent: #1F7F79;
+  --host-focus-ring: rgba(127, 211, 220, 0.45);
+  --host-danger-text: #FF7B72;
+  --host-danger-soft: rgba(248, 81, 73, 0.15);
+  --host-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.3);
+  /* the host's clock (its history icon), drawn in --host-text-soft */
+  --host-clock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A9A79F' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 8v4l3 3'/%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3C/svg%3E");
+}
+body.is-embed.is-embed-light {
+  --host-bg: #FFFFFF;
+  --host-panel-strong: #FFFFFF;
+  --host-panel-border: #E6E5E1;
+  --host-control-bg: rgba(20, 20, 19, 0.05);
+  --host-text: #141413;
+  --host-text-soft: #5E5D59;
+  --host-accent: #1A7A75;
+  --host-focus-ring: rgba(30, 138, 132, 0.4);
+  --host-danger-text: #B91C1C;
+  --host-danger-soft: rgba(220, 38, 38, 0.1);
+  --host-shadow: 0 12px 32px rgba(20, 20, 19, 0.1), 0 1px 2px rgba(20, 20, 19, 0.06);
+  --host-clock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235E5D59' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 8v4l3 3'/%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3C/svg%3E");
+}
+/* The bar floats over the paper as the host viewer's find bar does
+   (pdf-viewer.css .pdf-findbar): a panel with its edge and shadow. Its
+   buttons are the host's icon buttons (theme.css .topbar-tool): no box at
+   rest, a tint on hover, the 16px stroke icons, at the find bar's 26px. */
 .slide-move-bar {
   position: fixed;
   z-index: 40;
   display: flex;
-  gap: 2px;
+  align-items: center;
   padding: 2px;
-  border-radius: 7px;
-  background: rgba(20, 24, 31, 0.72);
+  border: 1px solid var(--host-panel-border);
+  border-radius: 8px;
+  background: var(--host-panel-strong);
+  box-shadow: var(--host-shadow);
 }
 .slide-move-bar[hidden] { display: none; }
 .slide-move-bar button {
-  width: 24px;
-  height: 22px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
-  color: #fff;
-  font: 600 13px/1 system-ui, sans-serif;
+  color: var(--host-text-soft);
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
-.slide-move-bar button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
+.slide-move-bar button svg { display: block; width: 16px; height: 16px; pointer-events: none; }
+.slide-move-bar button:hover:not(:disabled) { background: var(--host-control-bg); color: var(--host-text); }
+.slide-move-bar button:active:not(:disabled) { transform: translateY(1px); }
+.slide-move-bar button:focus { outline: none; }
+.slide-move-bar button:focus-visible { outline: 2px solid var(--host-focus-ring); outline-offset: 1px; }
+/* (as the host's icon toolbar draws one that cannot act: pro-canvas-toolbar) */
 .slide-move-bar button:disabled { opacity: 0.35; cursor: default; }
-.slide-move-bar .slide-move-grip { cursor: grab; touch-action: none; }
-.slide-move-bar button[data-op="copyFrame"] { margin-left: 6px; }
-.slide-move-bar button[data-op="dropFrame"] { margin-left: 6px; }
-.slide-move-bar button[data-op="dropFrame"]:hover:not(:disabled) { background: rgba(224, 82, 82, 0.85); }
+/* the grip is a handle, not an action: narrower, the hand that grabs */
+.slide-move-bar .slide-move-grip { width: 20px; cursor: grab; touch-action: none; }
+/* Groups: move | present | copy, add | delete, parted by the host's toolbar
+   rule (theme.css .pro-canvas-separator). Delete keeps the host's danger
+   colour at rest, as its menus and dialogs do (.context-menu-item.is-danger,
+   .tool-button.is-danger), and stands alone at the end. */
+.slide-move-bar .slide-present,
+.slide-move-bar button[data-op="copyFrame"],
+.slide-move-bar button[data-op="dropFrame"] { margin-left: 7px; }
+.slide-move-bar .slide-present::before,
+.slide-move-bar button[data-op="copyFrame"]::before,
+.slide-move-bar button[data-op="dropFrame"]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--host-panel-border);
+  pointer-events: none;
+}
+.slide-move-bar button[data-op="dropFrame"] { color: var(--host-danger-text); }
+.slide-move-bar button[data-op="dropFrame"]:hover:not(:disabled) { background: var(--host-danger-soft); color: var(--host-danger-text); }
 body.slide-dragging, body.slide-dragging * { cursor: grabbing !important; user-select: none; }
-#pages.slide-steps > .page.slide-drag-source { opacity: 0.45; }
+/* (the host's item being dragged: theme.css .tab.is-dragging) */
+#pages.slide-steps > .page.slide-drag-source { opacity: 0.5; }
 /* (held, the grip keeps the pointer: the bar stays in the tree, unseen) */
 body.slide-dragging .slide-move-bar { opacity: 0; }
+/* the host's drop mark between tabs (theme.css .tab.is-drop-target::after) */
 .slide-drop-line {
   position: fixed;
   z-index: 41;
-  height: 4px;
-  margin-top: -2px;
+  height: 2px;
+  margin-top: -1px;
   border-radius: 2px;
-  background: var(--accent, #2f6fed);
+  background: var(--host-accent);
   pointer-events: none;
 }
 .slide-drop-line[hidden], .slide-drag-tag[hidden] { display: none; }
+/* The badges and the tag that follows the drag are the host's chip over a
+   canvas (theme.css .pro-canvas-size-chip): the panel, its edge, the small
+   radius, figures that keep their width. */
 .slide-drag-tag {
   position: fixed;
   z-index: 42;
-  min-width: 22px;
-  padding: 3px 7px;
+  padding: 4px 8px;
+  border: 1px solid var(--host-panel-border);
   border-radius: 6px;
-  background: var(--accent, #2f6fed);
-  color: #fff;
-  font: 600 12px/1.2 system-ui, sans-serif;
-  text-align: center;
+  background: var(--host-panel-strong);
+  box-shadow: var(--host-shadow);
+  color: var(--host-text);
+  font: 12px/16px var(--ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   pointer-events: none;
 }
-#pages.slide-steps > .page[data-slide-step]::after {
-  content: attr(data-slide-step);
+/* (the tag holds the slide's number: named as the presenter's screen names it) */
+.slide-drag-tag::before { content: "スライド "; color: var(--host-text-soft); }
+#pages.slide-steps > .page[data-slide-step]::after,
+#pages.slide-steps > .page[data-slide-time]::before {
   position: absolute;
   z-index: 6;
-  right: 4px;
-  top: 4px;
-  padding: 1px 6px;
-  border-radius: 9px;
-  background: rgba(20, 24, 31, 0.62);
-  color: #fff;
-  font: 600 11px/1.5 system-ui, sans-serif;
+  padding: 0 6px;
+  border: 1px solid var(--host-panel-border);
+  border-radius: 6px;
+  background: var(--host-panel-strong);
+  color: var(--host-text);
+  font: 500 11px/18px var(--ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   pointer-events: none;
 }
+#pages.slide-steps > .page[data-slide-step]::after { content: attr(data-slide-step); right: 6px; top: 6px; }
 #pages.slide-steps > .page[data-slide-step$="/1"]::after { content: none; }
 /* (the time the last rehearsal spent on the slide: present.js) */
 #pages.slide-steps > .page[data-slide-time]::before {
-  content: "⏱ " attr(data-slide-time);
-  position: absolute;
-  z-index: 6;
+  content: attr(data-slide-time);
   left: 6px;
   bottom: 6px;
-  padding: 1px 7px;
-  border-radius: 9px;
-  background: rgba(20, 24, 31, 0.62);
-  color: #fff;
-  font: 600 11px/1.5 system-ui, sans-serif;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
+  padding-left: 21px;
+  background: var(--host-clock) 6px 50% / 12px 12px no-repeat, var(--host-panel-strong);
 }
-#pages.slide-steps > .page.slide-step-small::after { right: 2px; top: 2px; padding: 0 4px; font-size: 9px; }
+#pages.slide-steps > .page.slide-step-small::after { right: 3px; top: 3px; padding: 0 4px; border-radius: 4px; font-size: 9px; line-height: 14px; }
 /* Sheets of the last full Build around the live pages (app.js "outer paper"):
    the run adds no box of its own, its sheets line up with the pages. */
 .outer-run { display: contents; }

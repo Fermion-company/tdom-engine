@@ -5847,16 +5847,18 @@ for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click'])
 const slideMoveBar = document.createElement('div');
 slideMoveBar.className = 'slide-move-bar';
 slideMoveBar.hidden = true;
+// (icons drawn as the host's toolbar draws them: a 24-unit box, a 1.8 stroke, round ends)
+const slideIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const slideMoveGrip = document.createElement('button');
 slideMoveGrip.type = 'button';
 slideMoveGrip.className = 'slide-move-grip';
-slideMoveGrip.textContent = '⠿';
+slideMoveGrip.innerHTML = slideIcon([6, 12, 18].map((y) => `<circle cx="9" cy="${y}" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="${y}" r="1.5" fill="currentColor" stroke="none"/>`).join(''));
 slideMoveGrip.title = 'つかんで並べ替え / Drag to reorder';
 slideMoveBar.appendChild(slideMoveGrip);
-for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1, '↓', '1 つ後ろへ / Move later']]) {
+for (const [by, label, title] of [[-1, slideIcon('<path d="M12 19V5M5 12l7-7 7 7"/>'), '1 つ前へ / Move earlier'], [1, slideIcon('<path d="M12 5v14M19 12l-7 7-7-7"/>'), '1 つ後ろへ / Move later']]) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = label;
+  button.innerHTML = label;
   button.title = title;
   button.dataset.by = String(by);
   slideMoveBar.appendChild(button);
@@ -5865,22 +5867,24 @@ for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1,
 const slidePresentButton = document.createElement('button');
 slidePresentButton.type = 'button';
 slidePresentButton.className = 'slide-present';
-slidePresentButton.textContent = '▶';
+slidePresentButton.innerHTML = slideIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M10.5 8.5v5l4-2.5z"/>');
 slidePresentButton.title = 'このスライドから発表 / Present from this slide';
 slidePresentButton.addEventListener('click', (ev) => {
   ev.stopPropagation();
   const frame = Number(slideMoveBar.dataset.frame);
   const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
   const step = Number(String(page?.dataset.slideStep ?? '').split('/')[0]) || 1;
-  window.open(`/present#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
+  // (the presenter's screen takes the host's theme as this page took it: ?theme=)
+  const theme = document.body.classList.contains('is-embed-light') ? 'light' : 'dark';
+  window.open(`/present?theme=${theme}#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
 });
 slideMoveBar.appendChild(slidePresentButton);
 // (a copy of the slide after it, an empty slide after it, the slide taken out:
 // each one replacement in the host's editor, undone there like any edit)
-for (const [op, label, title] of [['copyFrame', '⧉', '複製 / Duplicate'], ['addFrame', '＋', '後ろに空のスライドを追加 / New slide after'], ['dropFrame', '✕', 'このスライドを削除（エディタで元に戻せます） / Delete (undo in the editor)']]) {
+for (const [op, label, title] of [['copyFrame', slideIcon('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'), '複製 / Duplicate'], ['addFrame', slideIcon('<path d="M12 5v14M5 12h14"/>'), '後ろに空のスライドを追加 / New slide after'], ['dropFrame', slideIcon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'), 'このスライドを削除（エディタで元に戻せます） / Delete (undo in the editor)']]) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = label;
+  button.innerHTML = label;
   button.title = title;
   button.dataset.op = op;
   slideMoveBar.appendChild(button);
