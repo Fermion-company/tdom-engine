@@ -141,10 +141,55 @@
     $('wall').textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
 
+  // ---- every slide at once (G): a slide picked is where the talk goes ----
+  // Each slide as it stands complete (its last step), with its number and
+  // the time rehearsed on it. The talk's clock runs on beneath it.
+  let picked = null; // the frame number highlighted while the overview is open
+  const overviewOpen = () => !audience && !$('overview').hidden;
+  function drawOverview() {
+    const grid = $('overview-grid');
+    grid.textContent = '';
+    for (const frame of map?.frames ?? []) {
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.dataset.frame = String(frame.index);
+      tile.className = (frame.index === pos.frame ? 'current ' : '') + (frame.index === picked ? 'picked' : '');
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = pictureOf(frame.to);
+      const cap = document.createElement('span');
+      cap.className = 'cap';
+      const ms = spent.get(keys.get(frame.index)) ?? before.get(keys.get(frame.index));
+      cap.innerHTML = `<b>${frame.index}</b>${frame.steps > 1 ? `<span>${frame.steps} 手</span>` : ''}${ms === undefined ? '' : `<span class="time">${core.clock(ms)}</span>`}`;
+      tile.append(img, cap);
+      grid.appendChild(tile);
+    }
+    grid.querySelector('.picked')?.scrollIntoView({ block: 'nearest' });
+  }
+  function setOverview(open) {
+    if (audience || !map) return;
+    $('overview').hidden = !open;
+    if (open) { picked = pos.frame; drawOverview(); }
+  }
+  function pickInOverview(key) {
+    const tiles = [...$('overview-grid').children];
+    const at = tiles.findIndex((tile) => Number(tile.dataset.frame) === picked);
+    // (a row is the tiles that stand at one height)
+    const columns = tiles.filter((tile) => tile.offsetTop === tiles[0]?.offsetTop).length || 1;
+    const to = at + ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[key] ?? 0);
+    if (to < 0 || to >= tiles.length) return;
+    tiles[at]?.classList.remove('picked');
+    tiles[to].classList.add('picked');
+    tiles[to].scrollIntoView({ block: 'nearest' });
+    picked = Number(tiles[to].dataset.frame);
+  }
+
   function render() {
     const at = core.clamp(map, pos);
     if (!at) return;
     pos = at;
+    if (overviewOpen()) drawOverview();
     const page = core.pageOf(map, pos);
     if (audience) { show($('audience-only'), page); return; }
     show($('now'), page);
@@ -233,6 +278,13 @@
     ArrowDown: 'next-slide', ArrowUp: 'prev-slide', Home: 'first', End: 'last' };
   window.addEventListener('keydown', (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (overviewOpen()) {
+      if (ev.key === 'Escape' || ev.key === 'g' || ev.key === 'G') { ev.preventDefault(); setOverview(false); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); setOverview(false); go({ frame: picked, step: 1 }); }
+      else if (ev.key.startsWith('Arrow')) { ev.preventDefault(); pickInOverview(ev.key); }
+      return;
+    }
+    if (!audience && (ev.key === 'g' || ev.key === 'G')) { ev.preventDefault(); setOverview(true); return; }
     if (ev.target instanceof HTMLButtonElement && (ev.key === ' ' || ev.key === 'Enter')) return;
     if (KEYS[ev.key]) { ev.preventDefault(); step(KEYS[ev.key]); return; }
     if (ev.key === 'f' || ev.key === 'F') {
@@ -248,6 +300,13 @@
     channel?.postMessage({ type: 'hello' });
   } else {
     $('now').addEventListener('click', () => step('next'));
+    $('open-overview').addEventListener('click', (ev) => { ev.currentTarget.blur(); setOverview(true); });
+    $('overview-grid').addEventListener('click', (ev) => {
+      const tile = ev.target instanceof Element ? ev.target.closest('button[data-frame]') : null;
+      if (!tile) return;
+      setOverview(false);
+      go({ frame: Number(tile.dataset.frame), step: 1 });
+    });
     $('timer-toggle').addEventListener('click', () => { if (timer.since === null) startTimer(); else pauseTimer(); tick(); });
     $('timer-reset').addEventListener('click', () => { pauseTimer(); timer.ran = 0; timer.slideSince = null; timer.startFrame = null; timer.pausedAt = null; spent.clear(); tick(); });
     window.addEventListener('pagehide', () => { account(); sendTimings(); });

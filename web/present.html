@@ -141,6 +141,20 @@
   body.audience #audience-hint kbd + span { margin-right: 8px; }
   body.audience #audience-hint.gone { opacity: 0; pointer-events: none; }
   body.presenter #audience-hint { display: none; }
+
+  /* every slide at once, to go to one (present.js overview) */
+  #overview { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; padding: 16px 20px; background: var(--bg); }
+  #overview[hidden], body.audience #overview { display: none; }
+  #overview-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+  #overview-head .spacer { flex: 1; }
+  #overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-content: start; overflow: auto; padding: 3px; }
+  #overview-grid button { display: block; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: var(--radius-sm); background: var(--panel-muted); text-align: left; }
+  #overview-grid button img { display: block; width: 100%; height: auto; background: #fff; }
+  #overview-grid button .cap { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+  #overview-grid button .cap b { color: var(--text); }
+  #overview-grid button .cap .time { margin-left: auto; }
+  #overview-grid button.current { border-color: var(--accent); }
+  #overview-grid button.picked { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>
 </head>
 <body class="presenter">
@@ -149,7 +163,8 @@
     <span id="place"></span>
     <span id="message"></span>
     <span class="spacer"></span>
-    <span class="keys"><kbd>→</kbd><span>次</span><kbd>←</kbd><span>前</span><kbd>↓</kbd><kbd>↑</kbd><span>スライド単位</span><kbd>Home</kbd><kbd>End</kbd><span>最初・最後</span></span>
+    <span class="keys"><kbd>→</kbd><span>次</span><kbd>←</kbd><span>前</span><kbd>↓</kbd><kbd>↑</kbd><span>スライド単位</span><kbd>Home</kbd><kbd>End</kbd><span>最初・最後</span><kbd>G</kbd><span>一覧</span></span>
+    <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg><span>一覧</span></button>
     <button id="open-audience" type="button" title="聴衆に見せる窓を開く（プロジェクター側へ移して全画面に）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg><span>聴衆用の画面を開く</span></button>
   </div>
   <div id="now-col">
@@ -185,6 +200,10 @@
   </div>
 </div>
 <div class="paper" id="audience-only"><img alt="" hidden><span class="end" hidden></span></div>
+<div id="overview" hidden>
+  <div id="overview-head"><span>スライド一覧</span><span class="spacer"></span><span class="keys"><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd><span>選ぶ</span><kbd>Enter</kbd><span>移る</span><kbd>Esc</kbd><span>閉じる</span></span></div>
+  <div id="overview-grid"></div>
+</div>
 <div id="audience-hint"><kbd>F</kbd><span>で全画面</span><kbd>→</kbd><kbd>←</kbd><span>で送り戻し</span></div>
 <script src="/present-core.js"></script>
 <script src="/present.js"></script>
