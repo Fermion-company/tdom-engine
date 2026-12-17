@@ -14,7 +14,9 @@ const budget = previewBudget(totalmem());
 // source's spelling, the editor the volume's (letter case, a link).
 const same = file => { try { return realpathSync.native(file); } catch { return file; } };
 const both = file => { const real = same(file); return real === file ? [file] : [file, real]; };
-const SOURCE_READS = String.raw`\\(?:input|include|includeonly|subfile|subfileinclude|import|subimport)\b[^\n]*[{/,]\s*`;
+// (one group in braces is read, after an option and a folder given apart:
+// a line of many such commands is not read again for each of them)
+const SOURCE_READS = String.raw`\\(?:input|include|includeonly|subfile|subfileinclude|import|subimport)\b[ \t]*(?:\[[^\]\n]*\][ \t]*)?(?:\{[^{}\n]*\}[ \t]*)?\{(?:[^{}\n]*[/,])?\s*`;
 
 // A mirror of the editor for the duration of one open. It has no handle
 // on the engine queue, the edit stream, the lease or the open response.
@@ -164,8 +166,11 @@ export class ReopenSession {
   // the editor holds reads it by name (a chapter added after the paper).
   // Nothing made from the record shows what is typed there.
   reads(key) {
-    const stem = path.basename(key).replace(/\.tex$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const named = new RegExp(SOURCE_READS + stem + '(?:\\.tex)?\\s*[},]', 'i');
+    // (a volume may keep the name's letters composed or apart; the text has either)
+    const name = path.basename(key).replace(/\.tex$/i, '');
+    const stem = [...new Set([name, name.normalize('NFC'), name.normalize('NFD')])]
+      .map(form => form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    const named = new RegExp(SOURCE_READS + '(?:' + stem + ')(?:\\.tex)?\\s*[},]', 'i');
     return [this.source, ...[...this.typed.values()].map(held => held.now)].some(text => typeof text === 'string' && named.test(text));
   }
 
@@ -185,7 +190,7 @@ export class ReopenSession {
       // the line that reads it: nothing made from the record stands once it
       // is typed in; any other file is not the document's)
       if (file === undefined) {
-        if (now !== open && (paper.inputs?.has(key) || paper.inputs?.has(same(key)) || (held.ours ??= this.reads(key)))) return null;
+        if (now !== open && (paper.inputs?.has(key) || paper.inputs?.has(same(key)) || (held.ours ||= this.reads(key)))) return null;
       } else if (!file || !pick(file, open, now)) return null;
     }
     return out;

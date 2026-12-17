@@ -684,3 +684,56 @@ test('a parked child costs the machine what a Windows clone is charged, when tha
   assert.equal(parkedCostKb(child), 800 * MB);
   assert.equal(root.chargeKb, undefined);
 });
+
+test('a file is the document\'s when a text reads it by name, whatever the command and however the name is kept', async () => {
+  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 1, rev: 1, file: '/p/main.tex', cwd: '/p', publish() {} });
+  const reads = (text, file = '/p/parts/ch2.tex') => { session.source = text; return session.reads(file); };
+  for (const line of ['\\input{ch2}', '\\input{parts/ch2}', '\\input{./parts/ch2.tex}', '\\include{ch2}', '\\includeonly{ch1,ch2}',
+    '\\includeonly{ch1, ch2 ,ch3}', '\\subfile{parts/ch2}', '\\import{parts/}{ch2}', '\\subimport{parts/}{ch2.tex}', 'a \\input{ch1} b \\input{ch2} c']) {
+    assert.equal(reads('x\n' + line + '\ny\n'), true, line);
+  }
+  for (const line of ['\\section{ch2}', '\\label{ch2}', '\\input{ch20}', '\\input{mych2}', 'ch2}', '\\input{ch1}\n{ch2}']) {
+    assert.equal(reads('x\n' + line + '\ny\n'), false, line);
+  }
+  // a name the volume keeps with its letters apart, in a text that has them composed
+  const name = 'ガイド';
+  assert.notEqual(name.normalize('NFD'), name.normalize('NFC'));
+  assert.equal(reads('\\input{' + name.normalize('NFC') + '}\n', '/p/' + name.normalize('NFD') + '.tex'), true);
+  assert.equal(reads('\\input{' + name.normalize('NFD') + '}\n', '/p/' + name.normalize('NFC') + '.tex'), true);
+  // one long line of such commands is read once
+  const started = performance.now();
+  assert.equal(reads('\\input{other} '.repeat(60000)), false);
+  assert.ok(performance.now() - started < 1000, 'in time');
+  // a file typed in the editor names it too, and a file once found not to be the document's is asked again
+  session.source = 'nothing';
+  session.typed.set('/p/ch1.tex', { open: 'a', now: 'a\n\\input{parts/ch2}\n' });
+  assert.equal(session.reads('/p/parts/ch2.tex'), true);
+  session.abort();
+});
+
+test('a file that was none of the document\'s is one of them once a text typed in reads it', async () => {
+  const root = '\\begin{document}\n\\input{ch1}\n\\end{document}\n';
+  const chapter = 'one one\n\ntwo two\n';
+  const session = new ReopenSession({ savedOnly: true, stream: 'demo', epoch: 2, rev: 1, base: root, file: '/p/main.tex', cwd: '/p', publish() {},
+    read: async () => ({ env: { tool: TOOL }, files: [{ path: 'main.tex', text: root }, { path: 'ch1.tex', text: chapter }], inputs: [],
+      paper: { pdf: 'p' }, pdf: {}, synctex: {}, dir: '/k', jobs: [{}] }),
+    load: async (work, file, proof) => ({ source: proof.source, others: proof.others, papers: [{ w: 1, h: 1 }], close() {},
+      textOf(n) { return n ? this.others[n - 1].text : this.source; },
+      patchesFor: async (text, seq, typeset, n) => {
+        const a = (n ? chapter : root).split('\n'), b = text.split('\n');
+        return a.length === b.length && a.filter((line, i) => line !== b[i]).length < 2 ? [{ page: 1, rows: [] }] : null;
+      } }) });
+  const send = (seq, others) => session.receive({ stream: 'demo', seq, source: root, proof: { pdf: 'p' }, others });
+  const settled = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
+  await send(0);
+  await settled();
+  assert.equal(await send(1, [{ path: '/p/x.tex', open: 'a', text: 'ab' }]), true);
+  await settled();
+  assert.equal(session.outcome.result, 'unchanged', 'no text reads it');
+  // the chapter had a line reading it before the session; a keystroke in the chapter brings its text
+  const open = chapter + '\\input{x}\n';
+  assert.equal(await send(2, [{ path: '/p/ch1.tex', open, text: open.replace('two two', 'two 2 two') }]), true);
+  await settled();
+  assert.equal(session.outcome.result, 'unsupported', 'what was typed in x.tex is owed');
+  session.abort();
+});

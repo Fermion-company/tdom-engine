@@ -38,9 +38,10 @@ async function next(engine, peer, fork, payload, signal, remaining) {
   const cancel = () => {
     for (const key of [galley, continuation]) rejectWaiter(waiters, key, new Error('expired'));
   };
-  const timeout = Math.min(STEP_MS, remaining);
-  // (nothing was sent: the peer stands where it stood)
-  if (signal.aborted || timeout <= 0) throw Object.assign(new Error('expired'), { unsent: true });
+  // A run's time is looked at between steps only: a step that is sent has
+  // its own time to answer, and one not sent leaves the peer where it stood.
+  if (signal.aborted || !(remaining > 0)) throw Object.assign(new Error('expired'), { unsent: true });
+  const timeout = STEP_MS;
   children.set(id, 0);
   const result = Promise.all([
     awaitWaiter(waiters, galley, timeout),
