@@ -199,6 +199,8 @@ beamer class は frame ごとに実ページ高と output routine を使うた�
 
 beamer は overlay の 1 手ごとに 1 ページを出すので、PDF のページ数は frame の数と一致しない。どのページがどの frame の何手目かは、その run の `.nav` にある `\beamer@framepages` だけが持っている。`slide-map.js` がこれを読み、canonical の世代に `slides`（frame ごとの `from` / `to` / `steps`）として残す。`GET /canonical/slides` がそれを返し、beamer でない紙面では 404 になる。frame の行範囲（`fromLine` / `toLine`）は、root の source にある `frame` 環境の数が `.nav` の frame 数と一致するときだけ順番で対応づけ、`sourcePaired` で有無を示す（`\againframe`、マクロで作った frame、読み込んだファイルの中の frame があると数が合わず、行は付かない）。build-import で取り込んだ世代は `slides` を持たない。
 
+viewer は `web/slide-steps.js` でこの表を使う。frame ごとに、表示中の 1 手（既定は最後の手）を紙面の幅で出し、残りの手をその下に小さく並べる。小さい手を押すと、その手が表示中になる。ページの箱と番号は変えず、class と並び順（CSS grid の `order`）だけを付ける。画面のページ数が表のページ数と違う間（手を増減した直後で、新しい canonical がまだ無いとき）は並べ替えをやめて、ふつうの縦並びに戻す。
+
 structured safety は raw 本文だけでは判定しない。preamble と展開済み project body にある
 ローカル定義（`newcommand` / primitive `def` / `let` / `newenvironment` / xparse 系）を軽量 lexer で読み、
 `multicols`・`paracol`・`longtable`・`twocolumn` / `onecolumn`・強制列/改ページ・output routine

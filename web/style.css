@@ -449,21 +449,27 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
    step, spanning every column, always starts a row of its own. */
 #pages.slide-steps {
   display: grid;
-  grid-template-columns: repeat(auto-fill, calc(var(--fit-width) * var(--zoom) * 0.2));
+  /* five columns that together are the paper's width: the small steps start
+     at the slide's left edge */
+  grid-template-columns: repeat(5, calc((var(--fit-width) * var(--zoom) - 40px) / 5));
   justify-content: center;
   align-content: start;
   gap: 10px;
 }
 #pages.slide-steps > .page:not(.slide-step-small),
 #pages.slide-steps .outer-page { grid-column: 1 / -1; justify-self: center; margin-top: 18px; }
+/* (the columns already are the paper's width; a percentage in --fit-width
+   would be taken of them, not of the pane, and draw the slide narrower) */
+#pages.slide-steps > .page:not(.slide-step-small) { width: 100%; }
 #pages.slide-steps > .page.slide-step-small { width: 100%; cursor: pointer; opacity: 0.82; }
 #pages.slide-steps > .page.slide-step-small:hover { opacity: 1; outline: 2px solid var(--accent, #2f6fed); outline-offset: 1px; }
 #pages.slide-steps > .page.slide-step-small > * { pointer-events: none; }
 #pages.slide-steps > .page[data-slide-step]::after {
   content: attr(data-slide-step);
   position: absolute;
+  z-index: 6;
   right: 4px;
-  bottom: 4px;
+  top: 4px;
   padding: 1px 6px;
   border-radius: 9px;
   background: rgba(20, 24, 31, 0.62);
