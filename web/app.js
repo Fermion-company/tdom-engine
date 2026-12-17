@@ -4202,13 +4202,19 @@ function activePaperPage(first, last, pageAt, viewport, editor) {
   let best = first, fraction = 0;
   for (let n = first; n <= last; n++) {
     const page = pageAt(n);
-    if (!page) continue;
+    if (!page || page.classList?.contains('slide-step-small')) continue; // (beamer: beside its slide, not a sheet of the stack)
     const rect = page.getBoundingClientRect();
     if (rect.top >= viewport.bottom) break;
     const overlap = Math.min(rect.bottom, viewport.bottom) - Math.max(rect.top, viewport.top);
     if (overlap <= 0 || rect.height <= 0) continue;
     if (editingInView && editor.element.parentElement === page) return n;
-    const visible = overlap / Math.min(rect.height, viewport.bottom - viewport.top);
+    // A scroll offset is a whole number of device pixels, so a page scrolled
+    // to stands up to a pixel past the edge (-0.1 px measured). That is
+    // rounding, not a page partly out of view: counted as cut, a short page
+    // just gone to (a slide: three fit in the pane) lost to the next one
+    // that happened to be wholly in view, and the toolbar named that one.
+    const whole = Math.min(rect.height, viewport.bottom - viewport.top);
+    const visible = whole - overlap < 1 ? 1 : overlap / whole;
     if (visible > fraction) { best = n; fraction = visible; }
   }
   return best;
@@ -5652,6 +5658,18 @@ async function loadSlideMap() {
   slideMap = map;
   refreshSlideSteps();
 }
+// A small step is not a sheet of the stack the reader scrolls: it stands
+// beside its frame's shown step, so whatever asks "which page is at this
+// height" must pass it over, and whatever goes to a page by its number
+// (goto-page, a Jump, a handoff) shows that step first.
+const isSmallSlideStep = (div) => !!div?.classList?.contains('slide-step-small');
+function showSlideStepOfPage(n) {
+  const div = pageDivs.get(n);
+  if (!isSmallSlideStep(div)) return false;
+  slideShown.set(Number(div.dataset.slideFrame), Number(String(div.dataset.slideStep).split('/')[0]));
+  refreshSlideSteps();
+  return true;
+}
 // A page box made or dropped after the map came (a shell for a page first
 // scrolled to, a paper that grew) takes its place, or ends the grouping.
 new MutationObserver((records) => {
@@ -5666,9 +5684,7 @@ for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click'])
     ev.stopPropagation();
     ev.preventDefault();
     if (type !== 'click') return;
-    const [step] = String(small.dataset.slideStep).split('/');
-    slideShown.set(Number(small.dataset.slideFrame), Number(step));
-    refreshSlideSteps();
+    showSlideStepOfPage(Number(small.dataset.page));
   }, true);
 }
 
@@ -11896,7 +11912,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     const currentTopPage = () => {
       const top = pagesEl.getBoundingClientRect().top;
       for (const [n, div] of sortedPages()) {
-        if (div.getBoundingClientRect().bottom - top > 4) return n;
+        if (!div.classList?.contains('slide-step-small') && div.getBoundingClientRect().bottom - top > 4) return n;
       }
       return sortedPages()[0]?.[0] ?? 1;
     };
@@ -12005,6 +12021,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       for (let n = top; n <= last; n++) {
         const sheet = outerPaper ? paperPageElement(n) : pageDivs.get(n);
         if (!sheet) break;
+        if (sheet.classList?.contains('slide-step-small')) continue;
         const rect = sheet.getBoundingClientRect();
         if (!rect.width || !rect.height || rect.bottom < y) continue;
         const paper = activePaperGeometry(sheet);
@@ -12262,6 +12279,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const entries = sortedPages();
       if (!entries.length) return null;
       const wanted = Number.isFinite(n) ? Math.round(n) : entries[0][0];
+      // (beamer: a page asked for by its number is the step its slide shows)
+      if (typeof showSlideStepOfPage === 'function') showSlideStepOfPage(wanted);
       return entries.reduce((best, entry) =>
         Math.abs(entry[0] - wanted) < Math.abs(best[0] - wanted) ? entry : best
       );

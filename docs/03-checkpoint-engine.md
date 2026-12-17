@@ -201,6 +201,8 @@ beamer は overlay の 1 手ごとに 1 ページを出すので、PDF のペー
 
 viewer は `web/slide-steps.js` でこの表を使う。frame ごとに、表示中の 1 手（既定は最後の手）を紙面の幅で出し、残りの手をその下に小さく並べる。小さい手を押すと、その手が表示中になる。ページの箱と番号は変えず、class と並び順（CSS grid の `order`）だけを付ける。画面のページ数が表のページ数と違う間（手を増減した直後で、新しい canonical がまだ無いとき）は並べ替えをやめて、ふつうの縦並びに戻す。
 
+小さい手は、表示中の手の横に置いた操作部品で、縦に積んだ紙面の 1 枚ではない。そのため「この高さにあるのは何ページか」を求める箇所（`activePaperPage`、`currentTopPage`、`embeddedViewport`）は小さい手を飛ばす。ページ番号で行き先を指定する経路（`pageEntryFor` を通る goto-page、Jump、handoff）は、先にその手を表示中にしてから移動する。ホストのページ送りは「今のページ ± 1」への goto-page なので、送るたびに同じ frame の次の手がその場で入れ替わり、最後の手の次で次の frame へ進む。
+
 structured safety は raw 本文だけでは判定しない。preamble と展開済み project body にある
 ローカル定義（`newcommand` / primitive `def` / `let` / `newenvironment` / xparse 系）を軽量 lexer で読み、
 `multicols`・`paracol`・`longtable`・`twocolumn` / `onecolumn`・強制列/改ページ・output routine
