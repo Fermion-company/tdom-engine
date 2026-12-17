@@ -143,3 +143,29 @@ glyph を読み、pdftocairo が exact の絵に書くのと同じ輪郭（`<g i
 の中身、バイト単位で同じ）にします。glyph 層で描けない run は、この輪郭を
 display list の `outline` command で TeX が置いた位置に描きます（第9章§9.5a）。
 双子の置換（上の表）は、輪郭も読めない font の glyph ブリッジにだけ使います。
+
+### 字は字として描く（glyph-fonts.js、page-picture.js）
+
+macOS は、フォントから描く字を大きさに応じて少し太らせます。同じ字の輪郭を
+図形として塗ると太らせないので、字の量が PDF 表示（PDF.js）より 2 割ほど
+少なくなります（issue #21）。そのため、紙面に出す字はどの層でもフォントの
+`<text>` で描きます。太らせる量はフォントの em で決まるので、em は字の実寸に
+そろえます。`text-rendering: geometricPrecision` を付けると太らせが消えるため、
+付けません。
+
+- **打鍵中の数式（`outline`）**: Type 1 の font は、.pfb の全 glyph を入れた
+  OpenType（CFF）を `glyph-fonts.js` `outlineFont` が作り、`/font/o-…` で
+  配ります。OpenType の font は、配っているファイルの cmap に glyph index の
+  文字（U+F0000 + index）を足します（`glyphIndexFont`）。ssty や大きさ違いの
+  glyph のように、文字では呼べないものもこれで描けます。書体が届くまでと、
+  取れなかったときは輪郭の `<path>` で描きます（第9章§9.5a）。
+- **exact の絵（`/canonical`・`/ship`・`/chunk`・`/outer`）**: pdftocairo の
+  SVG の glyph を、その絵に埋め込んだ書体と `<text>` に書き換えて配ります
+  （`textPicture`）。engine の中で比べたり切り出したりする SVG と
+  `?geometry=1` の応答は、輪郭のままです。
+- **絵の書体の大きさ**: pdftocairo の SVG には書かれていないので、`<svg>` の
+  `data-glyph-sizes` に足します。初めて見る書体は pdf.js で PDF から読みます
+  （`pdf-desk.js` `places`）。一度読んだ後は、同じ輪郭なら同じ大きさなので
+  輪郭から分かります（`sizedAsSeen`）。大きさの分からない書体と pdf.js で
+  読めないページは輪郭のまま出ます。
+- この変換は、打鍵に答える thread とは別の thread 1 本で行います。

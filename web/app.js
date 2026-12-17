@@ -555,13 +555,30 @@ document.addEventListener('keydown', (ev) => {
 
 // ----------------------------------------------------------------- fonts
 
+// What the server makes of a font file before it serves it (glyph-fonts.js).
+// A browser keeps a font for a year under its address, so what it kept of an
+// engine that served the files another way needs another address.
+const FONT_FORMAT = 2;
+
+/** The families a list draws its text from (`text`: a page waits for these),
+ * and those it draws its outlines from as text (`outlined`: the paths stand
+ * in for one that cannot be had). */
+function listFamilies(commands) {
+  const text = new Set(), outlined = new Set();
+  for (const cmd of commands) {
+    if (cmd.op === 'glyphs' && cmd.fam) text.add(cmd.fam);
+    else if (cmd.op === 'outline') for (const [family] of cmd.t ?? []) outlined.add(family);
+  }
+  return { text: [...text], outlined: [...outlined] };
+}
+
 function injectFonts(keys) {
   const missing = (keys ?? []).filter((k) => !loadedFonts.has(k));
   if (!missing.length) return;
   const css = missing
     .map(
       (k) =>
-        `@font-face{font-family:'${k}';src:url('/font/${encodeURIComponent(k)}');font-display:block;}`
+        `@font-face{font-family:'${k}';src:url('/font/${encodeURIComponent(k)}?f=${FONT_FORMAT}');font-display:block;}`
     )
     .join('\n');
   const style = document.createElement('style');
@@ -2786,17 +2803,20 @@ function stageFurnitureSlot(div, which, slot, paper) {
   layer.dataset.hfSlot = which;
   layer.hidden = true;
   const W = paper[2], H = paper[3];
-  const families = [...new Set(slot.commands.filter(cmd => cmd.op === 'glyphs' && cmd.fam).map(cmd => cmd.fam))];
-  injectFonts(families);
+  const { text: families, outlined } = listFamilies(slot.commands);
+  injectFonts([...families, ...outlined]);
+  const outlinesWaited = outlined.some(family => !readyFonts.has(family));
   layer.innerHTML = svgParts({ commands: slot.commands }).join('');
   for (const cmd of slot.commands) if (cmd.op === 'chunk') appendChunkWindow(layer, cmd, W, H);
   const entry = slots[which] = { key, layer };
   div.append(layer);
   Promise.all([
     ...[...layer.querySelectorAll('img')].map(img => img.decode()),
-    ...families.map(family => fontLoads.get(family)),
+    ...[...families, ...outlined].map(family => fontLoads.get(family)),
   ]).then(() => {
-    if (slots[which] === entry && families.every(family => readyFonts.has(family))) layer.hidden = false;
+    if (slots[which] !== entry || !families.every(family => readyFonts.has(family))) return;
+    if (outlinesWaited) layer.querySelector('svg').outerHTML = svgParts({ commands: slot.commands }).join('');
+    layer.hidden = false;
   }).catch(() => {}); // The current list still supersedes the old slot if its image fails.
   return layer;
 }
@@ -2985,8 +3005,9 @@ function renderPage(dl, flash, mayDefer = false) {
     return;
   }
   traceStage('stage', dl.page);
-  const families = [...new Set(dl.commands.filter(cmd => cmd.op === 'glyphs' && cmd.fam).map(cmd => cmd.fam))];
-  injectFonts(families);
+  const { text: families, outlined } = listFamilies(dl.commands);
+  injectFonts([...families, ...outlined]);
+  const outlinesWaited = outlined.some(family => !readyFonts.has(family));
   const staging = document.createElement('div');
   stage.svgParts = svgParts(dl);
   // (only what differs from the page as it stands is parsed: patchProvisionalSvg)
@@ -3010,6 +3031,15 @@ function renderPage(dl, flash, mayDefer = false) {
     // Font promises can resolve while the SVG is still detached. Its
     // pending markers must be cleared here as well as in injectFonts().
     staging.querySelectorAll('text[data-font-pending]').forEach(node => node.removeAttribute('data-font-pending'));
+    // Outlines that were built as paths because their fonts were not here
+    // yet: they are now.
+    if (outlinesWaited && outlined.some(family => readyFonts.has(family))) {
+      stage.svgParts = svgParts(dl);
+      stage.svgCut = null;
+      const whole = document.createElement('div');
+      whole.innerHTML = stage.svgParts.join('');
+      staging.querySelector('svg').replaceWith(whole.firstElementChild);
+    }
     stage.staging = staging;
     stage.ready = true;
     traceStage('ready', dl.page);
@@ -3050,7 +3080,7 @@ function renderPage(dl, flash, mayDefer = false) {
     loadProvisionalSnapshot(sourceRev).then(snapshot => { stage.snapshot = snapshot; traceStage('snapshot', dl.page); }),
     ...decodes,
     ...(chunkGeometry ? [chunkGeometry] : []),
-    ...families.map(family => fontLoads.get(family)),
+    ...[...families, ...outlined].map(family => fontLoads.get(family)),
   ];
   void Promise.all(pending).then(ready).catch((error) => {
     traceStage('load-failed', dl.page, { error: String(error?.message ?? error).slice(0, 160) });
@@ -3082,13 +3112,75 @@ function rememberOutlines(dl) {
   for (const [id, d] of Object.entries(dl?.outlines ?? {})) if (typeof d === 'string') outlinePaths.set(id, d);
 }
 function pieceOfCommand(cmd) {
-  const ready = cmd.op === 'outline' ? cmd.g.every(([id]) => outlinePaths.has(id))
+  const ready = cmd.op === 'outline' ? cmd.g.every(([id]) => outlinePaths.has(id)) && (outlineFontsReady(cmd) ? 'text' : 'paths')
     : cmd.op !== 'glyphs' || !cmd.fam || readyFonts.has(cmd.fam);
   const kept = commandPiece.get(cmd);
   if (kept && kept.ready === ready) return kept.piece;
   const piece = commandMarkup(cmd);
   commandPiece.set(cmd, { piece, ready });
   return piece;
+}
+const outlineFontsReady = cmd => !!cmd.t && cmd.t.every(([family]) => readyFonts.has(family));
+// The box of an outline's ink from its origin, y downwards: what the browser
+// measures of the <path> (the curves, not their control points).
+const outlineBoxes = new Map(); // id -> [left, top, right, bottom]
+function outlineBox(id) {
+  let box = outlineBoxes.get(id);
+  if (box) return box;
+  outlineBoxes.set(id, box = [Infinity, Infinity, -Infinity, -Infinity]);
+  const take = (axis, value) => {
+    if (value < box[axis]) box[axis] = value;
+    if (value > box[axis + 2]) box[axis + 2] = value;
+  };
+  const tokens = (outlinePaths.get(id) ?? '').split(' ');
+  let from = [0, 0];
+  for (let i = 0; i < tokens.length;) {
+    const points = { M: 1, L: 1, C: 3 }[tokens[i]];
+    if (!points) { i++; continue; }
+    const p = tokens.slice(i + 1, i + 1 + 2 * points).map(Number);
+    const to = p.slice(-2);
+    if (points === 3 || tokens[i] === 'L') for (const axis of [0, 1]) {
+      const [p0, p3] = [from[axis], to[axis]];
+      take(axis, p0);
+      take(axis, p3);
+      if (points !== 3) continue;
+      const [p1, p2] = [p[axis], p[axis + 2]];
+      if (Math.min(p1, p2) >= Math.min(p0, p3) && Math.max(p1, p2) <= Math.max(p0, p3)) continue;
+      // (where the curve turns: the roots of its derivative)
+      const a = p3 - 3 * p2 + 3 * p1 - p0, b = 2 * (p2 - 2 * p1 + p0), c = p1 - p0;
+      const root = Math.sqrt(b * b - 4 * a * c);
+      for (const t of Math.abs(a) < 1e-9 ? [-c / b] : [(-b + root) / (2 * a), (-b - root) / (2 * a)]) {
+        if (t > 0 && t < 1) take(axis, p0 * (1 - t) ** 3 + 3 * p1 * t * (1 - t) ** 2 + 3 * p2 * t * t * (1 - t) + p3 * t ** 3);
+      }
+    }
+    from = to;
+    i += 1 + 2 * points;
+  }
+  return box;
+}
+/** The box on the page of what an `outline` command paints, as a rect's attributes. */
+function outlineBoxOf(cmd) {
+  const boxes = cmd.g.map(([id, dx, dy]) => {
+    const [left, top, right, bottom] = outlineBox(id);
+    return [left + dx, top + dy, right + dx, bottom + dy];
+  });
+  for (const [x, y, w, h] of cmd.rules ?? []) boxes.push([x, y, x + w, y + h]);
+  const line = (cmd.stroke ?? 0) / 2;
+  const left = Math.min(...boxes.map(box => box[0])) - line, top = Math.min(...boxes.map(box => box[1])) - line;
+  const right = Math.max(...boxes.map(box => box[2])) + line, bottom = Math.max(...boxes.map(box => box[3])) + line;
+  const n = value => Math.round(value * 1000) / 1000;
+  return ` x="${n(cmd.x + left)}" y="${n(cmd.y + top)}" width="${n(right - left)}" height="${n(bottom - top)}"`;
+}
+// The glyphs of an `outline` command as text (display-list.js outlineText),
+// each at its place on the page, under the text matrix if it has one.
+function outlineText(cmd) {
+  const n = value => Math.round(value * 1000) / 1000;
+  return cmd.t.map(([family, size, text, xs, ys, matrix]) => {
+    const [a, c, d] = matrix ?? [1, 0, 1];
+    const y = (Array.isArray(ys) ? ys : [ys]).map(value => (cmd.y + value) / d);
+    const x = xs.map((value, i) => n((cmd.x + value - c * (y[i] ?? y[0])) / a));
+    return `<text${matrix ? ` transform="matrix(${a} 0 ${c} ${d} 0 0)"` : ''} font-family="${escapeXml(family)}" font-size="${size}" x="${x.join(' ')}" y="${y.map(n).join(' ')}">${text}</text>`;
+  }).join('');
 }
 function commandMarkup(cmd) {
   const lineAttr = cmd.line == null ? '' : ` data-line="${escapeXml(String(cmd.line))}"`;
@@ -3118,21 +3210,29 @@ function commandMarkup(cmd) {
       ? glyphs.map((ch, k) => `<tspan x="${cmd.xs[k]}">${escapeXml(ch)}</tspan>`).join('') : escapeXml(cmd.text);
     // (a list leaves TeX's black out, display-list.js: the PDF's black, so
     // the line weighs what it does on the PDF before and after it)
-    const fill = cmd.color || (cmd.fam ? '#000000' : '#1a1a1a');
+    const fill = cmd.color || '#000000';
     return `<text x="${cmd.x}" y="${cmd.y}" font-size="${cmd.size}"${fontAttrs} fill="${fill}" data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}" data-src="${cmd.src}"${lineAttr}${cmd.math || cmd.mtext ? ' data-math="1"' : ''}${cmd.mtext ? ' data-drawn="1"' : ''}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''} xml:space="preserve">${placed}</text>`;
   }
   if (cmd.op === 'outline') {
     // Glyphs drawn from the font TeX used: the paths pdftocairo writes for
     // them, each at its place from the run's origin (one element a command:
     // svgParts). A stroked font strokes the same path (luaotfload embolden).
+    // Once the browser has their fonts the glyphs are drawn as text, which is
+    // heavier on macOS and what the PDF view draws (issue #21). What a click
+    // and a formula editor find is then the box of their ink, unpainted: the
+    // cell of a text is the font's (three lines high in a math font).
     const color = cmd.color || '#000000';
     const paint = `${cmd.fill === 'none' ? ' fill="none"' : ` fill="${color}"`}${cmd.stroke > 0
       ? ` stroke="${color}" stroke-width="${cmd.stroke}" stroke-linejoin="miter" stroke-miterlimit="10"` : ''}`;
+    const data = ` data-src="${cmd.src}"${lineAttr}${cmd.mtext ? ' data-math="1"' : ` data-text="${escapeXml(String(cmd.text ?? ''))}"`
+      } data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}"`;
+    const rules = (dx, dy) => (cmd.rules ?? []).map(([x, y, w, h]) => `<rect x="${x + dx}" y="${y + dy}" width="${w}" height="${h}"/>`).join('');
+    if (outlineFontsReady(cmd)) {
+      return `<g class="tdom-set"${paint}><rect class="tdom-outline"${outlineBoxOf(cmd)}${data}/>${rules(cmd.x, cmd.y)}${outlineText(cmd)}</g>`;
+    }
     const glyphs = cmd.g.map(([id, dx, dy]) =>
       `<path transform="translate(${dx} ${dy})" d="${outlinePaths.get(id) ?? ''}"/>`).join('');
-    const rules = (cmd.rules ?? []).map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}"/>`).join('');
-    return `<g class="tdom-outline" transform="translate(${cmd.x} ${cmd.y})"${paint} data-src="${cmd.src}"${lineAttr}` +
-      `${cmd.mtext ? ' data-math="1"' : ` data-text="${escapeXml(String(cmd.text ?? ''))}"`} data-width="${cmd.w ?? 0}" data-gh="${cmd.gh ?? 0}" data-gd="${cmd.gd ?? 0}">${glyphs}${rules}</g>`;
+    return `<g class="tdom-outline" transform="translate(${cmd.x} ${cmd.y})"${paint}${data}>${glyphs}${rules(0, 0)}</g>`;
   }
   if (cmd.op === 'rule' && cmd.w > 0 && cmd.h > 0) {
     return `<rect x="${cmd.x}" y="${cmd.y}" width="${cmd.w}" height="${cmd.h}" fill="${cmd.color || '#000000'}" data-src="${cmd.src}"${lineAttr}${cmd.edit ? ` data-edit="${escapeXml(cmd.edit)}"` : ''}/>`;
@@ -3145,7 +3245,7 @@ function commandMarkup(cmd) {
   }
   // (exact-render chunks are drawn as HTML <img> overlays, see renderPage)
   if (cmd.op === 'folio') {
-    return `<text x="${cmd.x}" y="${cmd.y}" font-size="10" font-family="${FONT_FAMILY.regular}" fill="#1a1a1a" text-anchor="middle">${escapeXml(cmd.text)}</text>`;
+    return `<text x="${cmd.x}" y="${cmd.y}" font-size="10" font-family="${FONT_FAMILY.regular}" fill="#000000" text-anchor="middle">${escapeXml(cmd.text)}</text>`;
   }
   return '';
 }
@@ -6157,7 +6257,7 @@ document.addEventListener('copy', (event) => {
   const range = selection.getRangeAt(0);
   if (!pagesEl.contains(range.commonAncestorContainer)) return;
   const scope = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
-  const runs = [...(scope?.closest?.('.page') ?? pagesEl).querySelectorAll('svg text')]
+  const runs = [...(scope?.closest?.('.page') ?? pagesEl).querySelectorAll('svg text:not(.tdom-set > text)')]
     .filter((node) => range.intersectsNode(node));
   if (!runs.length) return;
   let text = '', last = null;
@@ -8763,7 +8863,7 @@ function printedKey(value) {
 function textRegionNodes(page, src, value) {
   const wanted = printedKey(value);
   if (!wanted) return [];
-  const nodes = [...page.querySelectorAll(`svg :is(text, g.tdom-outline)[data-src="${CSS.escape(src)}"]`)]
+  const nodes = [...page.querySelectorAll(`svg :is(text, .tdom-outline)[data-src="${CSS.escape(src)}"]`)]
     .filter((node) => node.dataset.math !== '1' && node.getBoundingClientRect().width > 0);
   const pieces = nodes.map((node) => printedKey(node.dataset.text ?? node.textContent));
   for (let start = 0; start < nodes.length; start++) {
@@ -8779,11 +8879,11 @@ function textRegionNodes(page, src, value) {
 }
 
 // (a formula's glyphs on the paper: browser text, or outlines)
-const MATH_GLYPH_NODE = 'text[data-math="1"], g.tdom-outline[data-math="1"]';
+const MATH_GLYPH_NODE = 'text[data-math="1"], .tdom-outline[data-math="1"]';
 function mathRegionNodes(page, meta) {
   if (!meta?.src) return [];
   const selector = `[data-src="${CSS.escape(meta.src)}"]`;
-  const mathGlyphs = [...page.querySelectorAll(`svg :is(text, g.tdom-outline)${selector}[data-math="1"]`)]
+  const mathGlyphs = [...page.querySelectorAll(`svg :is(text, .tdom-outline)${selector}[data-math="1"]`)]
     .filter((node) => node.getBoundingClientRect().width > 0);
   const clicked = Number(meta.line);
   const mathLines = [...new Set(mathGlyphs
@@ -8805,7 +8905,7 @@ function mathRegionNodes(page, meta) {
     // Fraction bars and similar TeX rules belong to the formula. Source-hit
     // rectangles span an entire printed line and must not widen an inline
     // formula editor into a separate line-sized input surface.
-    return node.matches('rect:not(.tdom-edit-hit):not(.tdom-source-hit)');
+    return node.matches('rect:not(.tdom-edit-hit, .tdom-source-hit, .tdom-outline)');
   });
   if (preciseNodes.some((node) => node.matches(MATH_GLYPH_NODE))) return preciseNodes;
   // Exact-render image chunks have no individual SVG glyphs. Their source
@@ -11528,7 +11628,7 @@ async function runLiveSearch(rawQuery, findPrevious = false, preserveIndex = fal
   for (const [pageNumber, page] of [...pageDivs.entries()].sort((a, b) => a[0] - b[0])) {
     const svg = page.querySelector('svg');
     if (!svg) continue;
-    const elements = [...svg.querySelectorAll('text')];
+    const elements = [...svg.querySelectorAll('text:not(.tdom-set > text)')];
     let haystack = '';
     const spans = [];
     for (const element of elements) {

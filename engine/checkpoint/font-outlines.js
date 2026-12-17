@@ -27,6 +27,7 @@ import { execFileSync } from '../proc.js';
 import { readFileSync, statSync } from 'node:fs';
 import { primeOpeningFonts } from './reopen-fonts.js';
 import { collectionFaces } from './font-collection.js';
+import { FIRST_CODE, MAX_GLYPHS, drawContours, indexCharacter, outlineFamily, outlineFont } from './glyph-fonts.js';
 
 
 // ------------------------------------------------------------ fixed point
@@ -1145,7 +1146,7 @@ function resolveTfm(name) {
       if (entry.enc) {
         try { encoding = parseEnc(readFileSync(encPath, 'latin1')); } catch { encoding = null; }
       }
-      if (encoding) ready = { font, encoding, byIndex: false, slant: entry.slant, extend: entry.extend, name };
+      if (encoding) ready = { font, encoding, byIndex: false, slant: entry.slant, extend: entry.extend, name, family: programFamily(pfb, font) };
     }
   }
   tfmReady.set(name, ready);
@@ -1260,6 +1261,58 @@ const programKeyOf = (font) => {
   return programIds.get(font);
 };
 
+// ------------------------------------------------------------ the same glyphs as text
+//
+// A browser draws text heavier than a path (glyph-fonts.js), so beside its
+// path each glyph says how it is set from a font the browser can be given: a
+// Type 1 program as a font of all its glyphs (`programFontFile`, served under
+// its family), an OpenType font as the file it is served as already, by glyph
+// index. The path is what is drawn until that font has arrived, and where it
+// cannot be had.
+const programFiles = new Map(); // family -> .pfb
+function programFamily(file, font) {
+  if (font.glyphs.size > MAX_GLYPHS) return null;
+  const family = outlineFamily(file);
+  programFiles.set(family, file);
+  return family;
+}
+const glyphCharacters = new WeakMap(); // a Type 1 font -> Map(glyph name -> its character in programFontFile's font)
+function characterOf(font, name) {
+  let map = glyphCharacters.get(font);
+  if (!map) {
+    map = new Map([...font.glyphs.keys()].map((glyph, i) => [glyph, String.fromCharCode(FIRST_CODE + i)]));
+    glyphCharacters.set(font, map);
+  }
+  return map.get(name);
+}
+
+const unitContours = (contours) => contours.map((c) => c.map(([x, y, tag]) => [psUnits(x), psUnits(y), tag]));
+
+/** The font served as `family`: all glyphs of a Type 1 program, or null. */
+export function programFontFile(family) {
+  const file = programFiles.get(family);
+  const font = file ? loadProgram(file, 0) : null;
+  if (font?.kind !== 'type1') return null;
+  return outlineFont([...font.glyphs.keys()].map((name) => (pen) => {
+    const contours = type1Outline(font, name);
+    if (contours) drawContours(unitContours(contours), pen);
+  }), font.upem);
+}
+
+// { family, ch, size, matrix }: `matrix` [a, c, d] where the text matrix does
+// more than set the size (outlineOf): the glyph's y is downwards, as the page's.
+// `family` is null for the font's own file: the registry knows what that is
+// served as.
+function settingOf(ready, sizeBp, glyph, expansion) {
+  const ch = ready.byIndex ? indexCharacter(glyph) : characterOf(ready.font, glyph);
+  if (!ch || (!ready.byIndex && !ready.family)) return null;
+  const wide = (ready.extend || 1) * (1 + (Number(expansion) || 0) / 1e6);
+  const squeeze = ready.squeeze || 1;
+  const slant = ready.slant || 0;
+  return { family: ready.byIndex ? null : ready.family, ch, size: pdfSize(sizeBp),
+    matrix: wide === 1 && squeeze === 1 && !slant ? null : [wide, -slant, squeeze] };
+}
+
 // The pieces of one character of a virtual font: its DVI run with the
 // fonts' sizes and the widths of their characters, as LuaTeX's backend
 // draws it (vf_out).
@@ -1288,7 +1341,7 @@ function vfPieces(ready, sizeBp, slot, depth) {
     for (const piece of inner) {
       pieces.push(piece.rule
         ? { rule: [piece.rule[0] + h, piece.rule[1] + v, piece.rule[2], piece.rule[3]] }
-        : { d: piece.d, x: piece.x + h, y: piece.y + v });
+        : { ...piece, x: piece.x + h, y: piece.y + v });
     }
     return (widthsOf(sub.name)?.get(c) ?? NaN) * subSize;
   };
@@ -1362,14 +1415,15 @@ function piecesFor(ready, sizeBp, slot, index, expansion, depth = 0) {
     if (!glyph || !ready.font.glyphs.has(glyph)) return null;
   }
   const d = outlineOf(ready, sizeBp, glyph, expansion);
-  return d === null ? null : [{ d, x: 0, y: 0 }];
+  return d === null ? null : [{ d, x: 0, y: 0, set: settingOf(ready, sizeBp, glyph, expansion) }];
 }
 
 /**
- * The glyph TeX set as the backend draws it: [{ d, x, y }] (the path data
- * pdftocairo writes for the glyph, at its place from the character's origin,
- * y downwards) and [{ rule: [x, top, w, h] }] (a virtual font's rules). One
- * piece for a font that is not virtual. `slot` is the character TeX set;
+ * The glyph TeX set as the backend draws it: [{ d, x, y, set }] (the path
+ * data pdftocairo writes for the glyph, at its place from the character's
+ * origin, y downwards; `set`: the same glyph as text, settingOf, or null)
+ * and [{ rule: [x, top, w, h] }] (a virtual font's rules). One piece for a
+ * font that is not virtual. `slot` is the character TeX set;
  * `index` the font's glyph index (an OpenType font; noteGlyphIndices by
  * default). `expansion` is the glyph's expansion_factor (millionths), which
  * the backend draws as a font that much wider. Null when the font cannot be
@@ -1469,6 +1523,15 @@ const cmaps = new Map(); // registry font key -> lookup | null
 export function cmapAgrees(key, slot) {
   const gid = glyphIndex.get(key)?.get(slot);
   if (gid === undefined) return null;
+  const lookup = cmapOf(key);
+  return !!lookup && lookup(slot) === gid;
+}
+
+/** Whether the font served for an OpenType font has its glyphs by index:
+ * they are added to the map it has (glyph-fonts.js glyphIndexFont). */
+export const servedByIndex = (key) => !!cmapOf(key);
+
+function cmapOf(key) {
   if (!cmaps.has(key)) {
     const meta = fontMeta.get(key);
     let lookup = null;
@@ -1477,8 +1540,7 @@ export function cmapAgrees(key, slot) {
     } catch { lookup = null; }
     cmaps.set(key, lookup);
   }
-  const lookup = cmaps.get(key);
-  return !!lookup && lookup(slot) === gid;
+  return cmaps.get(key);
 }
 
 // (exported for the outline tests)

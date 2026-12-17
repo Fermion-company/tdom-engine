@@ -675,6 +675,7 @@ function outlineCommand(r, X, baseline, src, line, fmeta, fonts) {
     if (piece.rule) rules.push(piece.rule.map(r2));
     else if (piece.d) g.push([outlineId(piece.d), r2(piece.x), r2(piece.y)]);
   }
+  const t = outlineText(placed, fmeta);
   const text = fmeta?.remap ? remapText(r.t, fmeta.remap) : r.t;
   const command = {
     op: 'outline',
@@ -684,6 +685,7 @@ function outlineCommand(r, X, baseline, src, line, fmeta, fonts) {
     gh: r2(r.gh ?? 0),
     gd: r2(r.gd ?? 0),
     g,
+    t: t ?? undefined,
     rules: rules.length ? rules : undefined,
     // (a font drawn with its outline stroked: luaotfload's embolden)
     stroke: fmeta?.md === 1 || fmeta?.md === 2 ? strokeWidth(fmeta) : undefined,
@@ -697,6 +699,30 @@ function outlineCommand(r, X, baseline, src, line, fmeta, fonts) {
     line,
   };
   return command;
+}
+
+// The same glyphs as text (`t`), where each of them can be: [family, size,
+// characters, x of each, y of each (one number where they share it), matrix]
+// for each stretch set alike. The viewer draws these once it has the fonts:
+// text is what the PDF view draws, and what macOS thickens (issue #21). A
+// stroke is drawn under the text matrix by a browser and not by a PDF viewer,
+// so a stroked glyph that has one stays a path.
+function outlineText(placed, fmeta) {
+  const groups = [];
+  const stroked = fmeta?.md === 1 || fmeta?.md === 2;
+  for (const piece of placed) {
+    if (piece.rule || !piece.d) continue;
+    const { set } = piece;
+    if (!set || (set.matrix && stroked)) return null;
+    const last = groups.at(-1);
+    if (last && last[0] === set.family && last[1] === set.size && String(last[5]) === String(set.matrix)) {
+      last[2] += set.ch;
+      last[3].push(r2(piece.x));
+      last[4].push(r2(piece.y));
+    } else groups.push([set.family, set.size, set.ch, [r2(piece.x)], [r2(piece.y)], set.matrix]);
+  }
+  return groups.length ? groups.map(([family, size, text, xs, ys, matrix]) => [family, size, text, xs,
+    ys.every((y) => y === ys[0]) ? ys[0] : ys, ...(matrix ? [matrix] : [])]) : null;
 }
 
 // LuaTeX writes a stroked font's line width as its `width` / 1000, in

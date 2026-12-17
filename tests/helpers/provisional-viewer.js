@@ -4,6 +4,7 @@ import vm from 'node:vm';
 const app = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf8');
 const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
 const transactions = span => [
+  span('function listFamilies', 'function injectFonts'),
   span('function pageSetEnd', 'let composing'),
   span('function currentCanonicalPageCount', 'function srcOf'),
   span('function stageProvisionalPatches', 'function directPresentationBlocked'),
