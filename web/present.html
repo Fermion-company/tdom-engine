@@ -69,7 +69,7 @@
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); letter-spacing: 0.01em; overflow: hidden; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.5 var(--ui); letter-spacing: 0.01em; overflow: hidden; }
   :focus:not(:focus-visible) { outline: none; }
 
   /* the host's dialog button (theme.css .tool-button, .is-primary, .is-danger) */
@@ -79,15 +79,18 @@
   button svg { flex: none; width: 16px; height: 16px; }
   button.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
   button.primary:hover { background: var(--accent-hover); }
-  button.danger { border-color: var(--danger-border); color: var(--danger-text); }
-  button.danger:hover { background: var(--danger-faint); }
+  /* (theme.css .tool-button.is-quiet at rest; its danger colours when pointed at) */
+  button.danger { border-color: transparent; color: var(--text-soft); }
+  button.danger:hover { border-color: var(--danger-border); background: var(--danger-faint); color: var(--danger-text); }
   /* (a key as the host shows one: theme.css .zotero-keys kbd) */
   kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid var(--panel-border-strong); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--mono); text-align: center; color: var(--text-soft); }
 
-  /* a slide: the host viewer's page (pdf-viewer.css .page radius) in a well */
-  .paper { position: relative; background: var(--panel-muted); border: 1px solid var(--panel-border); border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
+  /* a slide is a page as the viewer beside the editor shows one: the sheet
+     itself with the page's shadow, on the window's ground and in no box */
+  .paper { position: relative; padding: 2px 8px 10px; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
   /* (beamer paints its own background canvas: the well shows around the slide only) */
-  .paper img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .paper img { width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; display: block; filter: drop-shadow(0 0 1px rgba(20, 20, 19, 0.4)) drop-shadow(0 2px 6px rgba(20, 20, 19, 0.14)); }
+  .paper:has(.end:not([hidden])) { background: var(--panel-muted); border-radius: var(--radius-md); }
   .paper img[hidden] { display: none; }
   .paper .end { color: var(--text-soft); font-size: 15px; }
   .label { color: var(--text-soft); font-size: 12px; line-height: 16px; }
@@ -97,7 +100,7 @@
   #presenter { height: 100%; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px 16px; padding: 10px 16px 14px; }
   #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; }
   #bar .spacer { flex: 1; }
-  #place { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #place { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
   #message { color: var(--text-soft); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .keys { display: flex; align-items: center; gap: 4px; color: var(--text-soft); font-size: 12px; white-space: nowrap; }
   .keys kbd + span { margin-right: 8px; }
@@ -108,34 +111,34 @@
   #side { display: grid; grid-template-rows: auto minmax(0, 0.9fr) auto minmax(0, 1fr); gap: 6px; min-height: 0; }
   #next + .label { margin-top: 6px; }
   /* the notes are read at arm's length: the host's panel, a reading size */
-  #notes { background: var(--panel); border: 1px solid var(--panel-border); border-radius: var(--radius-md); padding: 12px 14px; overflow: auto; white-space: pre-wrap; font-size: 17px; line-height: 1.7; }
+  #notes { background: var(--panel-muted); border-radius: var(--radius-md); padding: 14px 16px; overflow: auto; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
   #notes:empty::before { content: attr(data-empty); color: var(--text-soft); font-size: 13px; }
   #notes p { margin: 0 0 .7em; }
   /* The time, to be read from a step away: the clock first and largest, the
-     slide's times beside it, the pace as a tinted chip in the host's warning
+     slide's times beside it, the pace in the host's warning
      and success colours, the controls and the hour at the end. */
   #foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
   #foot .spacer { flex: 1; }
   .clock { display: flex; flex-direction: column; gap: 2px; }
-  #elapsed { font-size: 64px; font-weight: 600; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+  #elapsed { font-size: 52px; font-weight: 600; letter-spacing: -0.01em; line-height: 1; font-variant-numeric: tabular-nums; }
   #elapsed.paused { color: var(--text-soft); }
-  .times { display: flex; flex-direction: column; gap: 2px; font-size: 17px; color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .times { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .times:has(#slide-time:empty):has(#slide-before:empty) { display: none; }
-  #pace { padding: 6px 12px; border-radius: var(--radius-sm); background: var(--control-bg); color: var(--text-soft); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #pace { color: var(--text-soft); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
   #pace:empty { display: none; }
-  #pace.behind { background: var(--warning-soft); color: var(--warning-text); }
-  #pace.ahead { background: var(--success-soft); color: var(--success-text); }
+  #pace.behind { color: var(--warning-text); }
+  #pace.ahead { color: var(--success-text); }
   .controls { display: flex; align-items: center; gap: 8px; }
   /* (wide enough for its longest word, 一時停止: the row does not shift as it changes) */
   #timer-toggle { min-width: calc(4em + 30px); }
   .controls .danger { margin-left: 8px; }
-  #wall { font-size: 28px; font-weight: 500; line-height: 1; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+  #wall { font-size: 20px; font-weight: 400; line-height: 1; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 
   /* the audience's screen: the slide and nothing else */
   body.audience { background: #000; cursor: none; }
   body.audience #presenter { display: none; }
-  body.audience #audience-only { height: 100%; border: 0; border-radius: 0; background: #000; }
-  body.audience #audience-only img { background: #000; }
+  body.audience #audience-only { height: 100%; padding: 0; overflow: hidden; border: 0; border-radius: 0; background: #000; }
+  body.audience #audience-only img { background: #000; object-position: 50% 50%; filter: none; }
   body.audience #audience-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; color: #A9A79F; background: #1F1E1D; border: 1px solid #363634; padding: 6px 12px; border-radius: 8px; font: 13px/18px var(--ui); white-space: nowrap; transition: opacity .4s; }
   body.audience #audience-hint kbd { border-color: #363634; color: #A9A79F; }
   body.audience #audience-hint kbd + span { margin-right: 8px; }
@@ -145,16 +148,17 @@
   /* every slide at once, to go to one (present.js overview) */
   #overview { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; padding: 16px 20px; background: var(--bg); }
   #overview[hidden], body.audience #overview { display: none; }
-  #overview-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+  #overview-head { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; }
   #overview-head .spacer { flex: 1; }
   #overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-content: start; overflow: auto; padding: 3px; }
-  #overview-grid button { display: block; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: var(--radius-sm); background: var(--panel-muted); text-align: left; }
+  #overview-grid button { display: block; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: var(--radius-md); background: var(--panel-muted); text-align: left; }
   #overview-grid button img { display: block; width: 100%; height: auto; background: #fff; }
   #overview-grid button .cap { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
   #overview-grid button .cap b { color: var(--text); }
   #overview-grid button .cap .time { margin-left: auto; }
-  #overview-grid button.current { border-color: var(--accent); }
-  #overview-grid button.picked { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #overview-grid button:hover { background: var(--control-bg); }
+  #overview-grid button.current .cap b { color: var(--accent); }
+  #overview-grid button.picked { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 </style>
 </head>
 <body class="presenter">
