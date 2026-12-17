@@ -114,6 +114,19 @@ test('an exact picture is given with its glyphs as text where they stood, the re
   assert.equal(sizedPicture(PICTURE, Float64Array.from([50, 50, 10])), PICTURE, 'no glyph found where the page sets one');
 });
 
+test('a glyph without ink, as a space, is set as text with the rest of its font', () => {
+  // cairo writes such a glyph with no path in it
+  const picture = PICTURE.replace('<g id="glyph-0-1">\n<path d="M 1 0 C 1 -3 4 -3 4 0 Z M 1 0 "/>\n</g>', '<g id="glyph-0-1">\n</g>');
+  assert.notEqual(picture, PICTURE);
+  const shown = textPicture(sizedPicture(picture, PLACES));
+  assert.ok(!shown.includes('<use '), 'no glyph of the page is left as an outline');
+  const [a, b] = [0, 1].map((i) => String.fromCharCode(FIRST_CODE + i));
+  assert.ok(shown.includes(`<text font-family="g0" font-size="10" x="10 15" y="20">${a}${b}</text>`) ||
+    shown.includes(`<text font-family="g0" font-size="10" x="10 15" y="20 20">${a}${b}</text>`), shown);
+  const font = Buffer.from(/font-family:g0;src:url\(data:font\/otf;base64,([^)]*)\)/.exec(shown)[1], 'base64');
+  assert.equal(emOf(font), 640);
+});
+
 test('a page whose fonts were seen needs no second reading of its sizes; one with a new font does', () => {
   const seen = new Map();
   assert.equal(sizedAsSeen(PICTURE, seen), null);

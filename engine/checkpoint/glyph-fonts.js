@@ -457,9 +457,11 @@ export function sizedPicture(svg, places) {
 }
 
 // "M x y L x y C x y x y x y Z", as cairo writes a glyph. The move that
-// follows its last Z draws nothing and is left out.
+// follows its last Z draws nothing and is left out. A glyph without ink (a
+// space) has no path: it is a glyph of no contours, and the rest of its font
+// is still set as text.
 function drawPath(d, pen) {
-  const t = d.trim().split(/\s+/);
+  const t = d.trim().split(/\s+/).filter(Boolean);
   const at = (i) => {
     const v = Number(t[i]) * PICTURE_UNIT;
     if (!Number.isFinite(v)) throw new Error('path number');
