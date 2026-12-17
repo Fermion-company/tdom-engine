@@ -125,7 +125,30 @@
   /* the notes: the host's settings card, a muted fill without an edge */
   #notes { background: var(--panel-muted); border-radius: var(--radius-md); padding: 14px 16px; overflow: auto; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
   #notes:empty::before { content: attr(data-empty); color: var(--text-soft); font-size: 13px; }
-  #notes p { margin: 0 0 .7em; }
+  /* (a note is Markdown: present.js noteView. Its parts are set as the host
+     sets prose: tight headings, the accent on links, code in the mono face) */
+  #notes { white-space: normal; }
+  #notes .note.plain { white-space: pre-wrap; }
+  #notes .note + .note { margin-top: 1em; padding-top: 1em; border-top: 1px solid var(--panel-border); }
+  #notes .note > :first-child { margin-top: 0; }
+  #notes .note > :last-child { margin-bottom: 0; }
+  #notes p, #notes ul, #notes ol, #notes blockquote, #notes pre, #notes table { margin: 0 0 .7em; }
+  #notes h1, #notes h2, #notes h3, #notes h4 { margin: 1em 0 .4em; font-size: 1em; font-weight: 600; line-height: 1.4; }
+  #notes h1 { font-size: 1.2em; }
+  #notes h2 { font-size: 1.1em; }
+  #notes ul, #notes ol { padding-left: 1.4em; }
+  #notes li + li { margin-top: .15em; }
+  #notes a { color: var(--accent); }
+  #notes code { padding: 1px 4px; border-radius: 4px; background: var(--control-bg); font: 0.88em var(--mono); }
+  #notes pre { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--control-bg); overflow: auto; }
+  #notes pre code { padding: 0; background: none; }
+  #notes blockquote { padding-left: 12px; border-left: 2px solid var(--panel-border-strong); color: var(--text-soft); }
+  #notes hr { border: 0; border-top: 1px solid var(--panel-border); margin: 1em 0; }
+  #notes table { border-collapse: collapse; }
+  #notes th, #notes td { padding: 3px 10px; border-bottom: 1px solid var(--panel-border); text-align: left; }
+  #notes input[type="checkbox"] { margin: 0 .4em 0 0; }
+  #notes .katex { font-size: 1.1em; }
+  #notes .katex-display { margin: .5em 0; overflow-x: auto; overflow-y: hidden; }
   /* the time: the clock first and largest with its controls on its line,
      then each figure on a row of its own, name left and figure right */
   .group { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--panel-border); }
@@ -216,6 +239,9 @@
   <div id="overview-grid"></div>
 </div>
 <div id="audience-hint"><kbd>F</kbd><span>で全画面</span><kbd>→</kbd><kbd>←</kbd><span>で送り戻し</span></div>
+<link rel="stylesheet" href="/notes-vendor/katex/katex.min.css">
+<script src="/notes-vendor/marked/marked.umd.js"></script>
+<script src="/notes-vendor/katex/katex.min.js"></script>
 <script src="/present-core.js"></script>
 <script src="/present.js"></script>
 </body>

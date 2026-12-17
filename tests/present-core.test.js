@@ -96,3 +96,54 @@ test('the pace is this run\'s clock against the earlier run\'s time to the same 
   assert.equal(pace(keys, before, 3, 2, 0, 1_000), null);
   assert.equal(pace(keys, before, null, 2, 0, 1_000), null);
 });
+
+// ---- notes as Markdown with math ----
+const { liftMath, mathMark } = context.TdomPresent;
+
+test('math is lifted out of a note before Markdown reads it', () => {
+  const lifted = plain(liftMath('面積は $x_1 * x_2$ と $a*b$。\n\n$$\\int_0^1 x^2\\,dx$$\nそして \\(y\\) と \\[z^2\\]'));
+  assert.deepEqual(lifted.maths, [
+    { tex: 'x_1 * x_2', display: false },
+    { tex: 'a*b', display: false },
+    { tex: '\\int_0^1 x^2\\,dx', display: true },
+    { tex: 'y', display: false },
+    { tex: 'z^2', display: true },
+  ]);
+  assert.equal(lifted.text, `面積は ${mathMark(0)} と ${mathMark(1)}。\n\n${mathMark(2)}\nそして ${mathMark(3)} と ${mathMark(4)}`);
+});
+
+test('what is not a formula stays as written', () => {
+  // money, a lone $, an escaped \$, and code keep their $
+  for (const note of ['$5 and $6', 'それは $ です', '値段は \\$3 と \\$4', '`$a$` と\n```\n$b$\n```', '$ a$']) {
+    const lifted = plain(liftMath(note));
+    assert.deepEqual(lifted.maths, [], note);
+    assert.equal(lifted.text, note);
+  }
+  // a $ does not reach over a blank line for its partner
+  assert.deepEqual(plain(liftMath('一つ目 $a\n\n二つ目 b$')).maths, []);
+  // an escaped \$ inside a formula does not close it
+  assert.deepEqual(plain(liftMath('$a\\$b$')).maths, [{ tex: 'a\\$b', display: false }]);
+});
+
+test('the marks pass through the vendored Markdown, and the vendored KaTeX typesets them', () => {
+  const page = vm.createContext({});
+  page.window = page;
+  page.self = page;
+  for (const file of ['../web/notes-vendor/marked/marked.umd.js', '../web/notes-vendor/katex/katex.min.js']) {
+    vm.runInContext(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), page);
+  }
+  page.note = '## 要点\n- **強調** と $x_1 * x_2$ と $a*b$\n- <b>生の HTML</b>\n\n$$\\frac{2^3}{3}$$';
+  page.lifted = liftMath(page.note);
+  const html = vm.runInContext(`
+    const md = new marked.Marked({ gfm: true, breaks: true });
+    md.parse(lifted.text).replace(/\\uE000(\\d+)\\uE001/g, (mark, n) =>
+      katex.renderToString(lifted.maths[Number(n)].tex, { displayMode: lifted.maths[Number(n)].display, throwOnError: false }));
+  `, page);
+  assert.match(html, /<h2>要点<\/h2>/);
+  assert.match(html, /<strong>強調<\/strong>/);
+  // the formulas' * and _ did not become emphasis, and all three were typeset
+  assert.doesNotMatch(html, /<em>/);
+  assert.equal(html.match(/class="katex"/g).length, 3);
+  assert.equal(html.match(/class="katex-display"/g).length, 1);
+  assert.doesNotMatch(html, /[]/);
+});

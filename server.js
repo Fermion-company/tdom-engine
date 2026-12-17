@@ -3486,6 +3486,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname.startsWith('/host/mathlive/')) {
       return serveHostMathLive(res, decodeURIComponent(url.pathname.slice('/host/mathlive/'.length)));
     }
+    // vendored Markdown and math for the presenter's notes (present.js noteView)
+    if (req.method === 'GET' && url.pathname.startsWith('/notes-vendor/')) {
+      return serveStatic(res, url.pathname.slice(1));
+    }
     // vendored pdf.js (used by the side-by-side compare page)
     if (req.method === 'GET' && url.pathname.startsWith('/pdfjs/')) {
       return serveStatic(res, url.pathname.slice(1));

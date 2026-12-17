@@ -129,5 +129,60 @@
     return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
   }
 
-  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, pace, clock });
+  // A note is written as Markdown with TeX math in it. Before Markdown reads
+  // it the math is lifted out, so that Markdown does not take a formula's
+  // _ and * for emphasis: each formula ($…$, \(…\), and for display $$…$$ or
+  // \[…\]) becomes a mark that Markdown passes through untouched, and is put
+  // back typeset afterwards. Code (`…` and ``` fences) is left as written.
+  // A $ with no partner in its paragraph stays a $.
+  // Returns { text, maths: [{ tex, display }] }; the mark for maths[n] is
+  // mathMark(n).
+  const mathMark = (n) => `${n}`;
+  function liftMath(note) {
+    const src = String(note);
+    const maths = [];
+    let text = '';
+    const put = (tex, display) => { text += mathMark(maths.length); maths.push({ tex: tex.trim(), display }); };
+    for (let i = 0; i < src.length;) {
+      const ch = src[i];
+      if (ch === '`') {
+        let ticks = 1;
+        while (src[i + ticks] === '`') ticks += 1;
+        const close = src.indexOf('`'.repeat(ticks), i + ticks);
+        const end = close < 0 ? (ticks >= 3 ? src.length : i + ticks) : close + ticks;
+        text += src.slice(i, end);
+        i = end;
+      } else if (ch === '\\' && (src[i + 1] === '(' || src[i + 1] === '[')) {
+        const display = src[i + 1] === '[';
+        const close = src.indexOf(display ? '\\]' : '\\)', i + 2);
+        if (close < 0) { text += src.slice(i, i + 2); i += 2; continue; }
+        put(src.slice(i + 2, close), display);
+        i = close + 2;
+      } else if (ch === '\\' && i + 1 < src.length) {
+        text += src.slice(i, i + 2);
+        i += 2;
+      } else if (ch === '$') {
+        const display = src[i + 1] === '$';
+        const open = display ? 2 : 1;
+        let close = -1;
+        for (let j = i + open; j < src.length; j++) {
+          if (src[j] === '\\') { j += 1; continue; }
+          if (!display && src[j] === '\n' && src[j + 1] === '\n') break;
+          if (src[j] === '$' && (!display || src[j + 1] === '$')) { close = j; break; }
+        }
+        const tex = close < 0 ? '' : src.slice(i + open, close);
+        // (as TeX and Markdown both have it: no formula is empty, and an
+        // inline one neither opens nor closes on a space, so "$5 and $6" is money)
+        if (!tex.trim() || (!display && (/^\s|\s$/.test(tex)))) { text += ch; i += 1; continue; }
+        put(tex, display);
+        i = close + open;
+      } else {
+        text += ch;
+        i += 1;
+      }
+    }
+    return { text, maths };
+  }
+
+  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, pace, clock, liftMath, mathMark });
 })(typeof window === 'undefined' ? globalThis : window);

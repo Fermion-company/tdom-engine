@@ -144,6 +144,44 @@
     $('wall').textContent = `${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`;
   }
 
+  // ---- a note, read as Markdown with TeX math (present-core.js liftMath) ----
+  // The note is the author's own text, yet it is shown as text only: HTML
+  // written in it is printed, not run; a link opens only to http(s), in
+  // another window; a picture is its caption. A formula KaTeX cannot read
+  // (a macro of the document's own, say) is shown as written, in red.
+  const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let noteMarkdown = null;
+  function markdown() {
+    if (noteMarkdown || !window.marked) return noteMarkdown;
+    noteMarkdown = new window.marked.Marked({
+      gfm: true,
+      breaks: true,
+      renderer: {
+        html: ({ text }) => escapeHtml(text),
+        link({ href, tokens }) {
+          const inner = this.parser.parseInline(tokens);
+          return /^https?:\/\//i.test(href) ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner;
+        },
+        image: ({ text }) => escapeHtml(text),
+      },
+    });
+    return noteMarkdown;
+  }
+  function noteView(note) {
+    const view = document.createElement('div');
+    view.className = 'note';
+    const md = markdown();
+    if (!md) { view.textContent = note; view.classList.add('plain'); return view; }
+    const { text, maths } = core.liftMath(note);
+    view.innerHTML = md.parse(text).replace(/(\d+)/g, (mark, n) => {
+      const math = maths[Number(n)];
+      if (!math) return '';
+      if (!window.katex) return escapeHtml(math.display ? `\\[${math.tex}\\]` : `$${math.tex}$`);
+      return window.katex.renderToString(math.tex, { displayMode: math.display, throwOnError: false, strict: 'ignore', trust: false });
+    });
+    return view;
+  }
+
   // ---- every slide at once (G): a slide picked is where the talk goes ----
   // Each slide as it stands complete (its last step), with its number and
   // the time rehearsed on it. The talk's clock runs on beneath it.
@@ -204,11 +242,7 @@
     $('step').textContent = frame.steps > 1 ? `${pos.step} / ${frame.steps} 手目` : '';
     const notes = $('notes');
     notes.textContent = '';
-    for (const note of notesOf.get(pos.frame) ?? []) {
-      const p = document.createElement('p');
-      p.textContent = note;
-      notes.appendChild(p);
-    }
+    for (const note of notesOf.get(pos.frame) ?? []) notes.appendChild(noteView(note));
   }
 
   function go(to, fromPeer = false) {

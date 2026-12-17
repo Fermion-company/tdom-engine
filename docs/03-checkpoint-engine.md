@@ -213,6 +213,8 @@ embed 表示では、表示中の手にポインタを乗せると、つかむ�
 
 発表者の画面の「一覧」（G）は、全 slide を完成した姿（最後の手）で並べ、番号・手数・リハーサルの時間を添える。選んだ slide の最初の手へ発表が移り、ほかの窓もそれに従う。開いているあいだも時計は止めない。
 
+発表者の画面のメモ（`\note{...}`）は Markdown として読み、数式（`$…$`・`$$…$$`・`\(…\)`・`\[…\]`）は KaTeX で組む。数式は Markdown に渡す前に抜き出して印に置き換え（present-core.js `liftMath`）、あとで組んだものに戻す。メモに書かれた HTML は実行せず文字として出す。marked と KaTeX は `web/notes-vendor/` に同梱している（どちらも MIT）。
+
 viewer も同じ BroadcastChannel を聞く：発表の位置が来ると、その slide をその手で表示して見える位置へ送り、slide が替わったときは embed の host に `source`（紙面のクリックと同じメッセージ）でその frame の開始行を見せてもらう。行と root のパスは slide map（`/canonical/slides` の `file`、`fromLine`）から取る。
 
 発表者の画面は、時計が動いているあいだ各 slide にいた時間を数え、slide を離れたとき・止めたとき・窓を閉じたときに `POST /present/timings` で engine に渡す。slide の名前は開始行（`\begin{frame}` の行）と、同じ開始行のうち何番目か（`frameKeys`）。だから並べ替えても、前後に slide を足しても、時間はその slide に付いたままで、見出しを書き換えると離れる。engine はそれを project の `.tex64/rehearsal.json` に書く（`engine/checkpoint/rehearsal-times.js`。root のファイルごとに 1 項目、開いたときに読む。読めないファイルは「時間なし」として扱う。engine 自身の sample には書かない）。もう一度リハーサルした slide は新しい時間に置き換わり、`DELETE /present/timings`（発表者の画面の「時間の記録を消す」）はその root の項目を消す。渡されるたびに `/events` に `present-timings` を流し、viewer は `GET /present/timings` と `/slides/source` から frame 番号ごとの時間を読んで、各 slide の表示中の手の左下に出す。発表者の画面には、開いたときに engine が持っていた時間が「前回」として出る。時計が動いているあいだは、前回の同じ地点との差（`pace`）も出す：時計を動かし始めた slide からいまの slide の手前までの前回の時間と、いまの slide にいる時間（前回かけた時間まで）を足したものを、今回の経過時間から引く。途中に前回の時間がない slide があるとき、開始した slide より前に戻ったときは出さない。同じ engine の窓どうしは BroadcastChannel で位置を揃え、どちらの窓のキーでも両方が動く。embed の viewer では、↑ ↓ と同じ帯の発表のボタンがその slide の表示中の手から発表者の画面を別の窓で開く。そのとき viewer が host から受けた theme（`?theme=`）を渡し、発表者の画面はそれに合わせて明暗を切り替える（渡されないときは OS の設定に従う。聴衆の画面は常に黒）。
