@@ -1,0 +1,88 @@
+// The presenter's place in a beamer talk and what stands around it
+// (docs/03, 「beamer」). Pure: web/present.js draws from these.
+//
+// A place is { frame, step }: the frame's number in the talk and the overlay
+// step within it. It is kept by frame and step, not by page, so a line typed
+// into an earlier slide during a rehearsal does not move the talk to another
+// slide: the page is read from the slide map of the paper that is current.
+(function (root) {
+  const frameAt = (map, index) => map?.frames?.find((frame) => frame.index === index) ?? null;
+
+  // The nearest place the map has: the frame if it is there (else the last
+  // one), the step within what the frame has now.
+  function clamp(map, pos) {
+    const frames = map?.frames ?? [];
+    if (!frames.length) return null;
+    const index = Math.min(Math.max(Math.trunc(Number(pos?.frame)) || 1, 1), frames.length);
+    const frame = frames[index - 1];
+    const step = Math.min(Math.max(Math.trunc(Number(pos?.step)) || 1, 1), frame.steps);
+    return { frame: frame.index, step };
+  }
+
+  function pageOf(map, pos) {
+    const frame = frameAt(map, pos?.frame);
+    return frame ? frame.from + pos.step - 1 : null;
+  }
+
+  /**
+   * how: 'next' / 'prev' (a step; over a frame's end into the next frame's
+   * first step, back into the previous frame's last: the way the slide
+   * looked when it was left), 'next-slide' / 'prev-slide' (a frame; its
+   * first step), 'first', 'last'.
+   * Returns the place, or null where there is none further.
+   */
+  function move(map, pos, how) {
+    const at = clamp(map, pos);
+    if (!at) return null;
+    const frames = map.frames;
+    const i = frames.findIndex((frame) => frame.index === at.frame);
+    const frame = frames[i];
+    if (how === 'next') {
+      if (at.step < frame.steps) return { frame: at.frame, step: at.step + 1 };
+      return i + 1 < frames.length ? { frame: frames[i + 1].index, step: 1 } : null;
+    }
+    if (how === 'prev') {
+      if (at.step > 1) return { frame: at.frame, step: at.step - 1 };
+      return i > 0 ? { frame: frames[i - 1].index, step: frames[i - 1].steps } : null;
+    }
+    if (how === 'next-slide') return i + 1 < frames.length ? { frame: frames[i + 1].index, step: 1 } : null;
+    if (how === 'prev-slide') return at.step > 1 ? { frame: at.frame, step: 1 } : i > 0 ? { frame: frames[i - 1].index, step: 1 } : null;
+    if (how === 'first') return { frame: frames[0].index, step: 1 };
+    if (how === 'last') return { frame: frames[frames.length - 1].index, step: frames[frames.length - 1].steps };
+    return null;
+  }
+
+  // The text of \note{...} and \note[item]{...} in a frame's lines, one
+  // entry per note, as the source has it (comments dropped). A frame without
+  // lines (the map did not pair with the source) has none to show.
+  function frameNotes(text, frame) {
+    if (!Number.isInteger(frame?.fromLine) || !Number.isInteger(frame?.toLine)) return [];
+    const body = String(text).split('\n').slice(frame.fromLine - 1, frame.toLine)
+      .map((line) => line.replace(/(^|[^\\])%.*$/, '$1')).join('\n');
+    const notes = [];
+    const re = /\\note\s*(?:<[^>]*>\s*)?(?:\[[^\]]*\]\s*)?\{/g;
+    for (let m = re.exec(body); m; m = re.exec(body)) {
+      let depth = 1;
+      let i = re.lastIndex;
+      for (; i < body.length && depth > 0; i++) {
+        if (body[i] === '\\') i += 1;
+        else if (body[i] === '{') depth += 1;
+        else if (body[i] === '}') depth -= 1;
+      }
+      if (depth !== 0) break;
+      const note = body.slice(re.lastIndex, i - 1).replace(/\r/g, '').split('\n').map((line) => line.trim()).join('\n').trim();
+      if (note) notes.push(note);
+      re.lastIndex = i;
+    }
+    return notes;
+  }
+
+  // m:ss, or h:mm:ss from an hour on.
+  function clock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const two = (n) => String(n).padStart(2, '0');
+    return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+  }
+
+  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, clock });
+})(typeof window === 'undefined' ? globalThis : window);

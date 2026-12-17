@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>発表 — tdom</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg: #14181f; --panel: #1c2129; --line: #2c333f; --text: #e8ebf0; --dim: #97a0af; --accent: #6f9be8; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Hiragino Sans", sans-serif; overflow: hidden; }
+  button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 11px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .paper { position: relative; background: #000; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; min-height: 0; min-width: 0; }
+  .paper img { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
+  .paper img[hidden] { display: none; }
+  .paper .end { color: var(--dim); font-size: 15px; }
+  .label { color: var(--dim); font-size: 12px; letter-spacing: .04em; }
+
+  /* the presenter's own screen */
+  body.presenter #audience-only { display: none; }
+  #presenter { height: 100%; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px 16px; padding: 14px 16px; }
+  #bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+  #bar .spacer { flex: 1; }
+  #place { font-variant-numeric: tabular-nums; }
+  #now-col { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
+  #now { cursor: pointer; }
+  #side { display: grid; grid-template-rows: auto minmax(0, 0.9fr) auto minmax(0, 1fr); gap: 6px; min-height: 0; }
+  #notes { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow: auto; white-space: pre-wrap; font-size: 15px; line-height: 1.7; }
+  #notes:empty::before { content: attr(data-empty); color: var(--dim); font-size: 13px; }
+  #notes p { margin: 0 0 .7em; }
+  #foot { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 22px; }
+  #elapsed { font-size: 44px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+  #elapsed.paused { color: var(--dim); }
+  #slide-time, #wall { font-size: 18px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #foot .spacer { flex: 1; }
+  #message { color: var(--dim); }
+
+  /* the audience's screen: the slide and nothing else */
+  body.audience { background: #000; cursor: none; }
+  body.audience #presenter { display: none; }
+  body.audience #audience-only { height: 100%; border-radius: 0; }
+  body.audience #audience-only img { background: #000; }
+  body.audience #audience-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); color: #9aa3b2; background: rgba(20, 24, 31, .8); padding: 5px 12px; border-radius: 7px; font-size: 13px; transition: opacity .4s; }
+  body.audience #audience-hint.gone { opacity: 0; pointer-events: none; }
+  body.presenter #audience-hint { display: none; }
+</style>
+</head>
+<body class="presenter">
+<div id="presenter">
+  <div id="bar">
+    <span id="place"></span>
+    <span id="message"></span>
+    <span class="spacer"></span>
+    <button id="open-audience" type="button" title="聴衆に見せる窓を開く（プロジェクター側へ移して全画面に）">聴衆用の画面を開く</button>
+  </div>
+  <div id="now-col">
+    <span class="label">いま</span>
+    <div class="paper" id="now" title="クリックで次へ"><img alt="" hidden><span class="end" hidden></span></div>
+  </div>
+  <div id="side">
+    <span class="label" id="next-label">次</span>
+    <div class="paper" id="next"><img alt="" hidden><span class="end" hidden>ここで終わり</span></div>
+    <span class="label">メモ（\note）</span>
+    <div id="notes" data-empty="このスライドに \note はありません"></div>
+  </div>
+  <div id="foot">
+    <span id="elapsed" class="paused" title="経過時間">0:00</span>
+    <span id="slide-time" title="このスライドに入ってから"></span>
+    <button id="timer-toggle" type="button">開始</button>
+    <button id="timer-reset" type="button">0 に戻す</button>
+    <span class="spacer"></span>
+    <span class="label">→ 次　← 前　↓ ↑ スライド単位　Home / End</span>
+    <span id="wall"></span>
+  </div>
+</div>
+<div class="paper" id="audience-only"><img alt="" hidden><span class="end" hidden></span></div>
+<div id="audience-hint">F で全画面　→ ← で送り戻し</div>
+<script src="/present-core.js"></script>
+<script src="/present.js"></script>
+</body>
+</html>

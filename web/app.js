@@ -5816,6 +5816,20 @@ for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1,
   button.dataset.by = String(by);
   slideMoveBar.appendChild(button);
 }
+// (the talk from this slide: the presenter's screen in a window of its own, present.js)
+const slidePresentButton = document.createElement('button');
+slidePresentButton.type = 'button';
+slidePresentButton.className = 'slide-present';
+slidePresentButton.textContent = '▶';
+slidePresentButton.title = 'このスライドから発表 / Present from this slide';
+slidePresentButton.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const frame = Number(slideMoveBar.dataset.frame);
+  const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
+  const step = Number(String(page?.dataset.slideStep ?? '').split('/')[0]) || 1;
+  window.open(`/present#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
+});
+slideMoveBar.appendChild(slidePresentButton);
 document.body.appendChild(slideMoveBar);
 let slideMoveSeq = 0;
 let slideMoveBusy = false;
@@ -5834,7 +5848,7 @@ function placeSlideMoveBar(page) {
   slideMoveBar.children[1].disabled = frame <= 1;
   slideMoveBar.children[2].disabled = frame >= frames.length;
   // (the right edge, under the step label: a slide's heading stands at its top left)
-  slideMoveBar.style.left = `${Math.round(rect.right - 86)}px`;
+  slideMoveBar.style.left = `${Math.round(rect.right - 112)}px`;
   slideMoveBar.style.top = `${Math.round(Math.max(rect.top, bounds.top) + 30)}px`;
   slideMoveBar.hidden = false;
 }

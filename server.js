@@ -3425,6 +3425,7 @@ const server = http.createServer(async (req, res) => {
       return serveHostWebModule(res, url.pathname.slice('/host/web/'.length));
     }
     if (req.method === 'GET' && url.pathname === '/compare') return serveStatic(res, 'compare.html');
+    if (req.method === 'GET' && url.pathname === '/present') return serveStatic(res, 'present.html');
     if (
       req.method === 'GET' &&
       (url.pathname === '/app.js' ||
@@ -3436,6 +3437,8 @@ const server = http.createServer(async (req, res) => {
         url.pathname === '/viewport-math.js' ||
         url.pathname === '/view-anchor.js' ||
         url.pathname === '/slide-steps.js' ||
+        url.pathname === '/present-core.js' ||
+        url.pathname === '/present.js' ||
         url.pathname === '/source-line-map.js' ||
         url.pathname === '/canonical-anchor-raster.js' ||
         url.pathname === '/style.css' ||
