@@ -5795,6 +5795,85 @@ for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click'])
   }, true);
 }
 
+// ---- beamer: move a slide one place (slide-steps.js moveFrame) ----
+// Embedded only: the source is the host editor's, and the move reaches it as
+// one replacement over the channel a text typed on the paper uses (`edit`).
+// The host applies it only where its buffer still holds the text sent.
+const slideMoveBar = document.createElement('div');
+slideMoveBar.className = 'slide-move-bar';
+slideMoveBar.hidden = true;
+for (const [by, label, title] of [[-1, '↑', '1 つ前へ / Move earlier'], [1, '↓', '1 つ後ろへ / Move later']]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.title = title;
+  button.dataset.by = String(by);
+  slideMoveBar.appendChild(button);
+}
+document.body.appendChild(slideMoveBar);
+let slideMoveSeq = 0;
+let slideMoveBusy = false;
+function placeSlideMoveBar(page) {
+  const frames = slideMap?.sourcePaired ? slideMap.frames : null;
+  if (!embeddedHost || !frames || !page || isSmallSlideStep(page) || !page.dataset.slideFrame) {
+    slideMoveBar.hidden = true;
+    return;
+  }
+  const frame = Number(page.dataset.slideFrame);
+  const rect = page.getBoundingClientRect();
+  const bounds = pagesEl.getBoundingClientRect();
+  slideMoveBar.dataset.frame = String(frame);
+  slideMoveBar.children[0].disabled = frame <= 1;
+  slideMoveBar.children[1].disabled = frame >= frames.length;
+  // (the right edge, under the step label: a slide's heading stands at its top left)
+  slideMoveBar.style.left = `${Math.round(rect.right - 60)}px`;
+  slideMoveBar.style.top = `${Math.round(Math.max(rect.top, bounds.top) + 30)}px`;
+  slideMoveBar.hidden = false;
+}
+pagesEl.addEventListener('mouseover', (ev) => {
+  const page = ev.target instanceof Element ? ev.target.closest('#pages.slide-steps > .page') : null;
+  if (page) placeSlideMoveBar(page);
+});
+pagesEl.addEventListener('mouseleave', (ev) => {
+  if (!(ev.relatedTarget instanceof Node && slideMoveBar.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+});
+slideMoveBar.addEventListener('mouseleave', (ev) => {
+  if (!(ev.relatedTarget instanceof Node && pagesEl.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+});
+pagesEl.addEventListener('scroll', () => { slideMoveBar.hidden = true; }, { passive: true });
+slideMoveBar.addEventListener('click', async (ev) => {
+  const by = Number(ev.target instanceof Element ? ev.target.closest('button')?.dataset.by : NaN);
+  const frame = Number(slideMoveBar.dataset.frame);
+  if (!by || !frame || slideMoveBusy) return;
+  slideMoveBusy = true;
+  try {
+    const res = await fetch('/slides/source', { cache: 'no-store' });
+    if (!res.ok) return;
+    const doc = await res.json();
+    // (the text fetched is the text on screen: same document, same revision)
+    if (Number(doc.documentEpoch) !== documentReset.adoptedEpoch || Number(doc.srcRev) !== Number(appliedSrcRev)) return;
+    const edit = window.TdomSlideSteps.moveFrame(doc.text, doc.slides.frames, frame, by);
+    if (!edit) return;
+    window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+      documentEpoch: documentReset.adoptedEpoch, action: 'edit',
+      sessionId: `slide-move-${Date.now()}-${++slideMoveSeq}`, regionId: 'slide-move', kind: 'text',
+      file: doc.file, start: edit.start, end: edit.end, baseValue: edit.baseValue,
+      value: edit.replacement, replacement: edit.replacement, cancel: false, finish: true,
+      sourceRev: appliedSrcRev, sourceText: doc.text }, '*');
+    // The map of the moved source, before its exact paper comes: a frame
+    // keeps its steps, so the pages regroup as the moved slides will stand.
+    // The map of the next canonical generation replaces it (loadSlideMap).
+    const shown = new Map(edit.frames.filter((f) => slideShown.has(f.was)).map((f) => [f.index, slideShown.get(f.was)]));
+    slideShown.clear();
+    for (const [index, step] of shown) slideShown.set(index, step);
+    slideMap = { ...doc.slides, frames: edit.frames.map(({ was, ...f }) => f) };
+    refreshSlideSteps();
+    slideMoveBar.hidden = true;
+  } catch { /* nothing moved */ } finally {
+    slideMoveBusy = false;
+  }
+});
+
 function syncCanonical() {
   void loadSlideMap();
   if (docResync.boot) return;

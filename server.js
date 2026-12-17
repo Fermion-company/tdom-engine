@@ -4288,6 +4288,20 @@ const server = http.createServer(async (req, res) => {
           items.map((item) => ({ ...item, locationIndex })))
       });
     }
+    // The root's text with the slide map of that very text: what a viewer
+    // needs to move a frame as one exact replacement (web/slide-steps.js
+    // moveFrame). Answered only while the exact paper is of the current
+    // source and its frames pair with the source's lines.
+    if (req.method === 'GET' && url.pathname === '/slides/source') {
+      res.setHeader('Cache-Control', 'no-store');
+      const rootSource = engine.getSource();
+      const slides = engine.canonical.slideMap();
+      const current = !pendingDocumentReset && slides?.rev === engine.srcRev && engine.canonical.sourceMatches(rootSource);
+      if (!slides || !current || !slides.sourcePaired) {
+        return json(res, { reason: !slides ? 'not-slides' : !current ? 'pending' : 'unpaired' }, 409);
+      }
+      return json(res, { file: activeProject.filePath, text: rootSource, srcRev: engine.srcRev, documentEpoch, slides });
+    }
     if (req.method === 'GET' && url.pathname === '/canonical/slides') {
       res.setHeader('Cache-Control', 'no-store');
       const id = url.searchParams.get('c');

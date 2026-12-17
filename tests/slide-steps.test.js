@@ -6,7 +6,7 @@ import vm from 'node:vm';
 
 const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../web/slide-steps.js', import.meta.url), 'utf8'), context);
-const { plan } = context.TdomSlideSteps;
+const { plan, moveFrame } = context.TdomSlideSteps;
 const MAP = { pages: 5, frames: [{ index: 1, from: 1, to: 1, steps: 1 }, { index: 2, from: 2, to: 4, steps: 3 }, { index: 3, from: 5, to: 5, steps: 1 }] };
 const row = (steps, page) => ({ ...steps.get(page) });
 
@@ -27,4 +27,71 @@ test('a map of a paper with another number of pages groups nothing', () => {
   assert.equal(plan(MAP, 6, new Map()), null);
   assert.equal(plan(null, 5, new Map()), null);
   assert.equal(plan({ pages: 5, frames: [MAP.frames[1]] }, 5, new Map()), null);
+});
+
+const TEXT = String.raw`\documentclass{beamer}
+\begin{document}
+\begin{frame}\titlepage\end{frame}
+% between one and two
+\begin{frame}{Two}
+a \pause b
+\end{frame}
+
+\section{S}
+\begin{frame}{Three}
+c
+\end{frame}
+\end{document}
+`;
+const FRAMES = [
+  { index: 1, from: 1, to: 1, steps: 1, fromLine: 3, toLine: 3 },
+  { index: 2, from: 2, to: 3, steps: 2, fromLine: 5, toLine: 7 },
+  { index: 3, from: 4, to: 4, steps: 1, fromLine: 10, toLine: 12 },
+];
+const applyEdit = (text, edit) => {
+  const lines = text.split('\n');
+  const offset = ({ line, column }) => lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
+  assert.equal(text.slice(offset(edit.start), offset(edit.end)), edit.baseValue);
+  return text.slice(0, offset(edit.start)) + edit.replacement + text.slice(offset(edit.end));
+};
+
+test('moving a frame later trades it with the next and leaves what stands between', () => {
+  const edit = moveFrame(TEXT, FRAMES, 2, 1);
+  const moved = applyEdit(TEXT, edit);
+  assert.equal(moved, String.raw`\documentclass{beamer}
+\begin{document}
+\begin{frame}\titlepage\end{frame}
+% between one and two
+\begin{frame}{Three}
+c
+\end{frame}
+
+\section{S}
+\begin{frame}{Two}
+a \pause b
+\end{frame}
+\end{document}
+`);
+  assert.deepEqual(edit.frames.map(({ index, was, from, to, fromLine, toLine }) => [index, was, from, to, fromLine, toLine]),
+    [[1, 1, 1, 1, 3, 3], [2, 3, 2, 2, 5, 7], [3, 2, 3, 4, 10, 12]]);
+});
+
+test('moving a frame earlier is the same trade from the other side, and twice is the source again', () => {
+  const earlier = moveFrame(TEXT, FRAMES, 2, -1);
+  const once = applyEdit(TEXT, earlier);
+  assert.ok(once.indexOf('{Two}') < once.indexOf('titlepage'));
+  assert.deepEqual(earlier.frames.map(({ was, from, to, fromLine, toLine }) => [was, from, to, fromLine, toLine]),
+    [[2, 1, 2, 3, 5], [1, 3, 3, 7, 7], [3, 4, 4, 10, 12]]);
+  const back = moveFrame(once, earlier.frames, 1, 1);
+  assert.equal(applyEdit(once, back), TEXT);
+});
+
+test('no move past either end, nor of a frame that shares its lines with other text', () => {
+  assert.equal(moveFrame(TEXT, FRAMES, 1, -1), null);
+  assert.equal(moveFrame(TEXT, FRAMES, 3, 1), null);
+  const shared = TEXT.replace(String.raw`\begin{frame}{Two}`, String.raw`x \begin{frame}{Two}`);
+  assert.equal(moveFrame(shared, FRAMES, 2, 1), null);
+  const tail = TEXT.replace('c\n' + String.raw`\end{frame}`, 'c\n' + String.raw`\end{frame} y`);
+  assert.equal(moveFrame(tail, FRAMES, 2, 1), null);
+  assert.equal(moveFrame(TEXT, FRAMES.map(({ fromLine, toLine, ...frame }) => frame), 2, 1), null);
 });

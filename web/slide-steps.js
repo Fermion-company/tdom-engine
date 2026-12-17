@@ -65,5 +65,61 @@
     }
   }
 
-  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply });
+  /**
+   * The edit that moves a frame one place (`by` = -1 earlier, +1 later).
+   * text: the source the map's lines are of; frames: the map's, with lines.
+   * Only the two frames change places: whatever stands between them (blank
+   * lines, a \section, a comment) stays where it is.
+   * Returns null where it cannot be one exact replacement: no neighbour, or
+   * a frame that does not own its lines (text before \begin{frame} on its
+   * first line, or after \end{frame} on its last: moving whole lines would
+   * carry that text along).
+   * Else { start, end, baseValue, replacement, frames }: the replaced range
+   * (1-based line and column, end exclusive), its text now and after, and
+   * the map as the moved source will give it (a frame keeps its steps).
+   */
+  function moveFrame(text, frames, index, by) {
+    const at = frames.findIndex((frame) => frame.index === index);
+    const other = at + by;
+    if (at < 0 || (by !== 1 && by !== -1) || other < 0 || other >= frames.length) return null;
+    const first = frames[Math.min(at, other)];
+    const second = frames[Math.max(at, other)];
+    const lines = String(text).split('\n');
+    const owns = (frame) => Number.isInteger(frame.fromLine) && Number.isInteger(frame.toLine) &&
+      frame.fromLine >= 1 && frame.toLine <= lines.length && frame.toLine >= frame.fromLine &&
+      /^\s*\\begin\s*\{frame\}/.test(lines[frame.fromLine - 1]) &&
+      /\\end\s*\{frame\}\s*(?:%.*)?\r?$/.test(lines[frame.toLine - 1]);
+    if (!owns(first) || !owns(second) || second.fromLine <= first.toLine) return null;
+    const cut = (from, to) => lines.slice(from - 1, to).join('\n');
+    const a = cut(first.fromLine, first.toLine);
+    const between = lines.slice(first.toLine, second.fromLine - 1);
+    const b = cut(second.fromLine, second.toLine);
+    const join = (x, y) => [x, ...between, y].join('\n');
+    // Pages: the two frames trade places and keep their step counts.
+    const order = frames.map((frame) => frame);
+    order[Math.min(at, other)] = second;
+    order[Math.max(at, other)] = first;
+    let page = 1;
+    let line = 0;
+    const moved = order.map((frame, i) => {
+      const from = page;
+      page += frame.steps;
+      // (lines: only the two that moved change; the second's start shifts by the difference in length)
+      const span = frame.toLine - frame.fromLine;
+      const fromLine = frame === second ? first.fromLine
+        : frame === first ? first.fromLine + (second.toLine - second.fromLine) + 1 + between.length
+        : frame.fromLine;
+      line = fromLine + span;
+      return { ...frame, index: i + 1, was: frame.index, from, to: page - 1, fromLine, toLine: line };
+    });
+    return {
+      start: { line: first.fromLine, column: 1 },
+      end: { line: second.toLine, column: lines[second.toLine - 1].replace(/\r$/, '').length + 1 },
+      baseValue: join(a, b).replace(/\r$/, ''),
+      replacement: join(b.replace(/\r$/, ''), a).replace(/\r$/, ''),
+      frames: moved,
+    };
+  }
+
+  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame });
 })(typeof window === 'undefined' ? globalThis : window);

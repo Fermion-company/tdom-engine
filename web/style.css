@@ -464,6 +464,28 @@ section, aside { min-width: 0; min-height: 0; display: flex; flex-direction: col
 #pages.slide-steps > .page.slide-step-small { width: 100%; cursor: pointer; opacity: 0.82; }
 #pages.slide-steps > .page.slide-step-small:hover { opacity: 1; outline: 2px solid var(--accent, #2f6fed); outline-offset: 1px; }
 #pages.slide-steps > .page.slide-step-small > * { pointer-events: none; }
+.slide-move-bar {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(20, 24, 31, 0.72);
+}
+.slide-move-bar[hidden] { display: none; }
+.slide-move-bar button {
+  width: 24px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #fff;
+  font: 600 13px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.slide-move-bar button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
+.slide-move-bar button:disabled { opacity: 0.35; cursor: default; }
 #pages.slide-steps > .page[data-slide-step]::after {
   content: attr(data-slide-step);
   position: absolute;
