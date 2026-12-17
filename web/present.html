@@ -33,6 +33,9 @@
     --text-soft: #A9A79F;
     --accent: #1F7F79;
     --accent-hover: #1C7570;
+    --accent-strong: #7FD3DC;
+    --accent-soft: rgba(127, 211, 220, 0.14);
+    --danger-soft: rgba(248, 81, 73, 0.15);
     --focus-ring: rgba(127, 211, 220, 0.45);
     --warning-soft: rgba(210, 153, 34, 0.15);
     --warning-text: #E3B341;
@@ -58,6 +61,9 @@
     --text-soft: #5E5D59;
     --accent: #1A7A75;
     --accent-hover: #176B66;
+    --accent-strong: #10706B;
+    --accent-soft: rgba(30, 138, 132, 0.12);
+    --danger-soft: rgba(220, 38, 38, 0.1);
     --focus-ring: rgba(30, 138, 132, 0.4);
     --warning-soft: rgba(217, 119, 6, 0.12);
     --warning-text: #92400E;
@@ -72,16 +78,20 @@
   body { background: var(--bg); color: var(--text); font: 13px/1.5 var(--ui); letter-spacing: 0.01em; overflow: hidden; }
   :focus:not(:focus-visible) { outline: none; }
 
-  /* the host's dialog button (theme.css .tool-button, .is-primary, .is-danger) */
-  button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--panel-border-strong); border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-  button:hover { background: var(--control-bg); }
-  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  /* The buttons are the host's top bar: its tools (theme.css .topbar-tool),
+     an icon with no box at rest and a tint when pointed at, named by its
+     tooltip; and the clock's start as its Build button (#build-button), the
+     one tinted in the accent. */
+  button { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; margin: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-soft); font: inherit; cursor: pointer; transition: background-color .12s ease, color .12s ease; }
+  button:hover { background: var(--control-bg); color: var(--text); }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
   button svg { flex: none; width: 16px; height: 16px; }
-  button.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
-  button.primary:hover { background: var(--accent-hover); }
-  /* (theme.css .tool-button.is-quiet at rest; its danger colours when pointed at) */
-  button.danger { border-color: transparent; color: var(--text-soft); }
-  button.danger:hover { border-color: var(--danger-border); background: var(--danger-faint); color: var(--danger-text); }
+  button.primary { width: 34px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); color: var(--accent-strong); }
+  button.primary:hover { background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent) 18%); color: var(--accent-strong); }
+  button.danger:hover { background: var(--danger-soft); color: var(--danger-text); }
+  #timer-toggle .pause, #timer-toggle[data-running] .play { display: none; }
+  #timer-toggle[data-running] .pause { display: block; }
   /* (a key as the host shows one: theme.css .zotero-keys kbd) */
   kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1px solid var(--panel-border-strong); border-bottom-width: 2px; border-radius: 4px; font: 11px/16px var(--mono); text-align: center; color: var(--text-soft); }
 
@@ -128,10 +138,8 @@
   #pace:empty { display: none; }
   #pace.behind { color: var(--warning-text); }
   #pace.ahead { color: var(--success-text); }
-  .controls { display: flex; align-items: center; gap: 8px; }
-  /* (wide enough for its longest word, 一時停止: the row does not shift as it changes) */
-  #timer-toggle { min-width: calc(4em + 30px); }
-  .controls .danger { margin-left: 8px; }
+  .controls { display: flex; align-items: center; gap: 2px; }
+  .controls .primary { margin-right: 6px; }
   #wall { font-size: 20px; font-weight: 400; line-height: 1; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 
   /* the audience's screen: the slide and nothing else */
@@ -151,7 +159,7 @@
   #overview-head { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; }
   #overview-head .spacer { flex: 1; }
   #overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; align-content: start; overflow: auto; padding: 3px; }
-  #overview-grid button { display: block; height: auto; padding: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: var(--radius-md); background: var(--panel-muted); text-align: left; }
+  #overview-grid button { display: block; width: auto; height: auto; padding: 0; color: var(--text); transform: none; overflow: hidden; border: 1px solid var(--panel-border); border-radius: var(--radius-md); background: var(--panel-muted); text-align: left; }
   #overview-grid button img { display: block; width: 100%; height: auto; background: #fff; }
   #overview-grid button .cap { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
   #overview-grid button .cap b { color: var(--text); }
@@ -168,8 +176,8 @@
     <span id="message"></span>
     <span class="spacer"></span>
     <span class="keys"><kbd>→</kbd><span>次</span><kbd>←</kbd><span>前</span><kbd>↓</kbd><kbd>↑</kbd><span>スライド単位</span><kbd>Home</kbd><kbd>End</kbd><span>最初・最後</span><kbd>G</kbd><span>一覧</span></span>
-    <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg><span>一覧</span></button>
-    <button id="open-audience" type="button" title="聴衆に見せる窓を開く（プロジェクター側へ移して全画面に）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg><span>聴衆用の画面を開く</span></button>
+    <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）" aria-label="スライド一覧"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg></button>
+    <button id="open-audience" type="button" title="聴衆用の画面を開く（聴衆に見せる窓を開く（プロジェクター側へ移して全画面に））" aria-label="聴衆用の画面を開く"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg></button>
   </div>
   <div id="now-col">
     <span class="label">いま</span>
@@ -193,9 +201,9 @@
     <span id="pace" title="前のリハーサルの同じ地点と比べた遅れ・進み"></span>
     <span class="spacer"></span>
     <div class="controls">
-      <button id="timer-toggle" class="primary" type="button">開始</button>
-      <button id="timer-reset" type="button">0 に戻す</button>
-      <button id="times-clear" class="danger" type="button" title="このスライド集について残してある、各スライドの時間の記録を消す">時間の記録を消す</button>
+      <button id="timer-toggle" class="primary" type="button" title="時計を動かす" aria-label="時計を動かす"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path class="play" d="M8 5v14l11-7z"/><path class="pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+      <button id="timer-reset" type="button" title="時計を 0 に戻す" aria-label="時計を 0 に戻す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+      <button id="times-clear" class="danger" type="button" title="時間の記録を消す（このスライド集について残してある、各スライドの時間の記録を消す）" aria-label="時間の記録を消す"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg></button>
     </div>
     <div class="clock">
       <span class="label">時刻</span>

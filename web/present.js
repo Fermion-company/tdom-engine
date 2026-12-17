@@ -126,7 +126,10 @@
     account();
     $('elapsed').textContent = core.clock(elapsed());
     $('elapsed').classList.toggle('paused', timer.since === null);
-    $('timer-toggle').textContent = timer.since === null ? (timer.ran ? '再開' : '開始') : '一時停止';
+    const toggle = $('timer-toggle');
+    const label = timer.since === null ? (timer.ran ? '時計を再開する' : '時計を動かす') : '時計を止める';
+    toggle.toggleAttribute('data-running', timer.since !== null);
+    if (toggle.title !== label) { toggle.title = label; toggle.setAttribute('aria-label', label); }
     $('slide-time').textContent = timer.slideSince === null ? '' : `このスライド ${core.clock(performance.now() - timer.slideSince)}`;
     const earlier = before.get(keys.get(pos.frame));
     $('slide-before').textContent = earlier === undefined ? '' : `前回 ${core.clock(earlier)}`;
