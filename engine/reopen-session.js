@@ -242,6 +242,7 @@ export class ReopenSession {
       if (!this.savedOnly) patches = await this.paper.patchesFor(this.source, request.seq, typeset);
       else for (const typed of [false, true]) {
         const want = this.wanted(typed);
+        trace?.('want', { typed, files: want?.map(w => w.file) ?? null });
         if (!want || want.length > 1 || tried && want[0]?.file === tried.file && want[0]?.text === tried.text) continue;
         tried = want[0] ?? {};
         patches = want.length ? await this.paper.patchesFor(want[0].text, request.seq, typeset, want[0].file) : [];

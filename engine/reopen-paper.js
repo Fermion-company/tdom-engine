@@ -11,6 +11,7 @@ import { isPathInside } from './project-inputs.js';
 import { parsePdfPageGeometries } from './checkpoint/canonical.js';
 import { pdfPageSvgArgs } from './checkpoint/util/svg.js';
 import { changedLines, indexSheets, previewBudget } from './reopen-preview.js';
+import { trace } from './checkpoint/reopen-trace.js';
 
 const budget = previewBudget(totalmem());
 const execute = promisify(execFile);
@@ -42,7 +43,7 @@ export async function readSheets(input, file, source, cwd = path.dirname([].conc
   const normal = name => path.resolve(cwd, name).replace(/^[a-z]:/, drive => drive.toUpperCase());
   const names = new Set([].concat(file).map(normal));
   let post = false;
-  let tag, carry = '', sheet = 0, header = '';
+  let tag, carry = '', sheet = 0, header = '', paged = false;
   const reader = createGunzip();
   reader.setEncoding('utf8');
   if (typeof input.pipe === 'function') input.on('error', error => reader.destroy(error)).pipe(reader);
@@ -58,16 +59,21 @@ export async function readSheets(input, file, source, cwd = path.dirname([].conc
       carry = block.slice(end);
       if (carry.length > budget / 64) return null;
       const rows = block.slice(0, end);
-      if (!sheet) {
+      // (the header ends where the first sheet opens, whichever file's it is)
+      if (!paged) {
         header += rows;
         if (header.length > budget / 32) return null;
+        paged = /^\{\d+\r?$/m.test(rows);
       }
       for (const m of rows.matchAll(/^Input:(\d+):(.+)$/gm)) {
         if (!names.has(normal(m[2]))) continue;
         if (tag && tag !== +m[1]) return null;
         tag = +m[1];
       }
+      // A file the root reads is named where it is first read, sheets into
+      // the map: the sheet it is on is counted from the start.
       if (tag) sheet = indexSheets(rows, tag, index, sheet, index.y);
+      else for (const m of rows.matchAll(/^\{(\d+)\r?$/gm)) sheet = +m[1];
       const after = post ? 0 : rows.indexOf('Post scriptum:');
       if (after >= 0) {
         if (rows.slice(post ? 0 : after + 'Post scriptum:'.length).trim()) return null;
@@ -203,11 +209,13 @@ export class ReopenPaper {
     const then = this.textOf(file);
     if (typeof then !== 'string') return null;
     const changes = changedLines(then, text, budget / 4, !!this.saved, file > 0);
+    trace?.('lines', { file, changed: changes?.length ?? null });
     if (!changes) return null;
     if (!changes.length) return [];
     if (!typeset) return null;
     if (file) for (const edit of changes) edit.file = file;
     const sheets = await this.sheetsFor(file, new Set(changes.map(edit => edit.number)));
+    trace?.('sheets', { file, read: !!sheets, page: sheets?.[changes[0].number] ?? null, y: sheets?.y?.[changes[0].number] ?? null });
     if (!sheets || this.closed || this.seq !== seq) return null;
     const byPage = new Map();
     for (const edit of changes) {

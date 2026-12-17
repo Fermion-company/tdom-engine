@@ -81,6 +81,24 @@ test('subdirectory inputs resolve from the Build cwd', async () => {
   assert.equal(await readSheets(trace('other/main.tex'), file, 'a\nb', cwd), null);
 });
 
+test('a file the root reads is indexed by any name the map may have for it, however far into the map it is named', async () => {
+  const cwd = path.resolve('work');
+  const head = 'Input:1:canon.tex\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\n';
+  // (more sheets than a header may hold before the file is first read)
+  const filler = '{1\n' + 'x1,1:5,6\n'.repeat(400000) + '}1\n{2\nx1,2:5,6\n}2\n';
+  const late = name => gzipSync(head + filler + 'Input:7:' + name + '\n{3\nx7,2:65536,131072\n}3\nPost scriptum:\n');
+  const own = path.resolve('project/ch1.tex'), copy = path.join(cwd, 'overlay/ch1.tex');
+  for (const named of [own, copy, 'overlay/ch1.tex']) {
+    const index = await readSheets(late(named), [copy, own], 'a\nb\nc', cwd);
+    assert.equal(index[2], 3, named);
+    assert.ok(index.y[2] > 0);
+  }
+  assert.equal(await readSheets(late(path.resolve('project/ch2.tex')), [copy, own], 'a\nb\nc', cwd), null, 'another file');
+  // (both names in one map: which was read is not known)
+  const both = gzipSync(head + '{1\nx1,1:5,6\n}1\nInput:7:' + own + '\nInput:8:' + copy + '\n{2\nx7,2:5,6\n}2\nPost scriptum:\n');
+  assert.equal(await readSheets(both, [copy, own], 'a\nb\nc', cwd), null);
+});
+
 test('simultaneous requests share a render and never evict a pending page', async () => {
   const calls = [];
   const render = async (cmd, args) => {
