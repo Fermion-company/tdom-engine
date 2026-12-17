@@ -20,6 +20,7 @@
 //     canonical result on screen and reports the TeX error.
 
 import { auxWithIncluded, includedAuxOf, pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
+import { buildSlideMap } from './slide-map.js';
 import { projectIndexCommand } from './index-tool.js';
 import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
@@ -2316,6 +2317,8 @@ export class CanonicalRenderer {
       // seeded with that file reads these with it.
       includedAux: includedAuxOf(seedFiles.aux, this.workDir),
       furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch) : null,
+      // beamer only: which pages are the steps of which frame (slide-map.js).
+      slides: this.#readSlideMap(source, pageCount, compileStartedAt),
       shipPaint: shipPaintWatch ? this.#readShipPaint(pageCount) : null,
     };
     if (this.disposed || compileEpoch !== this.compileEpoch) {
@@ -3506,6 +3509,26 @@ export class CanonicalRenderer {
    * Per-page plain text of the canonical PDF (for the exactness
    * verification pass). Returns null when pdftotext is unavailable.
    */
+  // The .nav of this run, and only of this run: one left by an earlier
+  // source (the class changed, or this run stopped writing it) has another
+  // paper's frames, so it must be as new as the compile and count its pages.
+  #readSlideMap(source, pageCount, compileStartedAt) {
+    try {
+      const nav = path.join(this.workDir, 'canon.nav');
+      if (statSync(nav).mtimeMs < Math.floor(compileStartedAt / 1000) * 1000) return null;
+      const map = buildSlideMap(readFileSync(nav, 'utf8'), source);
+      return map?.pages === pageCount ? map : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The slide map of a generation (the current one by default), or null where its paper is not beamer's. */
+  slideMap(id = null) {
+    const cur = this.#resolveGeneration(id);
+    return cur?.slides ? { id: cur.id, rev: cur.rev, ...cur.slides } : null;
+  }
+
   async pageTexts(id = null) {
     const cur = this.#resolveGeneration(id);
     if (!cur) return null;

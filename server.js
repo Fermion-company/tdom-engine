@@ -4285,6 +4285,12 @@ const server = http.createServer(async (req, res) => {
           items.map((item) => ({ ...item, locationIndex })))
       });
     }
+    if (req.method === 'GET' && url.pathname === '/canonical/slides') {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = url.searchParams.get('c');
+      const slides = engine.canonical.slideMap(id ? Number(id) : null);
+      return json(res, slides ?? { frames: [] }, slides ? 200 : 404);
+    }
     if (req.method === 'GET' && url.pathname === '/canonical/text') {
       const id = url.searchParams.get('c');
       const pages = await engine.canonical.pageTexts(id ? Number(id) : null);

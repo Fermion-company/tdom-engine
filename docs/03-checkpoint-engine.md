@@ -197,6 +197,8 @@ resident の TeX は、どの block も高さ `\maxdimen` の 1 枚の page（do
 
 beamer class は frame ごとに実ページ高と output routine を使うため、dormant galley のページ割りを表示できない。safety gate は `shipping-exact` 表示を選び、編集時は直前の canonical slides を保持する。差し替えには完成した Shipping 出力、または新しい canonical を使う。
 
+beamer は overlay の 1 手ごとに 1 ページを出すので、PDF のページ数は frame の数と一致しない。どのページがどの frame の何手目かは、その run の `.nav` にある `\beamer@framepages` だけが持っている。`slide-map.js` がこれを読み、canonical の世代に `slides`（frame ごとの `from` / `to` / `steps`）として残す。`GET /canonical/slides` がそれを返し、beamer でない紙面では 404 になる。frame の行範囲（`fromLine` / `toLine`）は、root の source にある `frame` 環境の数が `.nav` の frame 数と一致するときだけ順番で対応づけ、`sourcePaired` で有無を示す（`\againframe`、マクロで作った frame、読み込んだファイルの中の frame があると数が合わず、行は付かない）。build-import で取り込んだ世代は `slides` を持たない。
+
 structured safety は raw 本文だけでは判定しない。preamble と展開済み project body にある
 ローカル定義（`newcommand` / primitive `def` / `let` / `newenvironment` / xparse 系）を軽量 lexer で読み、
 `multicols`・`paracol`・`longtable`・`twocolumn` / `onecolumn`・強制列/改ページ・output routine
