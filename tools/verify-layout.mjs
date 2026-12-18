@@ -74,6 +74,26 @@ async function enginePages() {
     }
     const dls = engine.getDisplayLists();
     const geo = engine.getGeometry();
+    // At opening, the viewer takes an unbound footer from the engine's
+    // exact page (web/app.js retainedFurnitureRects). Check those actual
+    // baselines against the separate truth compile, with the same tolerance.
+    // Never fill in the body, a listed footer, or a different generation.
+    const exact = engine.canonical.last;
+    if (exact && exact.rev === engine.srcRev && exact.id === engine.openingAuthority?.id &&
+        exact.pageCount === dls.length && geo?.textheight > 0) {
+      const bottom = 72 + (geo.topmargin ?? 0) + (geo.headheight ?? 0) + (geo.headsep ?? 0) + geo.textheight;
+      let pages;
+      for (const [i, dl] of dls.entries()) {
+        const paper = exact.papers?.[i];
+        if (!dl.hfUnknown?.includes('f') || dl.hfSince > exact.rev ||
+            dl.commands.some(c => c.op === 'folio' || c.hfSlot === 'f') ||
+            !paper || paper.rotation || !(Math.abs(paper.w - geo.paperwidth) < 0.5) ||
+            !(Math.abs(paper.h - geo.paperheight) < 0.5)) continue;
+        pages ??= pdfRuns(exact.pdf);
+        const footer = pages[i].filter(g => g.y > bottom && g.y <= paper.h);
+        dls[i] = { ...dl, exactFooter: footer };
+      }
+    }
     const debug = process.env.TDOM_DEBUG_BLOCKS
       ? {
           blocks: engine.blocks.map((block) => ({
@@ -191,7 +211,7 @@ function toLines(glyphs) {
 
 /** Display list -> glyph line starts + chunk windows. */
 function dlLines(dl) {
-  const glyphs = [];
+  const glyphs = [...(dl.exactFooter ?? [])];
   const chunks = [];
   for (const cmd of dl.commands) {
     // (a run drawn from its font's outlines stands where its glyphs would: display-list.js `outline`)
