@@ -20,6 +20,7 @@
 //     canonical result on screen and reports the TeX error.
 
 import { auxWithIncluded, includedAuxOf, pageNumberOutputsChange, paginationAuxChange } from './shipping-seeds.js';
+import { buildSlideMap } from './slide-map.js';
 import { projectIndexCommand } from './index-tool.js';
 import { awakeNow as processAwakeNow } from './awake-clock.js';
 import { execFile, texMainFile, resolveTexPath } from '../proc.js';
@@ -2316,6 +2317,8 @@ export class CanonicalRenderer {
       // seeded with that file reads these with it.
       includedAux: includedAuxOf(seedFiles.aux, this.workDir),
       furniture: furnitureWatch ? this.#readFurnitureState(pageCount, furnitureWatch) : null,
+      // beamer only: which pages are the steps of which frame (slide-map.js).
+      slides: this.#readSlideMap(source, pageCount, compileStartedAt),
       shipPaint: shipPaintWatch ? this.#readShipPaint(pageCount) : null,
     };
     if (this.disposed || compileEpoch !== this.compileEpoch) {
@@ -3141,7 +3144,29 @@ export class CanonicalRenderer {
   //   'not-an-input' the pass did not read this file, or read other text
   //   'unreadable'   the pass's SyncTeX or PDF text could not be read
   //   'no-ink'       the pass read it all and typeset nothing for this line
-  async jumpToSource({ file, line, source, rootSource = source, rev, why = null, verticalWriting = false } = {}) {
+  // beamer reads a frame's body as an argument and typesets it once per
+  // step, so SyncTeX has no record for most lines of a frame: the lookup
+  // below then answers from the nearest line that has one, and for a frame's
+  // heading or first paragraph that is the \end{frame} of the frame before
+  // (measured: the body line of frame 3 gave a page of frame 2; frame 2's
+  // gave no answer). Where the slide map pairs frames with source lines, a
+  // line inside a frame is answered on that frame's pages: by its own record
+  // when that is there, else by the record of the frame's \end{frame}.
+  async jumpToSource(request = {}) {
+    const hit = await this.#jumpBySyncTeX(request);
+    const { file, line, source, rootSource = source, rev } = request;
+    const cur = this.#resolveGeneration(hit?.id ?? null);
+    const frame = cur?.slides?.sourcePaired && cur.rev === rev && source === rootSource &&
+      existingRealpath(file) === path.join(this.workDir, 'canon.tex')
+      ? cur.slides.frames.find((f) => line >= f.fromLine && line <= f.toLine) : null;
+    const inFrame = (answer) => answer && answer.page >= frame.from && answer.page <= frame.to;
+    if (!frame || inFrame(hit)) return hit;
+    const end = line === frame.toLine ? null : await this.#jumpBySyncTeX({ ...request, line: frame.toLine, why: null });
+    // (`line` in an answer is the line whose record gave it: here the frame's last)
+    return inFrame(end) ? end : hit;
+  }
+
+  async #jumpBySyncTeX({ file, line, source, rootSource = source, rev, why = null, verticalWriting = false } = {}) {
     const explain = reason => { if (why && !why.reason) why.reason = reason; };
     if (!file || !Number.isInteger(line) || line < 1 || typeof source !== 'string') return null;
     const cur = this.#acquireGeneration(null);
@@ -3503,6 +3528,26 @@ export class CanonicalRenderer {
    * Per-page plain text of the canonical PDF (for the exactness
    * verification pass). Returns null when pdftotext is unavailable.
    */
+  // The .nav of this run, and only of this run: one left by an earlier
+  // source (the class changed, or this run stopped writing it) has another
+  // paper's frames, so it must be as new as the compile and count its pages.
+  #readSlideMap(source, pageCount, compileStartedAt) {
+    try {
+      const nav = path.join(this.workDir, 'canon.nav');
+      if (statSync(nav).mtimeMs < Math.floor(compileStartedAt / 1000) * 1000) return null;
+      const map = buildSlideMap(readFileSync(nav, 'utf8'), source);
+      return map?.pages === pageCount ? map : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The slide map of a generation (the current one by default), or null where its paper is not beamer's. */
+  slideMap(id = null) {
+    const cur = this.#resolveGeneration(id);
+    return cur?.slides ? { id: cur.id, rev: cur.rev, ...cur.slides } : null;
+  }
+
   async pageTexts(id = null) {
     const cur = this.#resolveGeneration(id);
     if (!cur) return null;

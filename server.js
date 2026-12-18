@@ -23,6 +23,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { CheckpointEngine } from './engine/checkpoint/engine-v3.js';
 import { scoreReverseText } from './engine/checkpoint/jump-sync.js';
+import { readRehearsalTimes, writeRehearsalTimes } from './engine/checkpoint/rehearsal-times.js';
 import { documentBounds, segmentBody } from './engine/segmenter.js';
 import { SourceStore } from './engine/source-store.js';
 import { editPageRenderIds } from './engine/checkpoint/update-helpers.js';
@@ -2391,7 +2392,43 @@ engine.onCanonical = (info) => {
 engine.onShipRepaginated = (srcRev) => broadcast({ kind: 'ship-repaginated', srcRev });
 engine.onShipWave = (info) => {
   broadcast({ kind: 'ship-wave', ...info });
+  tellPresenters(info);
 };
+
+// A presenter's screen (web/present.js) shows two pages and is told only
+// that a complete wave has come: which generation, of which revision, of how
+// many pages. It is not a viewer on /events, where every key's display
+// lists would be written for it too.
+const presentClients = new Set();
+// The time a rehearsal spent on each slide (web/present.js), kept under the
+// slide's key (present-core.js frameKeys) for the viewer to show on the
+// slides. Of the document that is open, kept with its project
+// (engine/checkpoint/rehearsal-times.js).
+let slideTimings = { epoch: null, file: null, slides: new Map() };
+// (the engine's own sample is no project: its times stay in memory)
+const rehearsalProject = () => (activeProject.overlayDir ? activeProject.docDir : null);
+function currentSlideTimings() {
+  if (slideTimings.epoch !== documentEpoch || slideTimings.file !== activeProject.filePath) {
+    const project = rehearsalProject();
+    slideTimings = { epoch: documentEpoch, file: activeProject.filePath,
+      slides: project ? readRehearsalTimes(project, activeProject.filePath) : new Map() };
+  }
+  return slideTimings;
+}
+function keepSlideTimings(timings) {
+  const project = rehearsalProject();
+  if (!project) return;
+  try { writeRehearsalTimes(project, timings.file, timings.slides); }
+  catch (error) { console.warn(`[tdom] rehearsal times not written: ${error.message}`); }
+}
+function tellPresenters(wave) {
+  if (!presentClients.size || wave.partial || wave.overtaken || !Array.isArray(wave.pages)) return;
+  const event = `data: ${JSON.stringify({ kind: 'ship-wave', documentEpoch, gen: wave.gen, srcRev: wave.srcRev,
+    pass: wave.pass ?? null, pageCount: wave.pages.length, changedPages: wave.changedPages ?? null })}\n\n`;
+  for (const res of presentClients) {
+    try { res.write(event); } catch { presentClients.delete(res); }
+  }
+}
 
 // What is shown has its glyphs as text (page-picture.js). The geometry reader
 // gets the outlines the text was made from, where every glyph stands in the
@@ -3422,6 +3459,7 @@ const server = http.createServer(async (req, res) => {
       return serveHostWebModule(res, url.pathname.slice('/host/web/'.length));
     }
     if (req.method === 'GET' && url.pathname === '/compare') return serveStatic(res, 'compare.html');
+    if (req.method === 'GET' && url.pathname === '/present') return serveStatic(res, 'present.html');
     if (
       req.method === 'GET' &&
       (url.pathname === '/app.js' ||
@@ -3431,6 +3469,9 @@ const server = http.createServer(async (req, res) => {
         url.pathname === '/direct-edit-geometry.js' ||
         url.pathname === '/viewport-math.js' ||
         url.pathname === '/view-anchor.js' ||
+        url.pathname === '/slide-steps.js' ||
+        url.pathname === '/present-core.js' ||
+        url.pathname === '/present.js' ||
         url.pathname === '/source-line-map.js' ||
         url.pathname === '/canonical-anchor-raster.js' ||
         url.pathname === '/style.css' ||
@@ -3440,6 +3481,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname.startsWith('/host/mathlive/')) {
       return serveHostMathLive(res, decodeURIComponent(url.pathname.slice('/host/mathlive/'.length)));
+    }
+    // vendored Markdown and math for the presenter's notes (present.js noteView)
+    if (req.method === 'GET' && url.pathname.startsWith('/notes-vendor/')) {
+      return serveStatic(res, url.pathname.slice(1));
     }
     // vendored pdf.js (used by the side-by-side compare page)
     if (req.method === 'GET' && url.pathname.startsWith('/pdfjs/')) {
@@ -4262,6 +4307,27 @@ const server = http.createServer(async (req, res) => {
           items.map((item) => ({ ...item, locationIndex })))
       });
     }
+    // The root's text with the slide map of that very text: what a viewer
+    // needs to move a frame as one exact replacement (web/slide-steps.js
+    // moveFrame). Answered only while the exact paper is of the current
+    // source and its frames pair with the source's lines.
+    if (req.method === 'GET' && url.pathname === '/slides/source') {
+      res.setHeader('Cache-Control', 'no-store');
+      const rootSource = engine.getSource();
+      const slides = engine.canonical.slideMap();
+      const current = !pendingDocumentReset && slides?.rev === engine.srcRev && engine.canonical.sourceMatches(rootSource);
+      if (!slides || !current || !slides.sourcePaired) {
+        return json(res, { reason: !slides ? 'not-slides' : !current ? 'pending' : 'unpaired' }, 409);
+      }
+      return json(res, { file: activeProject.filePath, text: rootSource, srcRev: engine.srcRev, documentEpoch, slides });
+    }
+    if (req.method === 'GET' && url.pathname === '/canonical/slides') {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = url.searchParams.get('c');
+      const slides = engine.canonical.slideMap(id ? Number(id) : null);
+      // (`file`: the root the frames' lines are lines of, for a viewer that shows a frame's source)
+      return json(res, slides ? { ...slides, file: activeProject.filePath } : { frames: [] }, slides ? 200 : 404);
+    }
     if (req.method === 'GET' && url.pathname === '/canonical/text') {
       const id = url.searchParams.get('c');
       const pages = await engine.canonical.pageTexts(id ? Number(id) : null);
@@ -4499,6 +4565,32 @@ const server = http.createServer(async (req, res) => {
         'Content-Disposition': 'inline; filename="tdom-export.pdf"',
       });
       return res.end(pdf);
+    }
+    if (req.method === 'GET' && url.pathname === '/present/timings') {
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, { documentEpoch, slides: [...currentSlideTimings().slides].map(([key, ms]) => ({ key, ms })) });
+    }
+    if (url.pathname === '/present/timings' && (req.method === 'POST' || req.method === 'DELETE')) {
+      const timings = currentSlideTimings();
+      if (req.method === 'DELETE') timings.slides.clear();
+      else {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        if (Number(body.documentEpoch) !== documentEpoch) return json(res, { error: 'stale document epoch' }, 409);
+        // (a slide rehearsed again takes its new time; the others keep theirs)
+        for (const slide of Array.isArray(body.slides) ? body.slides : []) {
+          if (typeof slide?.key === 'string' && slide.key && Number.isFinite(slide.ms) && slide.ms >= 0) timings.slides.set(slide.key, Math.round(slide.ms));
+        }
+      }
+      keepSlideTimings(timings);
+      broadcast({ kind: 'present-timings' });
+      return json(res, { ok: true, slides: timings.slides.size });
+    }
+    if (req.method === 'GET' && url.pathname === '/present/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write(`retry: ${EVENT_RETRY_MS}\n:ok\n\n`);
+      presentClients.add(res);
+      req.on('close', () => presentClients.delete(res));
+      return;
     }
     if (req.method === 'GET' && url.pathname === '/events') {
       res.writeHead(200, {

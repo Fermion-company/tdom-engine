@@ -4019,13 +4019,19 @@ function activePaperPage(first, last, pageAt, viewport, editor) {
   let best = first, fraction = 0;
   for (let n = first; n <= last; n++) {
     const page = pageAt(n);
-    if (!page) continue;
+    if (!page || page.classList?.contains('slide-step-small')) continue; // (beamer: beside its slide, not a sheet of the stack)
     const rect = page.getBoundingClientRect();
     if (rect.top >= viewport.bottom) break;
     const overlap = Math.min(rect.bottom, viewport.bottom) - Math.max(rect.top, viewport.top);
     if (overlap <= 0 || rect.height <= 0) continue;
     if (editingInView && editor.element.parentElement === page) return n;
-    const visible = overlap / Math.min(rect.height, viewport.bottom - viewport.top);
+    // A scroll offset is a whole number of device pixels, so a page scrolled
+    // to stands up to a pixel past the edge (-0.1 px measured). That is
+    // rounding, not a page partly out of view: counted as cut, a short page
+    // just gone to (a slide: three fit in the pane) lost to the next one
+    // that happened to be wholly in view, and the toolbar named that one.
+    const whole = Math.min(rect.height, viewport.bottom - viewport.top);
+    const visible = whole - overlap < 1 ? 1 : overlap / whole;
     if (visible > fraction) { best = n; fraction = visible; }
   }
   return best;
@@ -5444,7 +5450,367 @@ function ensureShell(n) {
 }
 
 /** Reconcile shells + per-page overlays after a canonical compile lands. */
+// ---- beamer: the steps of a frame as one slide (slide-steps.js) ----
+// The map is the canonical generation's (GET /canonical/slides), so it is of
+// the paper on screen only while that paper has the generation's pages:
+// TdomSlideSteps.plan answers nothing otherwise and the pages stack plainly.
+let slideMap = null;
+let slideMapFor = null; // the canonical id asked for last
+const slideShown = new Map(); // frame -> the step shown in place of the last
+let slideMapAhead = null; // { map, shown, times } of a slide edit sent to the host (editSlide)
+function refreshSlideSteps() {
+  if (slideMapAhead && slideMapAhead.map.pages === pageDivs.size) {
+    slideMap = slideMapAhead.map;
+    slideShown.clear();
+    for (const [index, step] of slideMapAhead.shown) slideShown.set(index, step);
+    slideTimeOf = slideMapAhead.times;
+    slideMapAhead = null;
+  }
+  const map = previewPolicy === 'shipping-exact' ? slideMap : null;
+  window.TdomSlideSteps.apply(pagesEl, window.TdomSlideSteps.plan(map, pageDivs.size, slideShown));
+  stampSlideTimes();
+}
+// The time a rehearsal spent on each slide (present.js), on the slide's
+// shown step. `slideTimeOf` is by frame number, of the map on screen.
+let slideTimeOf = new Map();
+let slideTimesSeq = 0;
+function stampSlideTimes() {
+  for (const page of pagesEl.querySelectorAll(':scope > .page')) {
+    const ms = page.classList.contains('slide-step-small') ? undefined : slideTimeOf.get(Number(page.dataset.slideFrame));
+    if (ms === undefined) delete page.dataset.slideTime;
+    else if (page.dataset.slideTime !== window.TdomPresent.clock(ms)) page.dataset.slideTime = window.TdomPresent.clock(ms);
+  }
+}
+async function loadSlideTimes() {
+  const seq = ++slideTimesSeq;
+  const times = new Map();
+  try {
+    const kept = slideMap?.sourcePaired ? await fetch('/present/timings', { cache: 'no-store' }).then((res) => res.json()) : null;
+    if (kept?.slides?.length) {
+      // (the slides' names are read from the text the map is of: answered only while the exact paper is current)
+      const res = await fetch('/slides/source', { cache: 'no-store' });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc.slides?.id !== slideMap?.id) return;
+      const msOf = new Map(kept.slides.map((slide) => [slide.key, slide.ms]));
+      for (const [index, key] of window.TdomPresent.frameKeys(doc.text, doc.slides.frames)) {
+        if (msOf.has(key)) times.set(index, msOf.get(key));
+      }
+    }
+  } catch { return; }
+  if (seq !== slideTimesSeq) return;
+  slideTimeOf = times;
+  stampSlideTimes();
+}
+async function loadSlideMap() {
+  const id = previewPolicy === 'shipping-exact' ? Number(canonical?.id) || null : null;
+  if (id === slideMapFor) return refreshSlideSteps();
+  slideMapFor = id;
+  let map = null;
+  if (id) {
+    try {
+      const res = await fetch(`/canonical/slides?c=${id}`, { cache: 'no-store' });
+      if (res.ok) map = await res.json();
+    } catch { /* no map: the plain stack */ }
+    if (slideMapFor !== id) return;
+  }
+  slideMap = map;
+  slideMapAhead = null;
+  // (the times were by the frame numbers of the map before: read again for this one)
+  slideTimeOf = new Map();
+  refreshSlideSteps();
+  void loadSlideTimes();
+}
+// A small step is not a sheet of the stack the reader scrolls: it stands
+// beside its frame's shown step, so whatever asks "which page is at this
+// height" must pass it over, and whatever goes to a page by its number
+// (goto-page, a Jump, a handoff) shows that step first.
+const isSmallSlideStep = (div) => !!div?.classList?.contains('slide-step-small');
+function showSlideStepOfPage(n) {
+  const div = pageDivs.get(n);
+  if (!isSmallSlideStep(div)) return false;
+  slideShown.set(Number(div.dataset.slideFrame), Number(String(div.dataset.slideStep).split('/')[0]));
+  refreshSlideSteps();
+  return true;
+}
+// (the page of the step shown for the frame a small step belongs to)
+function shownSlidePageOf(n) {
+  const div = pageDivs.get(n);
+  if (!isSmallSlideStep(div)) return n;
+  const shown = pagesEl.querySelector(`.page[data-slide-frame="${div.dataset.slideFrame}"]:not(.slide-step-small)`);
+  return Number(shown?.dataset.page) || n;
+}
+// A page box made or dropped after the map came (a shell for a page first
+// scrolled to, a paper that grew) takes its place, or ends the grouping.
+new MutationObserver((records) => {
+  if (slideMap && records.some((record) => record.addedNodes.length || record.removedNodes.length)) refreshSlideSteps();
+}).observe(pagesEl, { childList: true });
+// A small step is a control, not paper: the press that picks it must not
+// reach the handlers that read a press on a page as a place in the source.
+for (const type of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'click']) {
+  pagesEl.addEventListener(type, (ev) => {
+    const small = ev.target instanceof Element ? ev.target.closest('.page.slide-step-small') : null;
+    if (!small || ev.button !== 0) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    if (type !== 'click') return;
+    showSlideStepOfPage(Number(small.dataset.page));
+  }, true);
+}
+
+// ---- beamer: move a slide one place (slide-steps.js moveFrame) ----
+// Embedded only: the source is the host editor's, and the move reaches it as
+// one replacement over the channel a text typed on the paper uses (`edit`).
+// The host applies it only where its buffer still holds the text sent.
+const slideMoveBar = document.createElement('div');
+slideMoveBar.className = 'slide-move-bar';
+slideMoveBar.hidden = true;
+// (icons drawn as the host's toolbar draws them: a 24-unit box, a 1.8 stroke, round ends)
+const slideIcon = (paths) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const slideMoveGrip = document.createElement('button');
+slideMoveGrip.type = 'button';
+slideMoveGrip.className = 'slide-move-grip';
+slideMoveGrip.innerHTML = slideIcon([6, 12, 18].map((y) => `<circle cx="9" cy="${y}" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="${y}" r="1.5" fill="currentColor" stroke="none"/>`).join(''));
+slideMoveGrip.title = 'つかんで並べ替え / Drag to reorder';
+slideMoveBar.appendChild(slideMoveGrip);
+for (const [by, label, title] of [[-1, slideIcon('<path d="M12 19V5M5 12l7-7 7 7"/>'), '1 つ前へ / Move earlier'], [1, slideIcon('<path d="M12 5v14M19 12l-7 7-7-7"/>'), '1 つ後ろへ / Move later']]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.innerHTML = label;
+  button.title = title;
+  button.dataset.by = String(by);
+  slideMoveBar.appendChild(button);
+}
+// (the talk from this slide: the presenter's screen in a window of its own, present.js)
+const slidePresentButton = document.createElement('button');
+slidePresentButton.type = 'button';
+slidePresentButton.className = 'slide-present';
+slidePresentButton.innerHTML = slideIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M10.5 8.5v5l4-2.5z"/>');
+slidePresentButton.title = 'このスライドから発表 / Present from this slide';
+slidePresentButton.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const frame = Number(slideMoveBar.dataset.frame);
+  const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
+  const step = Number(String(page?.dataset.slideStep ?? '').split('/')[0]) || 1;
+  // (the presenter's screen takes the host's theme as this page took it: ?theme=)
+  const theme = document.body.classList.contains('is-embed-light') ? 'light' : 'dark';
+  window.open(`/present?theme=${theme}#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
+});
+slideMoveBar.appendChild(slidePresentButton);
+// (a copy of the slide after it, an empty slide after it, the slide taken out:
+// each one replacement in the host's editor, undone there like any edit)
+for (const [op, label, title] of [['copyFrame', slideIcon('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'), '複製 / Duplicate'], ['addFrame', slideIcon('<path d="M12 5v14M5 12h14"/>'), '後ろに空のスライドを追加 / New slide after'], ['dropFrame', slideIcon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'), 'このスライドを削除（エディタで元に戻せます） / Delete (undo in the editor)']]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.innerHTML = label;
+  button.title = title;
+  button.dataset.op = op;
+  slideMoveBar.appendChild(button);
+}
+document.body.appendChild(slideMoveBar);
+let slideMoveSeq = 0;
+let slideMoveBusy = false;
+let slideDrag = null;
+function placeSlideMoveBar(page) {
+  const frames = slideMap?.sourcePaired ? slideMap.frames : null;
+  if (slideDrag) return;
+  if (!embeddedHost || !frames || !page || isSmallSlideStep(page) || !page.dataset.slideFrame) {
+    slideMoveBar.hidden = true;
+    return;
+  }
+  const frame = Number(page.dataset.slideFrame);
+  const rect = page.getBoundingClientRect();
+  const bounds = pagesEl.getBoundingClientRect();
+  slideMoveBar.dataset.frame = String(frame);
+  slideMoveBar.children[1].disabled = frame <= 1;
+  slideMoveBar.children[2].disabled = frame >= frames.length;
+  // (the right edge, under the step label: a slide's heading stands at its top left)
+  slideMoveBar.hidden = false;
+  slideMoveBar.querySelector('[data-op="dropFrame"]').disabled = frames.length < 2;
+  slideMoveBar.style.left = `${Math.round(rect.right - slideMoveBar.offsetWidth - 8)}px`;
+  slideMoveBar.style.top = `${Math.round(Math.max(rect.top, bounds.top) + 30)}px`;
+  slideMoveBar.hidden = false;
+}
+// (mousemove, not mouseover: after a move the pages regroup under a pointer
+// at rest, and the slide then under it is entered without a mouseover)
+pagesEl.addEventListener('mousemove', (ev) => {
+  const page = ev.target instanceof Element ? ev.target.closest('#pages.slide-steps > .page') : null;
+  if (page && (slideMoveBar.hidden || slideMoveBar.dataset.frame !== page.dataset.slideFrame || isSmallSlideStep(page))) placeSlideMoveBar(page);
+}, { passive: true });
+pagesEl.addEventListener('mouseleave', (ev) => {
+  if (!slideDrag && !(ev.relatedTarget instanceof Node && slideMoveBar.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+});
+slideMoveBar.addEventListener('mouseleave', (ev) => {
+  if (!slideDrag && !(ev.relatedTarget instanceof Node && pagesEl.contains(ev.relatedTarget))) slideMoveBar.hidden = true;
+});
+pagesEl.addEventListener('scroll', () => { if (!slideDrag) slideMoveBar.hidden = true; }, { passive: true });
+const moveSlide = (frame, by) => (by ? editSlide(frame, (text, frames) => window.TdomSlideSteps.moveFrame(text, frames, frame, by)) : undefined);
+// `build(text, frames)` gives the one replacement and the map the changed
+// source will have (slide-steps.js moveFrame, copyFrame, addFrame, dropFrame).
+async function editSlide(frame, build) {
+  if (!frame || slideMoveBusy) return;
+  slideMoveBusy = true;
+  try {
+    const res = await fetch('/slides/source', { cache: 'no-store' });
+    if (!res.ok) return;
+    const doc = await res.json();
+    // (the text fetched is the text on screen: same document, same revision)
+    if (Number(doc.documentEpoch) !== documentReset.adoptedEpoch || Number(doc.srcRev) !== Number(appliedSrcRev)) return;
+    const edit = build(doc.text, doc.slides.frames);
+    if (!edit) return;
+    window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+      documentEpoch: documentReset.adoptedEpoch, action: 'edit',
+      sessionId: `slide-move-${Date.now()}-${++slideMoveSeq}`, regionId: 'slide-move', kind: 'text',
+      file: doc.file, start: edit.start, end: edit.end, baseValue: edit.baseValue,
+      value: edit.replacement, replacement: edit.replacement, cancel: false, finish: true,
+      sourceRev: appliedSrcRev, sourceText: doc.text }, '*');
+    // The map of the moved source, before its exact paper comes: a frame
+    // keeps its steps, so the pages regroup as the moved slides will stand.
+    // The map of the next canonical generation replaces it (loadSlideMap).
+    // Where the edit changes the count of pages (a slide copied, added,
+    // taken out), the paper on screen is the old one until its pages come:
+    // the old map stays with it, and the new one waits for a paper of its
+    // own count (refreshSlideSteps).
+    slideMapAhead = {
+      map: { ...doc.slides, pages: edit.pages ?? doc.slides.pages, frames: edit.frames.map(({ was, ...f }) => f) },
+      shown: new Map(edit.frames.filter((f) => slideShown.has(f.was)).map((f) => [f.index, slideShown.get(f.was)])),
+      times: new Map(edit.frames.filter((f) => slideTimeOf.has(f.was)).map((f) => [f.index, slideTimeOf.get(f.was)])),
+    };
+    refreshSlideSteps();
+    slideMoveBar.hidden = true;
+  } catch { /* nothing moved */ } finally {
+    slideMoveBusy = false;
+  }
+}
+slideMoveBar.addEventListener('click', (ev) => {
+  const button = ev.target instanceof Element ? ev.target.closest('button') : null;
+  const frame = Number(slideMoveBar.dataset.frame);
+  if (button?.dataset.by) void moveSlide(frame, Number(button.dataset.by));
+  else if (button?.dataset.op) void editSlide(frame, (text, frames) => window.TdomSlideSteps[button.dataset.op](text, frames, frame));
+});
+
+// Drag by the grip: a line shows the gap the slide would drop into (between
+// two slides, above the first, below the last); the release moves it there
+// in one replacement. Escape, or a release in a gap beside the slide, moves
+// nothing.
+const slideDropLine = document.createElement('div');
+slideDropLine.className = 'slide-drop-line';
+slideDropLine.hidden = true;
+document.body.appendChild(slideDropLine);
+const slideDragTag = document.createElement('div');
+slideDragTag.className = 'slide-drag-tag';
+slideDragTag.hidden = true;
+document.body.appendChild(slideDragTag);
+function slideDropGap(y) {
+  // The slides as they stand: the shown step of each, top to bottom.
+  const shown = [...pagesEl.querySelectorAll(':scope > .page[data-slide-frame]:not(.slide-step-small)')]
+    .map((page) => ({ frame: Number(page.dataset.slideFrame), rect: page.getBoundingClientRect() }))
+    .sort((a, b) => a.frame - b.frame);
+  let gap = 0;
+  while (gap < shown.length && y > (shown[gap].rect.top + shown[gap].rect.bottom) / 2) gap += 1;
+  // The line stands just above the slide below the gap; under the last
+  // slide, below everything of it (its small steps too).
+  let lineY;
+  if (gap < shown.length) lineY = shown[gap].rect.top - 8;
+  else {
+    lineY = shown.length ? shown[shown.length - 1].rect.bottom : 0;
+    for (const page of pagesEl.querySelectorAll(':scope > .page.slide-step-small')) lineY = Math.max(lineY, page.getBoundingClientRect().bottom);
+    lineY += 6;
+  }
+  const side = shown.length ? shown[Math.min(gap, shown.length - 1)].rect : pagesEl.getBoundingClientRect();
+  return { gap, lineY, left: side.left, width: side.width };
+}
+function trackSlideDrag() {
+  if (!slideDrag) return;
+  const bounds = pagesEl.getBoundingClientRect();
+  // Near the top or bottom edge the paper scrolls, faster the nearer.
+  const edge = Math.min(60, bounds.height / 4);
+  const over = slideDrag.y < bounds.top + edge ? slideDrag.y - (bounds.top + edge)
+    : slideDrag.y > bounds.bottom - edge ? slideDrag.y - (bounds.bottom - edge) : 0;
+  if (over) pagesEl.scrollTop += Math.max(-edge, Math.min(edge, over)) / 3;
+  const drop = slideDropGap(slideDrag.y);
+  slideDrag.by = window.TdomSlideSteps.dropBy(slideDrag.frame, drop.gap);
+  slideDropLine.hidden = !slideDrag.by || drop.lineY < bounds.top || drop.lineY > bounds.bottom;
+  slideDropLine.style.top = `${Math.round(drop.lineY)}px`;
+  slideDropLine.style.left = `${Math.round(drop.left)}px`;
+  slideDropLine.style.width = `${Math.round(drop.width)}px`;
+  slideDragTag.style.left = `${Math.round(slideDrag.x + 14)}px`;
+  slideDragTag.style.top = `${Math.round(slideDrag.y + 10)}px`;
+  slideDrag.raf = requestAnimationFrame(trackSlideDrag);
+}
+function endSlideDrag(drop) {
+  const drag = slideDrag;
+  if (!drag) return;
+  slideDrag = null;
+  cancelAnimationFrame(drag.raf);
+  slideDropLine.hidden = true;
+  slideDragTag.hidden = true;
+  slideMoveBar.hidden = true;
+  document.body.classList.remove('slide-dragging');
+  drag.page?.classList.remove('slide-drag-source');
+  if (drop && drag.by) void moveSlide(drag.frame, drag.by);
+}
+slideMoveGrip.addEventListener('pointerdown', (ev) => {
+  const frame = Number(slideMoveBar.dataset.frame);
+  if (ev.button !== 0 || !frame || slideMoveBusy || slideDrag) return;
+  ev.preventDefault();
+  // (the keys come here while it is held: Escape must reach this frame, not the host's editor)
+  slideMoveGrip.focus({ preventScroll: true });
+  slideMoveGrip.setPointerCapture(ev.pointerId);
+  const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
+  slideDrag = { frame, page, x: ev.clientX, y: ev.clientY, by: 0, raf: 0 };
+  page?.classList.add('slide-drag-source');
+  document.body.classList.add('slide-dragging');
+  slideDragTag.textContent = `${frame}`;
+  slideDragTag.hidden = false;
+  trackSlideDrag();
+});
+slideMoveGrip.addEventListener('pointermove', (ev) => {
+  if (slideDrag) { slideDrag.x = ev.clientX; slideDrag.y = ev.clientY; }
+});
+slideMoveGrip.addEventListener('pointerup', () => endSlideDrag(true));
+slideMoveGrip.addEventListener('pointercancel', () => endSlideDrag(false));
+slideMoveGrip.addEventListener('lostpointercapture', () => endSlideDrag(false));
+window.addEventListener('keydown', (ev) => {
+  if (slideDrag && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); endSlideDrag(false); }
+}, true);
+window.addEventListener('blur', () => endSlideDrag(false));
+
+// ---- beamer: the paper and the editor follow the talk ----
+// A presenter's screen of this engine (present.js) tells its windows where
+// the talk is over a BroadcastChannel. The viewer listens too: the slide
+// that is up is brought into view at its step, and, embedded, the host is
+// asked to show the slide's source (the `source` message a click on the
+// paper sends). So what was noticed while rehearsing is under the hand
+// when the presenter turns back to the editor.
+let slideFollowed = null; // the frame the talk was on when last followed
+if ('BroadcastChannel' in window) {
+  new BroadcastChannel('tdom-present').addEventListener('message', (ev) => {
+    const pos = ev.data?.type === 'pos' ? ev.data.pos : null;
+    const frame = slideMap?.frames?.find((f) => f.index === Number(pos?.frame));
+    if (!frame || previewPolicy !== 'shipping-exact') return;
+    const step = Math.min(Math.max(Math.trunc(Number(pos.step)) || 1, 1), frame.steps);
+    slideShown.set(frame.index, step);
+    refreshSlideSteps();
+    const page = pageDivs.get(frame.from + step - 1);
+    if (page?.isConnected && !isSmallSlideStep(page)) {
+      // (not when the slide is already whole in view: a step within it moves nothing)
+      const rect = page.getBoundingClientRect();
+      const bounds = pagesEl.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) pagesEl.scrollTop += rect.top - bounds.top - 16;
+    }
+    if (slideFollowed === frame.index) return;
+    slideFollowed = frame.index;
+    if (embeddedHost && slideMap.sourcePaired && slideMap.file && Number.isInteger(frame.fromLine)) {
+      window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+        documentEpoch: documentReset.adoptedEpoch, action: 'source',
+        file: slideMap.file, line: frame.fromLine, column: 1 }, '*');
+    }
+  });
+}
+
 function syncCanonical() {
+  void loadSlideMap();
   if (docResync.boot) return;
   let opaqueBatch = null;
   if (canonical && canonical.id) {
@@ -11668,7 +12034,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     const currentTopPage = () => {
       const top = pagesEl.getBoundingClientRect().top;
       for (const [n, div] of sortedPages()) {
-        if (div.getBoundingClientRect().bottom - top > 4) return n;
+        if (!div.classList?.contains('slide-step-small') && div.getBoundingClientRect().bottom - top > 4) return n;
       }
       return sortedPages()[0]?.[0] ?? 1;
     };
@@ -11777,6 +12143,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       for (let n = top; n <= last; n++) {
         const sheet = outerPaper ? paperPageElement(n) : pageDivs.get(n);
         if (!sheet) break;
+        if (sheet.classList?.contains('slide-step-small')) continue;
         const rect = sheet.getBoundingClientRect();
         if (!rect.width || !rect.height || rect.bottom < y) continue;
         const paper = activePaperGeometry(sheet);
@@ -12249,6 +12616,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         if (element) scrollPageToViewport(element);
         return;
       }
+      // (beamer: a page asked for by its number becomes the step its slide shows)
+      if (typeof showSlideStepOfPage === 'function') showSlideStepOfPage(Math.round(Number(n)));
       const entry = pageEntryFor(Number(n));
       if (!entry) return;
       scrollPageToViewport(entry[1]);
@@ -12530,6 +12899,14 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           return;
         }
         data = { ...data, page: ownLive ? live : sheet - outerPaper.before };
+      }
+      // beamer: a source line is on every step of its frame's pages, and the
+      // lookup names the first, where an \item<2-> is not yet shown. A Jump
+      // goes to the same place on the step the slide shows; a handoff names
+      // the sheet the static viewer stood on, which becomes the step shown.
+      if (typeof showSlideStepOfPage === 'function') {
+        if (handoff) showSlideStepOfPage(Math.round(Number(data.page)));
+        else data = { ...data, page: shownSlidePageOf(Math.round(Number(data.page))) };
       }
       const entry = pageEntryFor(Number(data.page));
       if (!entry) return;
@@ -12927,6 +13304,11 @@ window.tdomTeardown = () => {
 };
 function receivePreviewEvent(msg) {
   try {
+    // (a rehearsal's times were sent to the engine: present.js)
+    if (msg.kind === 'present-timings') {
+      if (typeof loadSlideTimes === 'function') void loadSlideTimes();
+      return;
+    }
     if (msg.kind === 'reset-pending') {
       beginClientDocumentReset(msg.documentEpoch);
       return;
