@@ -2451,6 +2451,7 @@ const MIME = {
   '.jpeg': 'image/jpeg',
   '.pdf': 'application/pdf',
   '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
 };
 
 function serveStatic(res, rel) {
@@ -2498,6 +2499,7 @@ function serveHostWebModule(res, rel) {
     const normalized = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const allowed =
       /^math\/[A-Za-z0-9_./-]+\.js$/.test(normalized) ||
+      /^pdfjs\/(?:pdf(?:\.worker)?\.min\.mjs|cmaps\/[\w.-]+\.bcmap|standard_fonts\/[\w.-]+\.(?:pfb|ttf)|wasm\/[\w.-]+\.(?:wasm|js))$/.test(normalized) ||
       normalized === 'app/blocks/math-input-utils.js' ||
       normalized === 'app/math-keyboard-data.js';
     if (!allowed || normalized.split('/').includes('..')) throw new Error('bad host module path');
@@ -2505,7 +2507,7 @@ function serveHostWebModule(res, rel) {
     if (!file.startsWith(path.resolve(HOST_WEB_ROOT) + path.sep)) throw new Error('bad host module path');
     const body = readFileSync(file);
     res.writeHead(200, {
-      'Content-Type': 'text/javascript; charset=utf-8',
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': 'no-store',
     });
     res.end(body);
@@ -3472,6 +3474,9 @@ const server = http.createServer(async (req, res) => {
         url.pathname === '/slide-steps.js' ||
         url.pathname === '/present-core.js' ||
         url.pathname === '/present.js' ||
+        url.pathname === '/present-motion.js' ||
+        url.pathname === '/kkbeamer/animation.mjs' ||
+        url.pathname === '/kkbeamer/pdf-layers.mjs' ||
         url.pathname === '/source-line-map.js' ||
         url.pathname === '/canonical-anchor-raster.js' ||
         url.pathname === '/style.css' ||

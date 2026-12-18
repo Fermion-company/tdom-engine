@@ -17,6 +17,10 @@
   const $ = (id) => document.getElementById(id);
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel('tdom-present') : null;
 
+  const paper = $(audience ? 'audience-only' : 'now');
+  const motion = window.TdomMotion(paper, audience);
+  window.addEventListener('pagehide', () => motion.dispose());
+
   let map = null;          // the slide map of the generation shown
   let notesOf = new Map(); // frame index -> [note]
   let notesFor = null;     // the generation the notes were read for
@@ -226,14 +230,15 @@
     picked = Number(tiles[to].dataset.frame);
   }
 
-  function render() {
+  function render(how) {
     const at = core.clamp(map, pos);
     if (!at) return;
     pos = at;
     if (overviewOpen()) drawOverview();
     const page = core.pageOf(map, pos);
-    if (audience) { show($('audience-only'), page); return; }
-    show($('now'), page);
+    show(paper, page);
+    void motion.show(map, page, pictureOf(page).startsWith('/canonical/'), how);
+    if (audience) return;
     const after = core.move(map, pos, 'next');
     show($('next'), after ? core.pageOf(map, after) : null);
     $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次（次のスライド）';
@@ -245,7 +250,7 @@
     for (const note of notesOf.get(pos.frame) ?? []) notes.appendChild(noteView(note));
   }
 
-  function go(to, fromPeer = false) {
+  function go(to, fromPeer = false, how) {
     const at = core.clamp(map, to);
     if (!at) { if (to) pos = to; return; }
     const slideChanged = at.frame !== pos.frame;
@@ -253,15 +258,21 @@
     if (!audience && slideChanged) { account(); sendTimings(); }
     pos = at;
     if (slideChanged && timer.since !== null) timer.slideSince = performance.now();
-    if (moved || fromPeer) render();
-    if (!fromPeer && moved) channel?.postMessage({ type: 'pos', pos });
+    if (moved || fromPeer) render(how);
+    if (!fromPeer && moved) channel?.postMessage({ type: 'pos', pos, how });
     history.replaceState(null, '', `#frame=${pos.frame}&step=${pos.step}`);
   }
-  function step(how) {
+  function step(how, event) {
+    if (motion.command(how, event)) {
+      if (!audience && how === 'next') startTimer();
+      channel?.postMessage({ type: 'motion', how, motion: motion.capture() });
+      return;
+    }
+    if (how === 'replay') return;
     const to = core.move(map, pos, how);
     if (!to) return;
     if (!audience && (how === 'next' || how === 'next-slide')) startTimer();
-    go(to);
+    go(to, false, how);
   }
 
   channel?.addEventListener('message', (ev) => {
@@ -269,16 +280,19 @@
     if (data?.type === 'pos') {
       // (the presenter's clock also starts when the audience's window moved the talk on)
       if (!audience && map && core.pageOf(map, core.clamp(map, data.pos)) > core.pageOf(map, pos)) startTimer();
-      go(data.pos, true);
-    } else if (data?.type === 'hello' && !audience) channel.postMessage({ type: 'pos', pos });
+      go(data.pos, true, data.how);
+      motion.receive(data.motion);
+    } else if (data?.type === 'motion') {
+      if (!audience && data.how === 'next') startTimer();
+      motion.receive(data.motion);
+    } else if (data?.type === 'hello' && !audience) channel.postMessage({ type: 'pos', pos, motion: motion.capture() });
   });
 
   // ---- the paper that is current: asked for once a second ----
   async function refresh() {
     let next = null;
     try {
-      const res = await fetch('/canonical/slides', { cache: 'no-store' });
-      next = res.ok ? await res.json() : null;
+      next = await core.readMap(null, map);
     } catch { return; }
     if (!next?.frames?.length) {
       if (!map && !audience) $('message').textContent = 'beamer のスライドがまだありません（組版を待っています）';
@@ -325,6 +339,7 @@
     if (!audience && (ev.key === 'g' || ev.key === 'G')) { ev.preventDefault(); setOverview(true); return; }
     if (ev.target instanceof HTMLButtonElement && (ev.key === ' ' || ev.key === 'Enter')) return;
     if (KEYS[ev.key]) { ev.preventDefault(); step(KEYS[ev.key]); return; }
+    if (ev.key === 'r' || ev.key === 'R') { step('replay'); return; }
     if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
       if (document.fullscreenElement) void document.exitFullscreen();
@@ -332,12 +347,12 @@
     }
   });
 
+  paper.addEventListener('click', (ev) => step('next', ev));
   if (audience) {
-    $('audience-only').addEventListener('click', () => step('next'));
     setTimeout(() => $('audience-hint').classList.add('gone'), 4000);
     channel?.postMessage({ type: 'hello' });
   } else {
-    $('now').addEventListener('click', () => step('next'));
+    $('motion-replay').addEventListener('click', (ev) => { ev.currentTarget.blur(); step('replay'); });
     $('go-prev').addEventListener('click', (ev) => { ev.currentTarget.blur(); step('prev'); });
     $('go-next').addEventListener('click', (ev) => { ev.currentTarget.blur(); step('next'); });
     $('open-overview').addEventListener('click', (ev) => { ev.currentTarget.blur(); setOverview(true); });

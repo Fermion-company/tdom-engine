@@ -1090,3 +1090,94 @@ body.no-inspector #insp-reopen { display: none; }
   70% { opacity: 1; background: rgba(255, 220, 60, 0.35); }
   100% { opacity: 0; background: rgba(255, 220, 60, 0); }
 }
+
+/* Keep the scrolling paper laid out underneath the slide so the host can
+   still resolve SyncTeX positions and switch back at the selected page. */
+.slide-move-bar button[hidden], #editor-slides [hidden] { display: none; }
+#editor-slides:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  outline: none;
+  background: var(--host-bg);
+  color: var(--host-text);
+}
+.slide-stage {
+  position: relative;
+  min-height: 0;
+  margin: 12px;
+  cursor: pointer;
+}
+.slide-stage :is(img, canvas) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,.16)) drop-shadow(0 3px 7px rgba(0,0,0,.09));
+}
+.slide-stage:has(canvas:not([hidden])) img { display: none; }
+.slide-controls, .slide-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--host-panel-border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#editor-slides button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--host-text-soft);
+  cursor: pointer;
+  font: inherit;
+}
+#editor-slides button:hover { background: var(--host-control-bg); color: var(--host-text); }
+#editor-slides button:focus-visible { outline: 2px solid var(--host-focus-ring); }
+.slide-controls button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  flex: none;
+}
+.slide-controls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#slide-place { white-space: nowrap; min-width: 52px; text-align: center; }
+#editor-slides #motion-status {
+  flex: 1;
+  color: var(--host-text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#editor-slides #slide-present-now { color: var(--host-accent); font-weight: 600; }
+.slide-strip {
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  background: var(--host-control-bg);
+  padding: 8px;
+  scrollbar-width: thin;
+}
+.slide-strip button { padding: 5px; flex: none; }
+.slide-strip img {
+  display: block;
+  height: clamp(36px, 9vh, 72px);
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  margin-bottom: 5px;
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.15);
+}
+#editor-slides [aria-current] { color: var(--host-accent); font-weight: 600; }
+.slide-strip [aria-current] img { outline: 2px solid var(--host-accent); outline-offset: 2px; }
+@media (max-width: 370px) {
+  .slide-controls { gap: 1px; padding-inline: 3px; }
+  #slide-present-now span { display: none; }
+}
+@media (max-height: 350px) { .slide-strip { display: none; } }

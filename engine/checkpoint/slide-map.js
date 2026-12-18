@@ -93,6 +93,8 @@ export function buildSlideMap(nav, source) {
   const sourcePaired = !!ranges && ranges.length === parsed.frames.length;
   return {
     pages: parsed.pages,
+    // A hint for the presenter only. Playback still requires KKB1 in the exact PDF.
+    ...(/\bkkbeamer\b|\\kkb(?:animate|object|transition|beamersetup)\b/.test(stripComments(String(source ?? ''))) ? { kkbeamer: true } : {}),
     sourcePaired,
     frames: parsed.frames.map((frame, i) => ({
       index: i + 1,

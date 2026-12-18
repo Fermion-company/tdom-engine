@@ -832,6 +832,14 @@ function completeClientDocumentReset(epoch) {
 }
 
 function adoptDoc(doc, replayingUpdate = false) {
+  if (slideEpoch !== doc.documentEpoch) {
+    slideEpoch = doc.documentEpoch;
+    slideMapAhead = null;
+    slideMapFor = null;
+    slideMap = null;
+    slideShown.clear();
+    editorSlides?.setMap(null);
+  }
   directEditClickEpoch++;
   cancelDirectOpenings();
   closeDirectEditor();
@@ -5454,10 +5462,33 @@ function ensureShell(n) {
 // The map is the canonical generation's (GET /canonical/slides), so it is of
 // the paper on screen only while that paper has the generation's pages:
 // TdomSlideSteps.plan answers nothing otherwise and the pages stack plainly.
+let slideEpoch = null;
 let slideMap = null;
 let slideMapFor = null; // the canonical id asked for last
 const slideShown = new Map(); // frame -> the step shown in place of the last
 let slideMapAhead = null; // { map, shown, times } of a slide edit sent to the host (editSlide)
+function openSlidePresenter({ frame, step }) {
+  const theme = document.body.classList.contains('is-embed-light') ? 'light' : 'dark';
+  window.open(`/present?theme=${theme}#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
+}
+let returnToSlide = () => {};
+let updateSlideToolbar = () => {};
+const editorSlides = embeddedHost && window.TdomSlideSteps.createDeck(document.getElementById('editor-slides'), {
+  changed(page) {
+    if (page) returnToSlide(page);
+    updateSlideToolbar();
+  },
+  present: openSlidePresenter,
+  source(file, line) {
+    window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+      documentEpoch: documentReset.adoptedEpoch, action: 'source', file, line, column: 1 }, '*');
+  },
+  picture(n, map) {
+    const ship = shipPages.get(n);
+    return ship?.srcRev > map.rev && pageDivs.size === map.pages && !shippingPresentationBlocked()
+      ? shipPageSrc(n, ship) : null;
+  },
+}) || null;
 function refreshSlideSteps() {
   if (slideMapAhead && slideMapAhead.map.pages === pageDivs.size) {
     slideMap = slideMapAhead.map;
@@ -5503,18 +5534,21 @@ async function loadSlideTimes() {
   stampSlideTimes();
 }
 async function loadSlideMap() {
+  const epoch = slideEpoch;
   const id = previewPolicy === 'shipping-exact' ? Number(canonical?.id) || null : null;
   if (id === slideMapFor) return refreshSlideSteps();
   slideMapFor = id;
   let map = null;
   if (id) {
     try {
-      const res = await fetch(`/canonical/slides?c=${id}`, { cache: 'no-store' });
-      if (res.ok) map = await res.json();
+      map = await window.TdomPresent.readMap(id, null, {
+        canonical, previewPolicy, source: serverText, layoutSrcRev: appliedSrcRev, documentEpoch: epoch,
+      });
     } catch { /* no map: the plain stack */ }
-    if (slideMapFor !== id) return;
+    if (slideEpoch !== epoch || slideMapFor !== id) return;
   }
   slideMap = map;
+  editorSlides?.setMap(outerPaper ? null : map);
   slideMapAhead = null;
   // (the times were by the frame numbers of the map before: read again for this one)
   slideTimeOf = new Map();
@@ -5592,9 +5626,7 @@ slidePresentButton.addEventListener('click', (ev) => {
   const frame = Number(slideMoveBar.dataset.frame);
   const page = pagesEl.querySelector(`:scope > .page[data-slide-frame="${frame}"]:not(.slide-step-small)`);
   const step = Number(String(page?.dataset.slideStep ?? '').split('/')[0]) || 1;
-  // (the presenter's screen takes the host's theme as this page took it: ?theme=)
-  const theme = document.body.classList.contains('is-embed-light') ? 'light' : 'dark';
-  window.open(`/present?theme=${theme}#frame=${frame}&step=${step}`, 'tdom-present', 'popup,width=1280,height=800');
+  openSlidePresenter({ frame, step });
 });
 slideMoveBar.appendChild(slidePresentButton);
 // (a copy of the slide after it, an empty slide after it, the slide taken out:
@@ -5612,7 +5644,10 @@ let slideMoveSeq = 0;
 let slideMoveBusy = false;
 let slideDrag = null;
 function placeSlideMoveBar(page) {
-  const frames = slideMap?.sourcePaired ? slideMap.frames : null;
+  const frames = slideMap?.frames;
+  for (const button of slideMoveBar.children) {
+    button.hidden = button !== slidePresentButton && !slideMap?.sourcePaired;
+  }
   if (slideDrag) return;
   if (!embeddedHost || !frames || !page || isSmallSlideStep(page) || !page.dataset.slideFrame) {
     slideMoveBar.hidden = true;
@@ -12313,6 +12348,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0)));
     const postEmbedSnapshot = () => {
       try {
+        if (editorSlides?.active()) editorSlides.render();
         const visible = visiblePageSnapshot();
         const pending = presentationPending(visible.required, visible.outer);
         const ready = previewReady(visible.required, visible.outer);
@@ -12342,7 +12378,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
             pageCountAuthoritative: residentPageCountAuthoritative,
             zoom,
             page: topPage,
-            activePage: toolbarPage(topPage, visible.entries),
+            slides: editorSlides?.snapshot(),
+            activePage: editorSlides?.page() || toolbarPage(topPage, visible.entries),
             viewport: embeddedViewport(topPage),
             painted: previewPainted(visible.required, visible.outer),
             // the sheet the last viewport goto-sync was acknowledged for is
@@ -12622,6 +12659,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!entry) return;
       scrollPageToViewport(entry[1]);
     };
+    returnToSlide = scrollToPage;
+    updateSlideToolbar = scheduleEmbedSnapshot;
     // A newer Jump or the reader's own move makes a pending refinement stale:
     // it must neither scroll back nor bring the marker back.
     let syncRefineGeneration = 0;
@@ -12908,6 +12947,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         if (handoff) showSlideStepOfPage(Math.round(Number(data.page)));
         else data = { ...data, page: shownSlidePageOf(Math.round(Number(data.page))) };
       }
+      if (!handoff) editorSlides?.goto(Number(data.page));
       const entry = pageEntryFor(Number(data.page));
       if (!entry) return;
       // (a handoff naming the reader's source line goes to that line on this
@@ -13000,7 +13040,14 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           Math.abs(paperPx / Number(d.fitPx) - zoom) < 1e-6;
         if (!same || ranged) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
       }
-      else if (d.action === 'goto-page') scrollToPage(Number(d.page));
+      else if (d.action === 'toggle-slides' && ev.source === window.parent) {
+        slideMoveBar.hidden = true;
+        editorSlides?.toggle(Number(d.page), d.locale);
+      }
+      else if (d.action === 'goto-page') {
+        if (editorSlides?.active()) editorSlides.goto(Number(d.page));
+        else scrollToPage(Number(d.page));
+      }
       else if (d.action === 'goto-sync') scrollToSync(d);
       // (the host revealed the paper its handoff placed: the reader's place is kept again)
       else if (d.action === 'handoff-done') handoffHoldUntil = 0;

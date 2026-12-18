@@ -50,6 +50,19 @@
       </span>
     </div>
     <div id="pages"></div>
+    <section id="editor-slides" hidden tabindex="-1" aria-label="スライド / Slides">
+      <div class="slide-stage"><img alt=""></div>
+      <div class="slide-controls">
+        <button type="button" data-move="prev" title="戻る / Back (←)" aria-label="戻る / Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <output id="slide-place"></output>
+        <button type="button" data-move="next" title="進む / Next (→)" aria-label="進む / Next"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        <button type="button" id="motion-replay" data-move="replay" title="再生 / Replay (R)" aria-label="再生 / Replay" hidden><svg viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg></button>
+        <span id="motion-status"></span>
+        <button type="button" id="slide-source" title="原稿の該当箇所へ / Go to source" aria-label="原稿の該当箇所へ / Go to source"><svg viewBox="0 0 24 24"><path d="M7 6l-5 6 5 6M17 6l5 6-5 6M14 3l-4 18"/></svg></button>
+        <button type="button" id="slide-present-now" title="このスライドから発表 / Present from this slide" aria-label="このスライドから発表 / Present from this slide"><svg viewBox="0 0 24 24"><path d="M6 3l14 9-14 9z" fill="currentColor"/></svg><span>発表</span></button>
+      </div>
+      <nav class="slide-strip" aria-label="スライド一覧 / Slides"></nav>
+    </section>
   </section>
 
   <aside id="inspector-pane">
@@ -73,6 +86,7 @@
 <script src="/view-anchor.js"></script>
 <script src="/slide-steps.js"></script>
 <script src="/present-core.js"></script>
+<script src="/present-motion.js"></script>
 <script src="/canonical-anchor-raster.js"></script>
 <script src="/app.js"></script>
 </body>

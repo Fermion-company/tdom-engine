@@ -210,5 +210,144 @@
     return gap < index - 1 ? gap - (index - 1) : gap > index ? gap - index : 0;
   }
 
-  root.TdomSlideSteps = Object.freeze({ plan, shownStep, apply, moveFrame, dropBy, copyFrame, addFrame, dropFrame });
+  // A rehearsal inside the editor has its own controls and clock. In
+  // particular its arrow keys never drive an audience on another screen.
+  function createDeck(root, { changed, present, source, picture }) {
+    const core = window.TdomPresent;
+    const stage = root.querySelector('.slide-stage');
+    const image = stage.querySelector('img');
+    const strip = root.querySelector('.slide-strip');
+    const place = root.querySelector('#slide-place');
+    const jump = root.querySelector('#slide-source');
+    const motion = window.TdomMotion(stage, false, root);
+    let map = null, pos = null, selected = null, shown = null;
+    const active = () => !root.hidden;
+    const page = () => active() ? core.pageOf(map, pos) : null;
+    const frame = () => map?.frames.find(f => f.index === pos?.frame);
+    const locate = n => {
+      const f = map.frames.find(f => f.from <= n && n <= f.to);
+      return f ? { frame: f.index, step: n - f.from + 1 } : null;
+    };
+    const exact = n => '/canonical/' + n + '.svg?c=' + map.id;
+    function filmstrip() {
+      selected = null;
+      strip.replaceChildren(...map.frames.map(f => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.frame = String(f.index);
+        const thumb = new Image();
+        thumb.loading = 'lazy';
+        thumb.decoding = 'async';
+        thumb.alt = '';
+        thumb.src = exact(f.to);
+        button.append(thumb, String(f.index));
+        return button;
+      }));
+    }
+    function render(how) {
+      if (!active()) return;
+      const f = frame(), n = page();
+      const src = picture(n, map) || exact(n);
+      if (src !== shown) {
+        shown = src;
+        const next = new Image();
+        next.onload = () => { if (shown === src) image.src = src; };
+        next.onerror = () => {
+          if (shown !== src || !src.startsWith('/ship/')) return;
+          shown = exact(n);
+          image.src = shown;
+          void motion.show(map, n, true);
+        };
+        next.src = src;
+        void motion.show(map, n, src.startsWith('/canonical/'), how);
+      }
+      const label = pos.frame + ' / ' + map.frames.length + (f.steps > 1 ? '  ·  ' + pos.step + '/' + f.steps : '');
+      if (place.value !== label) place.value = label;
+      jump.hidden = !map.sourcePaired || !map.file || !Number.isInteger(f.fromLine);
+      const button = strip.children[pos.frame - 1];
+      if (selected !== button) {
+        selected?.removeAttribute('aria-current');
+        selected = button;
+        button.setAttribute('aria-current', 'true');
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+    function close() {
+      const last = page();
+      root.hidden = true;
+      motion.dispose();
+      shown = selected = pos = null;
+      image.removeAttribute('src');
+      strip.replaceChildren();
+      changed(last);
+    }
+    function setMap(next) {
+      if (map === next) return;
+      if (!next?.frames?.length || (map && next.file && map.file && next.file !== map.file)) {
+        if (active()) close();
+      }
+      map = next;
+      if (active()) {
+        pos = core.clamp(map, pos);
+        filmstrip();
+        render();
+      }
+      changed();
+    }
+    function go(next, how) {
+      if (!active() || !next || (next.frame === pos.frame && next.step === pos.step)) return;
+      pos = next;
+      render(how);
+      changed();
+    }
+    function toggle(n, locale) {
+      if (active()) return close();
+      if (!map) return;
+      pos = locate(n) || core.clamp(map, null);
+      root.lang = locale === 'ja' ? 'ja' : 'en';
+      root.querySelector('#slide-present-now span').textContent = root.lang === 'ja' ? '発表' : 'Present';
+      root.hidden = false;
+      filmstrip();
+      render();
+      root.focus({ preventScroll: true });
+      changed();
+    }
+    function move(how, event) {
+      if (motion.command(how, event) || how === 'replay') return;
+      go(core.move(map, pos, how), how);
+    }
+    stage.addEventListener('click', event => {
+      root.focus({ preventScroll: true });
+      move('next', event);
+    });
+    strip.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button) {
+        go({ frame: Number(button.dataset.frame), step: 1 });
+        root.focus({ preventScroll: true });
+      }
+    });
+    root.querySelectorAll('[data-move]').forEach(button =>
+      button.addEventListener('click', () => move(button.dataset.move)));
+    jump.addEventListener('click', () => source(map.file, frame().fromLine));
+    root.querySelector('#slide-present-now').addEventListener('click', () => present(pos));
+    root.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+      if (event.target.closest('button') && [' ', 'Enter'].includes(event.key)) return;
+      const how = { ArrowRight: 'next', ' ': 'next', Enter: 'next', ArrowLeft: 'prev',
+        ArrowDown: 'next-slide', ArrowUp: 'prev-slide', Home: 'first', End: 'last',
+        r: 'replay', R: 'replay', Escape: 'close' }[event.key];
+      if (typeof how !== 'string') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (how === 'close') close();
+      else move(how);
+    });
+    return { setMap, toggle, page, active, close, render,
+      goto(n) { if (active()) go(locate(n), n === page() + 1 ? 'next' : undefined); },
+      snapshot() { return map ? { active: active() } : null; },
+    };
+  }
+
+  root.TdomSlideSteps = Object.freeze({ createDeck, plan, shownStep, apply, moveFrame, dropBy, copyFrame, addFrame, dropFrame });
 })(typeof window === 'undefined' ? globalThis : window);

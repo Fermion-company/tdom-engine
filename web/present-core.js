@@ -184,5 +184,30 @@
     return { text, maths };
   }
 
-  root.TdomPresent = Object.freeze({ clamp, pageOf, move, frameNotes, frameKeys, pace, clock, liftMath, mathMark });
+  // An editor Build imported by the host can have an exact PDF but no
+  // matching .nav. It can be played by physical page. Never infer frame
+  // ownership, overlay groups or editable ranges from a count alone.
+  async function readMap(id = null, previous = null, current = null) {
+    const res = await fetch('/canonical/slides' + (id ? '?c=' + id : ''), { cache: 'no-store' });
+    if (res.ok) return res.json();
+    if (res.status !== 404) return null;
+    if (previous?.pageOnly && !id) {
+      const status = await fetch('/status', { cache: 'no-store' }).then(r => r.json());
+      if (status.canonical?.id === previous.id && status.documentEpoch === previous.epoch) return previous;
+    }
+    const doc = current ?? await fetch('/doc', { cache: 'no-store' }).then(r => r.json());
+    const paper = doc.canonical;
+    if (doc.previewPolicy !== 'shipping-exact' || !paper?.id || (id && id !== paper.id) ||
+        paper.rev !== doc.layoutSrcRev || !Number.isSafeInteger(paper.pageCount) || paper.pageCount < 1) return null;
+    const text = doc.source.replace(/(^|[^\\])%[^\n]*/gm, '$1');
+    if (!/\\(?:documentclass|LoadClass|LoadClassWithOptions)\s*(?:\[[^\]]*\]\s*)?\{\s*beamer\s*\}/.test(text)) return null;
+    return {
+      id: paper.id, rev: paper.rev, pages: paper.pageCount, epoch: doc.documentEpoch,
+      kkbeamer: /\bkkbeamer\b|\\kkb(?:animate|object|transition|beamersetup)\b/.test(text),
+      sourcePaired: false, pageOnly: true,
+      frames: Array.from({ length: paper.pageCount }, (_, i) => ({ index: i + 1, from: i + 1, to: i + 1, steps: 1 })),
+    };
+  }
+
+  root.TdomPresent = Object.freeze({ readMap, clamp, pageOf, move, frameNotes, frameKeys, pace, clock, liftMath, mathMark });
 })(typeof window === 'undefined' ? globalThis : window);
