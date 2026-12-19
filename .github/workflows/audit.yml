@@ -22,6 +22,9 @@ jobs:
     # the fuzzer sets its own reduced budget internally.
     container:
       image: texlive/texlive:latest
+      # Reap orphaned checkpoint forks after the root exits. Otherwise a
+      # zombie still answers kill(pid, 0) in the shipping shutdown test.
+      options: --init
     steps:
       - uses: actions/checkout@v4
 
