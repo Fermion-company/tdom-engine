@@ -56,6 +56,12 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 test('one reset read replays the uncovered reports and lists in order before readiness', async t => {
   const v = viewer(t);
+  const cleared = [];
+  v.slideEpoch = 1;
+  v.slideMap = v.slideMapAhead = { id: 7 };
+  v.slideMapFor = 7;
+  v.slideShown.set(1, 2);
+  v.editorSlides = { setMap: map => cleared.push(map) };
   v.maybeAdoptCompletedReset(2);
   v.send({ kind: 'source-edit-location', srcRev: 2 });
   v.send(update(5, 2, [replace(1, 'covered')]));
@@ -67,6 +73,10 @@ test('one reset read replays the uncovered reports and lists in order before rea
   await settle();
   assert.equal(v.reads.length, 1);
   assert.deepEqual(v.reports, [5, 6]);
+  assert.equal(v.slideEpoch, 2);
+  assert.deepEqual([v.slideMap, v.slideMapAhead, v.slideMapFor], [null, null, null]);
+  assert.equal(v.slideShown.size, 0);
+  assert.deepEqual(cleared, [null]);
   assert.deepEqual(v.synced, [3]);
   assert.equal(v.appliedRev, 7);
   assert.equal(v.provisionalDisplayLists.get(1).commands[0].text, 'edited');

@@ -24,6 +24,8 @@ export const pageList = (page, commands = [{ op: 'glyphs', src: `b${page}`, text
 export function provisionalViewer(pages, canonicalCount = pages.length, select = span) {
   const state = {
     mode: 'structured', previewPolicy: 'structured', appliedSrcRev: 1, docResync: {},
+    slideEpoch: null, slideMap: null, slideMapAhead: null, slideMapFor: null,
+    slideShown: new Map(), editorSlides: null,
     provisionalStages: new Map(), provisionalRemovedPages: new Set(),
     provisionalDisplayLists: new Map(pages.map(dl => [dl.page, dl])),
     provisionalPendingLayout: new Set(pages.filter(dl => dl.commands.some(c => c.op === 'pending-exact' && c.wholePage)).map(dl => dl.page)),
