@@ -659,6 +659,30 @@ test('a /doc snapshot is ordered by its layout revision', async () => {
   assert.equal(viewer.provisionalRemovedPages.size, 0, 'and nothing is removed');
 });
 
+test('a chapter\'s page is shown while the one below it still is the Build\'s picture, not the other way round', () => {
+  const viewer = outerViewer({ before: 2, afterFrom: 5, pages: 6, live: 2 });
+  const [first, second] = [viewer.pageDivs.get(1), viewer.pageDivs.get(2)];
+  const inked = new Set();
+  for (const div of [first, second]) div.querySelector = (selector) => (selector === 'svg' && inked.has(div) ? {} : null);
+  const cover = (div) => { div.classList.add('awaiting-canonical'); div.chapterCover = viewer.outerAfterEl.children[0]; };
+  cover(first);
+  cover(second);
+  Object.assign(second.chapterCover.img, { complete: true, naturalWidth: 600 });
+  viewer.look(first, 0.9);
+  assert.equal(viewer.snapshot().ready, false, 'the Build\'s pictures alone are the host\'s own paper');
+  inked.add(second);
+  second.classList.remove('awaiting-canonical');
+  second.chapterCover = null;
+  assert.equal(viewer.snapshot().ready, false, 'the page the reader is on is still owed');
+  cover(second);
+  first.classList.remove('awaiting-canonical');
+  first.chapterCover = null;
+  inked.add(first);
+  assert.equal(viewer.snapshot().ready, true);
+  second.chapterCover.img.complete = false;
+  assert.equal(viewer.snapshot().ready, false, 'a picture still on its way is a white sheet');
+});
+
 // audit/scratch r7 points.mjs: y=770 taken on a Build sheet, the Live sheet
 // only 500 high: the frame scrolled to 500 and tested 770 for good.
 test('the handed-off point is clamped once to the sheet it lands on, for the scroll and the acknowledgement alike', async () => {

@@ -12524,7 +12524,12 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       }
       // (a hidden shell is no paper, even with a head or foot staged on it:
       // the host's cover went and the sheet stayed white until its list came)
-      return required.every(([, page]) => !page.classList.contains('awaiting-canonical') &&
+      // (nor is a chapter's page still under the Build's picture of its sheet,
+      // unless the page at the centre is there already: the picture beside it
+      // is what the host's paper shows of that sheet too)
+      const centred = required.some(([, page]) => !page.chapterCover && holdsCentre(page));
+      return required.every(([, page]) => centred && page.chapterCover ? outerSheetDecoded(page.chapterCover)
+        : !page.classList.contains('awaiting-canonical') &&
         !awaitsRetainedFurniture(page) &&
         Boolean(page.querySelector('svg') ||
           page.classList.contains('is-final') && page.querySelector('img.canon')?.complete)
