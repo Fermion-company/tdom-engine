@@ -27,6 +27,8 @@ export async function isoCompile(
       blocks: engine.blocks,
       counters: engine.counters,
       text,
+      docDir: engine.docDir,
+      sourceDir: engine.sourceDir,
       workDir: engine.workDir,
       labelTable: engine.labelTable,
       hrefTable: engine.hrefTable,

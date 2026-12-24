@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync, existsSync, rmSync } from '../fs.js';
 import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { withProjectInputs } from '../project-inputs.js';
+import { preambleFromFolder } from './subfile.js';
 import { waitForPdf } from './util/fs.js';
 import { cropRenderTargets } from './render-chunks.js';
 import { buildIsolatedRenderSource } from './isolated-render-source.js';
@@ -109,7 +110,7 @@ export async function renderIsolatedBlock(engine, { block, idx, chunkTargets, as
       const text = engine.store.get(engine.file);
       const bounds = documentBounds(text);
       const isoTex = buildIsolatedRenderSource({
-        preamble: text.slice(bounds.preamble.start, bounds.preamble.end),
+        preamble: preambleFromFolder(text.slice(bounds.preamble.start, bounds.preamble.end), text, engine),
         labelTable: engine.labelTable,
         geometry: engine.geometry,
         hrefTable: engine.hrefTable,

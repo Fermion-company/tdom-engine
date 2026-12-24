@@ -69,6 +69,7 @@ import { editPageRenderIds, focusRescueIds, hasDefinitionEdit } from './update-h
 import { paginateNow, rebuildUnits } from './units.js';
 import { markShipPaint, placeShipPaint, shipPaintPages, textAsRead } from './ship-paint.js';
 import { expandIncludes, includeOnlyFromSource, watchInclude } from './include-expander.js';
+import { preambleFromFolder } from './subfile.js';
 import { announceIncludeReads, announceResourceReads, inputReadCurrent } from './include-cache.js';
 import { needsRescue, projectPackageText } from './rescue-classifier.js';
 import { defsMoved, withStateDefs } from './def-watch.js';
@@ -974,7 +975,7 @@ export class CheckpointEngine {
       maybe: this.defMaybe ?? [],
     }));
     return buildDriverSource({
-      preamble: edit.text,
+      preamble: preambleFromFolder(edit.text, this.store.get(this.file), this),
       daemonPath: path.join(DIR, 'daemon.lua'),
       port: this.port,
       workDir: this.workDir,

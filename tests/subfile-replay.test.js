@@ -187,3 +187,37 @@ test('an immediate chapter replay copies inputs after the response and only for 
   assert.equal(flushDeferredShipUpdate(engine, run), true);
   assert.deepEqual(calls, [[source, edit]]);
 });
+
+// A chapter opened as the document names its book by ../ from its own folder,
+// where TeX, running in the engine's work folder, does not look.
+test('a chapter opened on its own names its book from the project', async (t) => {
+  const { preambleFromFolder, bookOfChapter } = await import('../engine/checkpoint/subfile.js');
+  const { projectPackageText } = await import('../engine/checkpoint/rescue-classifier.js');
+  const docDir = mkdtempSync(path.join(tmpdir(), 'tdom-chapter-alone-'));
+  t.after(() => rmSync(docDir, { recursive: true, force: true }));
+  const sourceDir = path.join(docDir, 'parts');
+  mkdirSync(sourceDir);
+  const book = '\\documentclass{book}\n\\newtcolorbox{note}{breakable}\n\\begin{document}\n\\newcommand\\inbody{}\n\\end{document}\n';
+  writeFileSync(path.join(docDir, 'main.tex'), book);
+  writeFileSync(path.join(docDir, 'macros.tex'), '%');
+  const at = { docDir, sourceDir };
+  const head = (text) => text.slice(0, documentBounds(text).preamble.end);
+  const run = (text, where = at) => preambleFromFolder(head(text), text, where);
+
+  const one = '% note\n' + chapter('One.');
+  assert.equal(bookOfChapter(head(one), at), path.join(docDir, 'main.tex'));
+  assert.match(run(one), /^% note\n\\documentclass\[main\]\{subfiles\}\\makeatletter\\edef\\input@path\{\{parts\/\}\\input@path\}\\AtBeginDocument\{.*\\Ginput@path\}\}\}\\makeatother $/m);
+  assert.equal(run(one).split('\n').length, head(one).split('\n').length, 'the lines stay');
+  assert.equal(run(one, { docDir, sourceDir: docDir }), head(one), 'a document at the top is left alone');
+  // The packages and boxes the book declares are the chapter's, not its body.
+  const declared = projectPackageText(head(one), at);
+  assert.match(declared, /newtcolorbox\{note\}/);
+  assert.doesNotMatch(declared, /inbody/);
+
+  writeFileSync(path.join(sourceDir, 'main.tex'), 'another');
+  assert.match(run(one), /\\documentclass\[parts\/\.\.\/main\.tex\]\{subfiles\}/, 'not the file of that name beside the chapter');
+
+  const plain = (name) => `\\documentclass{article}\n\\begin{document}\n\\input{${name}}\n\\end{document}\n`;
+  assert.match(run(plain('../macros')), /^\\makeatletter\\edef\\input@path\{\{parts\/\}\}\\AtBeginDocument\{.*\}\\makeatother \\documentclass\{article\}/);
+  for (const name of ['macros', '../gone', './macros']) assert.equal(run(plain(name)), head(plain(name)), name);
+});

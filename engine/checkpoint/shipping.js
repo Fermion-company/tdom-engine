@@ -27,7 +27,7 @@ import { withProjectInputs, originalSearchInput } from '../project-inputs.js';
 import { fileURLToPath } from 'node:url';
 import { segmentBody, documentBounds } from '../segmenter.js';
 import { IMAKEIDX_READ_ONLY, labelCaptureShim, luaLiteral } from './tex-templates.js';
-import { documentBodyRange } from './subfile.js';
+import { documentBodyRange, preambleFromFolder } from './subfile.js';
 import { shipCatchupMs } from './ship-pacing.js';
 import { classifyStructuralAliases } from './structural-aliases.js';
 import {
@@ -2237,7 +2237,7 @@ export class ShippingChain {
     ].join('\n'));
     writeFileSync(
       path.join(this.workDir, 'driver-ship.tex'),
-      this.#driverSource(preamble, labelSeed, seedFiles?.aux !== undefined)
+      this.#driverSource(preambleFromFolder(preamble, source, this), labelSeed, seedFiles?.aux !== undefined)
     );
     for (const ext of SHIP_SEED_EXTENSIONS) {
       rmSync(path.join(this.workDir, `driver-ship.${ext}`), { force: true });

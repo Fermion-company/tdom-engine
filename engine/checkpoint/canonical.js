@@ -50,6 +50,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { fnv1a } from '../hash.js';
 import { withProjectInputs, isPathInside, originalSearchInput } from '../project-inputs.js';
+import { preambleFromFolder } from './subfile.js';
+import { documentBounds } from '../segmenter.js';
 import { mapSourceLines } from '../../web/source-line-map.js';
 import { parseFlsFiles, MAX_FLS_INPUTS } from './fls.js';
 import { PDF_PAINT_INDEX_VERSION } from './canonical-paint-index.js';
@@ -2292,7 +2294,9 @@ export class CanonicalRenderer {
     const awakeAtStart = this.awakeNow();
     const srcHash = this.#sourceHash(source, inputEpoch);
     const tex = path.join(this.workDir, 'canon.tex');
-    writeFileSync(tex, source.replace(/\r\n?/g, '\n'), 'utf8');
+    const { preamble } = documentBounds(source);
+    const head = source.slice(0, preamble.end);
+    writeFileSync(tex, (preambleFromFolder(head, source, this) + source.slice(preamble.end)).replace(/\r\n?/g, '\n'), 'utf8');
     const auxFiles = AUX_FILES;
     const auxState = () =>
       auxFiles

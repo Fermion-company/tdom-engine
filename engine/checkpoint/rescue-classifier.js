@@ -3,6 +3,7 @@ import path from 'node:path';
 import { documentBounds } from '../segmenter.js';
 import { isPathInside, resolveProjectInput } from '../project-inputs.js';
 import { stripComments } from './safety.js';
+import { bookOfChapter } from './subfile.js';
 import { inlineLiteral } from '../edit-regions.js';
 import { collectDefinitions } from './structural-aliases.js';
 
@@ -318,12 +319,13 @@ export function projectPackageText(preamble, context = {}) {
 export function visitProjectPackages(preamble, { docDir, sourceDir = docDir, overlayDir = null } = {}, onInput, onMissing) {
   if (!docDir) return;
   const seen = new Set();
-  const read = (resolved, depth) => {
+  const read = (resolved, depth, book = false) => {
     if (!resolved || !isPathInside(docDir, resolved.actualPath) || seen.has(resolved.actualPath)) return;
     seen.add(resolved.actualPath);
     let bytes;
     try { bytes = readFileSync(resolved.readPath); } catch { return; }
-    const text = bytes.toString('utf8');
+    let text = bytes.toString('utf8');
+    if (book) { const { preamble: head } = documentBounds(text); text = text.slice(head.start, head.end); }
     onInput(resolved.actualPath, text, bytes);
     visit(text, depth + 1);
   };
@@ -339,6 +341,10 @@ export function visitProjectPackages(preamble, { docDir, sourceDir = docDir, ove
         if (!name || /[\\#{}]/.test(name)) continue;
         const resolved = resolveProjectInput(name.endsWith(ext) ? name : name + ext, { docDir, sourceDir, overlayDir, onMissing });
         read(resolved, depth);
+      }
+      if (depth === 0 && match[1].trim() === 'subfiles') {
+        const book = bookOfChapter(clean, { docDir, sourceDir });
+        if (book) read(resolveProjectInput(book, { docDir, sourceDir, overlayDir, onMissing }), depth, true);
       }
     }
     for (const match of clean.matchAll(/\\input\s*\{([^}]+)\}/g)) {

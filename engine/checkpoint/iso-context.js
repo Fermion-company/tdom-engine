@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fnv1a } from '../hash.js';
 import { documentBounds } from '../segmenter.js';
+import { preambleFromFolder } from './subfile.js';
 import { buildIsoCompileSource } from './tex-templates.js';
 import { wrapfigStateOfVec } from './wrapfig-state.js';
 import { trailingGlueSpec, compileOffset, compileRooms, compileShort, opensOnFreshPage } from './util/galley.js';
@@ -15,6 +16,8 @@ export function prepareIsoCompileJob({
   blocks,
   counters,
   text,
+  docDir,
+  sourceDir,
   workDir,
   labelTable,
   hrefTable = null,
@@ -138,7 +141,7 @@ export function prepareIsoCompileJob({
     idx > 0 ? trailingGlueSpec(blocks[idx - 1].galley, prevLsSp) : trailingGlueSpec(null, 0);
   const isoTex = buildIsoCompileSource({
     ck0,
-    preamble: text.slice(bounds.preamble.start, bounds.preamble.end),
+    preamble: preambleFromFolder(text.slice(bounds.preamble.start, bounds.preamble.end), text, { docDir, sourceDir }),
     labelTable,
     hrefTable,
     entry,
