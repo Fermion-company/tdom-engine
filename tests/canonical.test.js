@@ -2024,10 +2024,10 @@ test('a chapter window: an index nobody prints costs no pass, and a chapter come
     assert.equal(back.passes, 1);
     assert.match(back.seedFiles.aux, /sec:one/);
     c.noteWindow('one.tex', 5); // (named again)
-    assert.deepEqual(c.windows.at(-1), { chapter: 'one.tex', rev: 4 });
+    assert.deepEqual(c.windows.at(-1), { chapter: 'one.tex', rev: 4, before: 0 });
     c.noteWindow('two.tex', 9);
-    c.noteWindow('two.tex', 8); // (the edit before it took no revision)
-    assert.deepEqual(c.windows.at(-1), { chapter: 'two.tex', rev: 8 });
+    c.noteWindow('two.tex', 8, 12); // (the edit before it took no revision)
+    assert.deepEqual(c.windows.at(-1), { chapter: 'two.tex', rev: 8, before: 12 });
   } finally {
     await c.dispose?.();
     rmSync(work, { recursive: true, force: true });

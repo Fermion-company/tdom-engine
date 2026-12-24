@@ -1272,6 +1272,11 @@ export function bandsApart(engine, head, foot) {
 export function provisionalFolio(engine, page) {
   if (page.number >= folioUnknownFrom(engine)) return false;
   const spec = notedSpec(engine, page);
+  // One chapter of a longer document: its sheet 14 is not page 14. Until the
+  // assignment the host put before the chapter has been reported, the spec
+  // counts from 1 too.
+  const within = engine.canonical?.windows?.at(-1)?.before > 0;
+  if (within && (!spec || spec.folio === page.number)) return false;
   if (!spec) return true;
   if (spec.style === 'empty' || spec.fl === 'p') return false;
   // (what TeX numbers the page: its spec's folio in its format, F7)

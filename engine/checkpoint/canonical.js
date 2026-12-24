@@ -409,7 +409,7 @@ export class CanonicalRenderer {
     this.onResult = null; // callback({...info}) after every compile attempt
     this.projectSeedKey = null; // docDir + main file of the open document (restoreProjectSeeds)
     this.projectSeedsPlaced = false; // the next compile starts from kept aux (retried without on failure)
-    this.windows = []; // the chapter the host keeps live, from a revision on: { chapter, rev } (noteWindow)
+    this.windows = []; // the chapter the host keeps live, from a revision on: { chapter, rev, before } (noteWindow)
     this.windowAux = new Map(); // chapter -> the aux family its last compile ended with
     this.auxWindow = null; // the chapter whose aux family is in the work directory
     this.disposed = false;
@@ -1261,14 +1261,16 @@ export class CanonicalRenderer {
     }
   }
 
-  /** From revision `rev` on the source is the long document with only `chapter` in it (server.js setOuterPaper). */
-  noteWindow(chapter, rev) {
+  /** From revision `rev` on the source is the long document with only
+   * `chapter` in it, `before` sheets into the document (server.js setOuterPaper). */
+  noteWindow(chapter, rev, before = 0) {
     const now = this.windows.at(-1);
     if ((now?.chapter ?? null) === (chapter ?? null)) {
       if (now && rev < now.rev) now.rev = rev; // (the edit it was named behind took no revision)
+      if (now) now.before = before;
       return;
     }
-    this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev }];
+    this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev, before }];
   }
 
   #windowOf(rev) {

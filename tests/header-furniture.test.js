@@ -30,7 +30,7 @@ import { scheduleHeaders, measureSensitivity, rootKey } from '../engine/checkpoi
 import { asyncRepaginate } from '../engine/checkpoint/async-repaginate.js';
 import {
   bandShown, entryShown, pruneFurniture, queueCanonicalFurniture, releaseFurniture, pageCorresponds, specInsensitive,
-  svgInkRows, furnitureLanded, probePoints, probesCorrespond, bindCanonicalFurniture, blockSpans, bandsApart,
+  svgInkRows, furnitureLanded, probePoints, probesCorrespond, bindCanonicalFurniture, blockSpans, bandsApart, provisionalFolio,
 } from '../engine/checkpoint/canonical-arrival.js';
 import { buildLeasePreviewSettlement } from '../engine/checkpoint/build-lease-preview.js';
 import { drain } from '../tools/harness.mjs';
@@ -264,6 +264,19 @@ test('a page draws its own exact bands while they are its, else its entry\'s run
 });
 
 // F4 per slot: a band is drawn alone only where all its ink stands where its own slot's items stand.
+test('a chapter the host keeps live alone prints no sheet number for a page number until its specs name it', () => {
+  const page = { number: 2 };
+  const engine = (before, folio) => ({ geometry: {},
+    canonical: { windows: before === undefined ? [] : [{ chapter: 'a.tex', rev: 1, before: 7 }, { chapter: 'b.tex', rev: 2, before }] },
+    ...(folio ? { currentSpecs: { pages: [{ number: 1 }, page], specs: [{ folio: 1 }, { folio, fmt: 'arabic', style: 'plain' }], blocks: [] } } : {}) });
+  assert.equal(provisionalFolio(engine(), page), true);
+  assert.equal(provisionalFolio(engine(undefined, 2), page), '2');
+  assert.equal(provisionalFolio(engine(0), page), true, 'the first chapter: sheet 2 is page 2');
+  assert.equal(provisionalFolio(engine(193), page), false);
+  assert.equal(provisionalFolio(engine(193, 2), page), false, 'the assignment before the chapter is not reported yet');
+  assert.equal(provisionalFolio(engine(193, 195), page), '195');
+});
+
 test('either band may be drawn alone only where each holds only its own slot\'s ink', () => {
   const rec = { extent: { h: [76, 86], f: [732, 741] } };
   const band = (which, ink) => ({ which, ink, rec });

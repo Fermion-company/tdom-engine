@@ -806,7 +806,7 @@ function setOuterPaper(spec) {
   const srcRev = Math.max(engine.srcRev, (editStream?.takenAt ?? -1) + 1) + (editStream?.scheduled ? 1 : 0);
   const chapter = typeof spec.chapter === 'string' ? spec.chapter : null;
   outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
-  engine.canonical.noteWindow(chapter, srcRev);
+  engine.canonical.noteWindow(chapter, srcRev, before);
   return outerPaper;
 }
 // The edit the paper was named behind changed nothing (the host went to
@@ -814,7 +814,7 @@ function setOuterPaper(spec) {
 function noRevisionTaken() {
   if (!outerPaper || editStream?.scheduled || outerPaper.srcRev <= engine.srcRev) return;
   outerPaper.srcRev = engine.srcRev;
-  engine.canonical.noteWindow(outerPaper.chapter, engine.srcRev);
+  engine.canonical.noteWindow(outerPaper.chapter, engine.srcRev, outerPaper.before);
 }
 async function outerPageSvg(sheet) {
   const paper = outerPaper;
