@@ -79,6 +79,11 @@ function applyOuterPaper(next) {
   const key = next?.key ?? null;
   const sameSheets = (outerPaper?.key ?? null) === key;
   if (outerArrival && outerArrival.key !== key) outerArrival = null;
+  if (sameSheets && chapterMove && next?.srcRev < chapterMove.rev) {
+    // (the edit it was named behind changed nothing)
+    chapterMove.rev = next.srcRev;
+    syncChapterMove();
+  }
   if (sameSheets && aspect === outerAspect) return;
   const place = otherChapter(outerPaper, next) ? sheetInView() ?? { sheet: next.before + 1, dy: 0 } : null;
   if (place && !outerPictureHere(next, place.sheet)) return;

@@ -809,6 +809,13 @@ function setOuterPaper(spec) {
   engine.canonical.noteWindow(chapter, srcRev);
   return outerPaper;
 }
+// The edit the paper was named behind changed nothing (the host went to
+// another chapter and back before its turn): no revision is to come for it.
+function noRevisionTaken() {
+  if (!outerPaper || editStream?.scheduled || outerPaper.srcRev <= engine.srcRev) return;
+  outerPaper.srcRev = engine.srcRev;
+  engine.canonical.noteWindow(outerPaper.chapter, engine.srcRev);
+}
 async function outerPageSvg(sheet) {
   const paper = outerPaper;
   // (the chapter's own sheets too: they stand in for its pages until those exist)
@@ -908,6 +915,7 @@ async function runEdit(body, receivedAt = performance.now()) {
         const sealed = body.seal();
         if (!sealed) {
           inputUnchanged = true;
+          noRevisionTaken();
           return lastReport;
         }
         ({ start, end, text } = sealed);
@@ -1014,6 +1022,7 @@ async function runEdit(body, receivedAt = performance.now()) {
         // Saving an overlay's bytes leaves every TeX input as it was: no
         // new source revision, anchor epoch or canonical input epoch.
         inputUnchanged = true;
+        noRevisionTaken();
         return lastReport;
       }
       anchorMutation = rootChanged || changedInputs.length > 0;

@@ -149,6 +149,18 @@ test('a host that names no chapter: another range of the same Build is another c
   assert.equal(v.shows(), 'Build 5');
 });
 
+test('the edit behind a move that took no revision: the chapter on screen is uncovered', () => {
+  const v = open();
+  v.outer(paper('b.tex', 4, 7, 3)); // named behind an edit to chapter c, which was undone before its turn
+  v.lists(2, 2);
+  v.page(1, 'b1', 2);
+  assert.equal(v.on(1), 'Build 5');
+  v.outer(paper('b.tex', 4, 7, 2));
+  assert.equal(v.on(1), 'b1');
+  v.page(2, 'b2', 2);
+  assert.equal(v.moving(), false);
+});
+
 test('the page in view stays until the picture that takes its place is here', () => {
   const pictures = [];
   const waits = [];

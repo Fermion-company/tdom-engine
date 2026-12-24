@@ -403,8 +403,26 @@ test('a host names an outer paper: its sheets are served, and the revision its c
     await post({ pdfPath, pages, before: 1, afterFrom: pages + 1 });
     assert.equal((await (await fetch(`${base}/status`)).json()).outer.srcRev, at + seq);
   }
-  await waitForCanonical(base);
-  assert.equal((await (await fetch(`${base}/status`)).json()).srcRev, at + 2);
+  const statusWhen = async (holds) => {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      const status = await (await fetch(`${base}/status`)).json();
+      if (holds(status) || Date.now() > deadline) return status;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+  assert.equal((await statusWhen((status) => status.srcRev === at + 2)).srcRev, at + 2);
+
+  // Named behind an edit that is undone before its turn, it does not wait
+  // for a revision that never comes.
+  const edit = (seq, change) => fetch(`${base}/edit`, { method: 'POST',
+    body: JSON.stringify({ stream: opened.editStream, seq, edits: [change] }) });
+  await edit(3, { start: 44, end: 44, text: 'Oh ' });
+  await edit(4, { start: 44, end: 44, text: 'X' });
+  await post({ pdfPath, pages, before: 0, afterFrom: pages + 1 });
+  await edit(5, { start: 44, end: 45, text: '' });
+  const after = await statusWhen((status) => !status.busy && status.srcRev >= at + 3 && status.outer.srcRev <= status.srcRev);
+  assert.ok(after.outer.srcRev <= after.srcRev, `${after.outer.srcRev} is a revision there is (${after.srcRev})`);
 });
 
 test('a compact open acknowledges the same document the viewer fetches and replays only that shape',
