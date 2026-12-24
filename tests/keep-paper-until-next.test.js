@@ -61,6 +61,16 @@ test('a differing layout waits for every sheet in sight, and is not used unfinis
   assert.deepEqual(shows(same), ['canonical:1:1', 'canonical:1:2']);
 });
 
+test('the canonical of the chapter the reader came from does not hold back the next one, however long either is', () => {
+  for (const [from, to] of [[14, 2], [2, 19]]) {
+    const viewer = provisionalViewer(lists(to, n => pageList(n, [{ op: 'glyphs', src: `new${n}`, text: `page ${n}` }])), from);
+    viewer.appliedSrcRev = 2;
+    viewer.chapterMove = { rev: 2 };
+    viewer.stageProvisionalPatches([replace(pageList(1, [{ op: 'glyphs', src: 'new1', text: 'typed' }]))], true, to);
+    assert.deepEqual(shows(viewer), Array.from({ length: to }, (_, i) => `resident:${i + 1}`));
+  }
+});
+
 test('an edit out of sight leaves the canonical sheets the reader sees', () => {
   const viewer = provisionalViewer(lists(9), 8);
   viewer.pagesEl = { getBoundingClientRect: () => ({ top: 0, bottom: 1600, left: 0, width: 600, height: 1600 }) };

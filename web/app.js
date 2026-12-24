@@ -1823,12 +1823,15 @@ const listSrcs = new WeakMap();
 // (captureViewAnchor), and the next canonical takes all of them back. Page
 // breaks may stand elsewhere meanwhile. Not for a layout still missing pages
 // or far from canonical's count: that one is wrong, not merely shifted.
+// (The canonical of the chapter the reader came from says nothing of this one.)
 function stageDriftedLayout() {
   const generation = committedCanonicalGeneration;
   if (generation.residentStaged) return true;
   const count = provisionalDisplayLists.size;
   const drift = Math.abs(count - generation.pageCount);
-  if (!provisionalStages.size || provisionalPendingLayout.size || drift > Math.max(2, generation.pageCount / 10)) return false;
+  const another = typeof chapterMove !== 'undefined' && generation.rev < chapterMove?.rev;
+  if (!provisionalStages.size || provisionalPendingLayout.size ||
+      !another && drift > Math.max(2, generation.pageCount / 10)) return false;
   for (let n = 1; n <= count; n++) if (!provisionalDisplayLists.has(n)) return false;
   // (the same text can stand up to `drift` sheets away on the canonical paper)
   const sight = [...pagesInSight()];
