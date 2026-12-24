@@ -1559,14 +1559,13 @@ test('on an opening page the sheet that is ready does not wait for an empty one 
 // (a 19-page chapter: a late cut made 20 sheets 21 with no edit, and the page in sight was blank for 4 s)
 test('a sheet laid out again under the same source keeps its ink until its new list is ready', () => {
   const v = reflow(pairs, { exact: false, anchor: 2 });
-  v.send(pairs, [1, 2, 3, 4, 5, 6, 7, 8]); // the edit, on paper
+  const edited = pairs.map(([id, h]) => [id, h, 'Edited ' + id]);
+  v.send(edited, [1, 2, 3, 4, 5, 6, 7, 8]); // the edit, on paper: no exact page shows it
   assert.equal(v.pageDivs.get(2).dataset.provRev, '2');
-  // (their exact pages went for an older head: nothing else to fall back on)
-  for (const n of [2, 3]) v.pageDivs.get(n).canonRetired = true;
-  const after = [[1, 8], [2, 8], ...pairs.slice(2)];
+  const after = [[1, 8, 'Edited 1'], [2, 8, 'Edited 2'], ...edited.slice(2)];
   v.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
   v.advance(5000); // (past the reading line's own allowance)
-  assert.deepEqual([v.front(2), v.front(3)], [[3, 4], [5, 6]]);
+  assert.deepEqual([2, 3].map(n => v.frontRows(n).map(c => c.text)), [['Edited 3', 'Edited 4'], ['Edited 5', 'Edited 6']]);
   v.send(after, [2, 3]);
   assert.deepEqual([v.front(2), v.front(3)], [[2], [3, 4]]);
 });

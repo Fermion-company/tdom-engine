@@ -1456,7 +1456,7 @@ function tryCommitProvisionalStages() {
       return traceStage('hold', null, { why: 'no-shell' });
     }
     committing = provisionalCommitGroups(stages, committedPageSrcs, pageEditGroup,
-      page => pagePainted(page) && !showsNothingCurrent(page), stageReady,
+      page => pagePainted(page) && !(sight.has(page) && showsNothingCurrent(page)), stageReady,
       page => !sight.has(page))
       .filter(group => group.every(stageReady)).flat()
       .sort((a, b) => a.dl.page - b.dl.page);
@@ -1594,11 +1594,19 @@ function showsNothingCurrent(n) {
   if (!div || div.classList.contains('awaiting-canonical')) return true;
   const painted = div.heldBody ? div[div.heldBody] : div.classList.contains('is-final') ? div.exactListDl : div.provisionalDl;
   const srcs = painted ? [...bodyFragments(painted).keys()] : [];
-  return srcs.length > 0 && ![...provisionalDisplayLists.values()].some(dl => {
-    const now = displayListSrcs(dl);
+  if (!srcs.length) return false;
+  // (a sheet of this document finds its blocks on its own list or next to it;
+  // the lists of a long one are all read only for paper that is gone)
+  const has = dl => {
+    if (!dl) return false;
+    let now = listSrcs.get(dl);
+    if (!now) listSrcs.set(dl, now = displayListSrcs(dl));
     return srcs.some(src => now.has(src));
-  });
+  };
+  return ![n, n - 1, n + 1].some(page => has(provisionalDisplayLists.get(page))) &&
+    ![...provisionalDisplayLists.values()].some(has);
 }
+const listSrcs = new WeakMap();
 
 // The resident layout breaks its pages differently from the canonical on
 // screen (typically by one page: a box or a long table it does not split
