@@ -212,14 +212,20 @@ function pageOfChapter(n, div) {
   const rev = Number(div.classList.contains('is-final') ? div.dataset.canonPresentedRev : div.dataset.provRev);
   return rev >= chapterMove.rev;
 }
+// The pages here are still those of the chapter the host has left.
+function chapterOnItsWay() {
+  return chapterMove !== null && appliedSrcRev < chapterMove.rev;
+}
 // Runs after every change of the pages while a move is on, before they paint.
 function syncChapterMove() {
   const move = chapterMove;
   if (!move || !outerPaper) return;
   const { before } = outerPaper;
-  // (the pages the new chapter has: the Build's count until its lists are in)
+  // (the pages the new chapter has: the Build's count until its layout is in.
+  // The report names the count and brings the lists of a few pages; the
+  // others come in slices, page-patches.js EAGER_PAGES)
   const listed = appliedSrcRev >= move.rev;
-  const count = listed && provisionalDisplayLists.size || (canonical?.rev >= move.rev ? canonical.pageCount : move.sheets);
+  const count = listed && (pageTopologyCount || provisionalDisplayLists.size) || (canonical?.rev >= move.rev ? canonical.pageCount : move.sheets);
   let owed = 0;
   for (const [n, div] of pageDivs) {
     chapterMoveObserver?.observe(div, CHAPTER_PAGE);
@@ -12375,17 +12381,25 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       }
       return lo;
     };
-    const paperPageCount = (entries = sortedPages()) => outerBeforeEl.childElementCount + entries.length + outerAfterEl.childElementCount;
+    // The live chapter's sheets as they stand: in a move to another chapter
+    // without the pages it will not have, and with the Build's sheets for
+    // those that are not here yet.
+    const chapterSheets = (entries = sortedPages()) => {
+      const pages = entries.map(([, div]) => div);
+      return chapterMove ? [...pages.filter((div) => !div.classList.contains('chapter-gone')), ...outerTailEl.children] : pages;
+    };
+    const paperPageCount = (entries = sortedPages()) =>
+      outerBeforeEl.childElementCount + chapterSheets(entries).length + outerAfterEl.childElementCount;
     const paperTopPage = () => {
       const top = pagesEl.getBoundingClientRect().top;
       const before = outerBeforeEl.childElementCount;
       const inBefore = firstBelowTop(outerBeforeEl, top);
       if (inBefore < before) return inBefore + 1;
-      const entries = sortedPages();
-      const live = entries.findIndex(([, div]) => div.getBoundingClientRect().bottom - top > 4);
+      const sheets = chapterSheets();
+      const live = sheets.findIndex((div) => div.getBoundingClientRect().bottom - top > 4);
       if (live >= 0) return before + live + 1;
       const after = outerAfterEl.childElementCount;
-      return before + entries.length + Math.max(1, Math.min(after, firstBelowTop(outerAfterEl, top) + 1));
+      return before + sheets.length + Math.max(1, Math.min(after, firstBelowTop(outerAfterEl, top) + 1));
     };
     // The sheet numbering goto-sync uses (scrollToSync): the Build's sheets
     // keep their numbers (1..before, afterFrom..pages) and a live page n is
@@ -12400,6 +12414,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (before >= 0) return { page: before + 1 };
       const after = [...outerAfterEl.children].indexOf(element);
       if (after >= 0) return { page: outerPaper.afterFrom + after };
+      if (chapterMove && element.parentNode === outerTailEl) return { page: Number(element.dataset.sheet) };
       const live = Number(element.dataset.page);
       // (a grown chapter's live page can have a trailing sheet's number)
       return { page: outerPaper.before + live, livePage: live };
@@ -12407,7 +12422,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     const syncTopPage = () => {
       if (!outerPaper) return null;
       const top = pagesEl.getBoundingClientRect().top;
-      const sheets = [...outerBeforeEl.children, ...sortedPages().map(([, div]) => div), ...outerAfterEl.children];
+      const sheets = [...outerBeforeEl.children, ...chapterSheets(), ...outerAfterEl.children];
       const first = sheets.find((sheet) => sheet.getBoundingClientRect().bottom - top > 4) ?? sheets.at(-1);
       return first ? syncSheetOf(first).page : null;
     };
@@ -12415,8 +12430,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const wanted = Math.max(1, Math.min(paperPageCount(entries), Number.isFinite(n) ? Math.round(n) : 1));
       const before = outerBeforeEl.childElementCount;
       if (wanted <= before) return outerBeforeEl.children[wanted - 1];
-      if (wanted <= before + entries.length) return entries[wanted - before - 1][1];
-      return outerAfterEl.children[wanted - before - entries.length - 1] ?? null;
+      const sheets = chapterSheets(entries);
+      return sheets[wanted - before - 1] ?? outerAfterEl.children[wanted - before - sheets.length - 1] ?? null;
     };
     // (an element the viewport shows any of)
     const inViewport = (element, viewport = pagesEl.getBoundingClientRect()) => {
@@ -12493,7 +12508,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         if (rect.bottom > viewport.top && rect.top < viewport.bottom) exposed.push(entry);
       }
       const outer = outerPaper
-        ? [...outerBeforeEl.children, ...outerAfterEl.children].filter((sheet) => inViewport(sheet, viewport)) : [];
+        ? [...outerBeforeEl.children, ...(chapterMove ? outerTailEl.children : []), ...outerAfterEl.children]
+          .filter((sheet) => inViewport(sheet, viewport)) : [];
       return { entries, required: exposed.length || outer.length ? exposed : entries.slice(0, 1), outer,
         topPage: topPage ?? entries[0]?.[0] ?? 1 };
     };
@@ -12506,6 +12522,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!bootComplete || !documentReset.acceptsReady(documentReset.adoptedEpoch)) return false;
       if (!required.length && !outer.length) return false;
       if (!outer.every(outerSheetDecoded)) return false;
+      // (a sheet the chapter on its way still owes its page for)
+      if (chapterMove && outer.some((sheet) => sheet.parentNode === outerTailEl && holdsCentre(sheet))) return false;
       if (required.some(([, page]) => page.dataset.canonFallback === '1')) return false;
       // (the sheets in view are the ones the viewport shows now: a snapshot
       // taken across a scroll is not surrendered the host's paper)
@@ -12541,6 +12559,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (documentReset.pending || deferredDirectPresentationEvents.length) return true;
       if (!required.length && !outer.length) return true;
       if (!outer.every(outerSheetDecoded)) return true;
+      if (chapterMove && outer.some((sheet) => sheet.parentNode === outerTailEl)) return true;
       return required.some(([n, page]) => {
         if (provisionalRemovedPages.has(n) || page.chapterCover) return true;
         const dirtyRev = pageDirtyRev.get(n) ?? 0;
@@ -12590,7 +12609,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
     const viewportCenter = () => {
       const centerY = pagesEl.getBoundingClientRect().top + pagesEl.clientHeight / 2;
       const sheets = outerPaper
-        ? [...outerBeforeEl.children, ...sortedPages().map(([, div]) => div), ...outerAfterEl.children]
+        ? [...outerBeforeEl.children, ...chapterSheets(), ...outerAfterEl.children]
         : sortedPages().map(([, div]) => div);
       let best = null;
       for (let k = 0; k < sheets.length; k++) {
@@ -12672,7 +12691,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
             firstPaperPainted,
             presentationPending: pending,
             pageCount: outerPaper ? paperPageCount() : visible.entries.length,
-            pageCountAuthoritative: residentPageCountAuthoritative,
+            // (the count of the chapter the host has left says nothing about
+            // the one on its way: the host took it for the end of that chapter)
+            pageCountAuthoritative: residentPageCountAuthoritative && !chapterOnItsWay(),
             zoom,
             page: topPage,
             slides: editorSlides?.snapshot(),
@@ -12691,12 +12712,12 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
             chapter: outerPaper ? { from: outerPaper.before + 1, to: outerPaper.afterFrom - 1 } : null,
             // (no page owes its layout: the count stands while a failing
             // canonical leaves it without authority)
-            pageCountSettled: residentPageCountAuthoritative ||
-              (!provisionalPendingLayout.size && canonicalCountStalled(canonical, appliedSrcRev)),
+            pageCountSettled: !chapterOnItsWay() && (residentPageCountAuthoritative ||
+              (!provisionalPendingLayout.size && canonicalCountStalled(canonical, appliedSrcRev))),
             // (the top sheet and the count in goto-sync's numbering)
             syncPage: outerPaper ? syncTopPage() : visible.topPage,
             syncPageCount: outerPaper
-              ? Math.max(outerPaper.pages, outerPaper.before + sortedPages().length) : visible.entries.length,
+              ? Math.max(outerPaper.pages, outerPaper.before + chapterSheets().length) : visible.entries.length,
             srcRev: appliedSrcRev,
             viewportToken: embedViewportToken,
             viewportCenter: viewportCenter(),

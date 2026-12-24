@@ -14,11 +14,12 @@ import { jumpViewer, eventViewer, pageList } from './helpers/provisional-viewer.
 
 const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const span = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start) + start.length));
-const EMBED = span('    const syncSheetOf =', '    const paperPageElement =') +
+const EMBED = span('    const firstBelowTop =', '    // (an element the viewport shows any of)') +
   span('    // (an element the viewport shows any of)', '    const presentationPending = (required') +
   span('    const viewportCenter =', '    const postEmbedSnapshot =') +
   '\nthis.viewportCenter = viewportCenter; this.syncTopPage = syncTopPage; this.previewPainted = previewPainted;' +
   '\nthis.visiblePageSnapshot = visiblePageSnapshot; this.previewReady = previewReady; this.inViewport = inViewport;' +
+  '\nthis.paperPageElement = paperPageElement; this.paperPageCount = paperPageCount;' +
   '\nthis.outerSheetDecoded = outerSheetDecoded; this.holdsCentre = holdsCentre; this.holdsPoint = holdsPoint;' +
   // (a page whose retained head and foot are still decoding: tests/retained-furniture.test.js)
   '\nfunction awaitsRetainedFurniture() { return false; }';
@@ -44,9 +45,18 @@ function outerViewer({ before, afterFrom, pages, live }) {
   const run = (items) => ({ children: items, get childElementCount() { return items.length; } });
   viewer.outerBeforeEl = run(Array.from({ length: before }, (_, i) => sheet(`build ${i + 1}`)));
   viewer.outerAfterEl = run(Array.from({ length: pages - afterFrom + 1 }, (_, i) => sheet(`build ${afterFrom + i}`)));
+  viewer.outerTailEl = run([]);
   viewer.chapterMove = null;
   viewer.outerPaper = { before, afterFrom, pages, key: 'k' };
-  const order = () => [...viewer.outerBeforeEl.children, ...viewer.sortedPages().map(([, div]) => div), ...viewer.outerAfterEl.children];
+  const order = () => [...viewer.outerBeforeEl.children, ...viewer.sortedPages().map(([, div]) => div),
+    ...viewer.outerTailEl.children, ...viewer.outerAfterEl.children];
+  // the host went on to a chapter of more sheets: the Build's for the pages still to come
+  viewer.owe = (from) => {
+    const tail = viewer.outerTailEl = run(Array.from({ length: afterFrom - from }, (_, i) => sheet(`build ${from + i}`)));
+    tail.children.forEach((div, i) => { div.parentNode = tail; div.dataset.sheet = String(from + i); });
+    viewer.chapterMove = { rev: Number(viewer.appliedSrcRev) + 1 };
+    viewer.layout();
+  };
   viewer.sheets = order;
   const place = (element) => {
     element.getBoundingClientRect = () => {
@@ -111,6 +121,34 @@ test('a reader on the first Build sheet after a grown chapter is handed back to 
   assert.equal(viewer.atCenter(), first, 'the same sheet, not the one after it');
   assert.equal(Math.round(viewer.viewportCenter().y), Math.round(center.y), 'at the same point of it');
   assert.equal(viewer.embedViewportToken, 'r:1');
+});
+
+test('while a chapter is on its way, the count of the one before it is not the paper\'s', () => {
+  // Build: 2 sheets, a 5-page chapter (3..7), 2 sheets; the frame still holds 2 pages of another chapter
+  const viewer = outerViewer({ before: 2, afterFrom: 8, pages: 9, live: 2 });
+  viewer.owe(5);
+  const sent = [];
+  Object.assign(viewer, {
+    editorSlides: null, residentPageCountAuthoritative: true, canonicalCountStalled: () => true, lastEngineStatus: null,
+    liveSearch: { query: '', current: -1, results: [] }, embedActivationId: 'live', zoom: 1, activePaperPage: (top) => top, directEditor: null,
+    embeddedViewport: () => null, usesCanonicalSurface: () => false, provisionalPendingLayout: new Map(),
+    window: { parent: { postMessage: (data) => sent.push(data) } },
+  });
+  vm.runInContext(span('function chapterOnItsWay', '\n// Runs after every change') +
+    span('    const postEmbedSnapshot =', '    const scheduleEmbedSnapshot =') + '\nthis.post = postEmbedSnapshot;', viewer);
+  const sheet6 = viewer.outerTailEl.children[1];
+  for (const { img } of [...viewer.outerTailEl.children, ...viewer.outerAfterEl.children]) Object.assign(img, { complete: true, naturalWidth: 600 });
+  viewer.look(sheet6, 0.5);
+  viewer.post();
+  const [said] = sent;
+  assert.deepEqual([said.pageCount, said.page, said.syncPage, said.syncPageCount, said.viewportCenter.page], [9, 6, 6, 9, 6]);
+  assert.deepEqual([said.pageCountAuthoritative, said.pageCountSettled], [false, false],
+    'the host took the two pages for the end of the chapter and left the reader\'s sheet');
+  assert.deepEqual([said.ready, said.painted, said.presentationPending], [false, true, true], 'a page is owed here');
+  assert.equal(viewer.paperPageElement(6), sheet6);
+  viewer.appliedSrcRev = viewer.chapterMove.rev; // (its pages are laid out)
+  viewer.post();
+  assert.deepEqual([sent[1].pageCountAuthoritative, sent[1].pageCountSettled], [true, true]);
 });
 
 test('a reader on a live page whose number a grown chapter shares with a Build sheet is handed back to the live page', async () => {

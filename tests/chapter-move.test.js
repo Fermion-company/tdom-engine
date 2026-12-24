@@ -52,7 +52,7 @@ function viewer(extra = {}) {
   pagesEl.querySelectorAll = () => sheets().filter((e) => e.classes.has('outer-page'));
   const state = {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
-    provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
+    provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
   };
   vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null;`, state);
   const settle = () => { state.moved(); };
@@ -61,8 +61,10 @@ function viewer(extra = {}) {
     : div.chapterCover ? `Build ${div.chapterCover.dataset.sheet}` : div.text);
   return {
     pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving,
-    lists(rev, count) {
+    // the layout of `total` pages, the lists of the first `count` of them
+    lists(rev, count, total = count) {
       state.appliedSrcRev = rev;
+      state.pageTopologyCount = total;
       state.provisionalDisplayLists = new Map(Array.from({ length: count }, (_, i) => [i + 1, {}]));
       for (const [n, div] of state.pageDivs) if (n > count) { div.remove(); state.pageDivs.delete(n); }
       for (let n = 1; n <= count; n++) if (!state.pageDivs.has(n)) this.page(n);
@@ -198,6 +200,23 @@ test('a document opened on the chapter before: the Build stands for the one the 
   v.scrollTo('Build 34'); // (the host's handoff)
   v.lists(2, 19);
   assert.equal(v.shows(), 'Build 34');
+  v.page(14, 'b14', 2);
+  assert.equal(v.shows(), 'b14');
+});
+
+test('the reader\'s sheet stays while the chapter\'s pages come a few at a time', () => {
+  const v = viewer();
+  v.lists(1, 2);
+  v.page(1, 'a1', 1);
+  v.page(2, 'a2', 1);
+  v.outer(paper('a.tex', 4, 7, 1));
+  v.scrollTo('Build 34');
+  v.outer(paper('b.tex', 20, 40, 2));
+  assert.equal(v.shows(), 'Build 34');
+  for (const here of [5, 9, 20]) {
+    v.lists(2, here, 20);
+    assert.equal(v.shows(), 'Build 34', `${here} of 20 pages`);
+  }
   v.page(14, 'b14', 2);
   assert.equal(v.shows(), 'b14');
 });
