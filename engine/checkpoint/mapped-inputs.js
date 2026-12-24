@@ -31,9 +31,10 @@ export function expandInputParagraphs(segs, context) {
   const events = [];
   let length = 0;
   let expanded = false;
+  let importDir = null; // the folder of the \subfile being read, for a block compiled on its own
   const append = (text, file, start, source) => {
     if (!text) return;
-    pieces.push({ text, file, start, source, at: length });
+    pieces.push({ text, file, start, source, importDir, at: length });
     length += text.length;
   };
   const expand = (source, file, start, end, depth, structuralEvents = [], inheritedRootUnit = null) => {
@@ -108,8 +109,11 @@ export function expandInputParagraphs(segs, context) {
         let from = range.start, to = range.end;
         while (from < to && /\s/.test(text[from])) from++;
         while (to > from && /\s/.test(text[to - 1])) to--;
-        append(subfileGroupOpen(path.dirname(resolved.actualPath) + path.sep) + '%\n', null);
+        const outer = importDir;
+        importDir = path.dirname(resolved.actualPath) + path.sep;
+        append(subfileGroupOpen(importDir) + '%\n', null);
         expand(text, resolved.actualPath, from, to, depth + 1, [], rootUnit);
+        importDir = outer;
         append('\n' + subfileGroupClose() + '%\n', null);
       } else {
         expand(text, resolved.actualPath, 0, text.length, depth + 1, [], rootUnit);
@@ -170,9 +174,11 @@ export function expandInputParagraphs(segs, context) {
   function mapSegment(seg) {
     while (firstPiece < pieces.length && pieces[firstPiece].at + pieces[firstPiece].text.length <= seg.start) firstPiece++;
     const parts = [];
+    let dir = null;
     for (let index = firstPiece; index < pieces.length && pieces[index].at < seg.end; index++) {
       const piece = pieces[index];
       if (!piece.file) continue;
+      if (!parts.length) dir = piece.importDir;
       const from = Math.max(seg.start, piece.at);
       const to = Math.min(seg.end, piece.at + piece.text.length);
       const start = piece.start + from - piece.at;
@@ -191,6 +197,7 @@ export function expandInputParagraphs(segs, context) {
       sourceEnd: rootOnly ? undefined : first.sourceEnd,
       sourceParts: single ? undefined : parts,
       resourceBaseDir: path.dirname(first.file),
+      importDir: dir,
       hash: segmentHash(`${seg.hash}|${parts.map(part => part.file).join('|')}`) };
   }
 }

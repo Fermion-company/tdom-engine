@@ -631,7 +631,8 @@ export function buildIsoCompileSource({
   L.push('\\makeatletter\\pagestyle{empty}\\hoffset=0pt\\voffset=0pt\\evensidemargin=\\oddsidemargin');
   // a forked root holds the declarations it booted with (preamble-patch.js;
   // the cold program's preamble already has them, re-running is harmless)
-  if (defsPrelude) L.push(defsPrelude.trimEnd());
+  // (it may end in \makeatother: the lines below need `@` to be a letter)
+  if (defsPrelude) L.push(defsPrelude.trimEnd(), '\\makeatletter');
   if (runner !== 'cold') {
     // A real-height isolated child must use LaTeX's real output semantics,
     // not the marker-only enlargement inherited from the dormant driver.

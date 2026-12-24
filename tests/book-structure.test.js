@@ -120,6 +120,55 @@ Second paragraph.
   }
 });
 
+// A chapter read with \subfile names its pictures from its own folder. A box
+// that breaks across pages is compiled on its own: without the folder the
+// picture was not found, an empty frame of another height stood in its place
+// and everything after it moved to the next page.
+test('a box of a \\subfile chapter compiled on its own finds the pictures of the chapter', async () => {
+  const docDir = mkdtempSync(path.join(tmpdir(), 'tdom-subfile-picture-'));
+  mkdirSync(path.join(docDir, 'tex'));
+  mkdirSync(path.join(docDir, 'pictures'));
+  // 40 x 10 pixels
+  writeFileSync(path.join(docDir, 'pictures', 'wide.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAAAKCAAAAADj8UOMAAAADklEQVR4nGNgGAWDEwAAAZoAAR2CVqgAAAAASUVORK5CYII=', 'base64'));
+  writeFileSync(path.join(docDir, 'tex', 'one.tex'), String.raw`\documentclass[../all]{subfiles}
+\begin{document}
+\chapter{One}
+
+\begin{tcolorbox}[breakable]
+\includegraphics[width=8cm]{\subfix{../pictures/wide.png}}
+\end{tcolorbox}
+
+Last paragraph.
+\end{document}
+`);
+  const engine = new CheckpointEngine({ workDir: path.join(docDir, 'work'), docDir });
+  engine.canonical.schedule = () => {};
+  try {
+    await engine.open(String.raw`\documentclass{book}
+\usepackage[most]{tcolorbox}
+\usepackage{subfiles}
+\begin{document}
+Before.
+
+\subfile{tex/one}
+
+After.
+\end{document}
+`);
+    const at = engine.blocks.findIndex((block) => block.text.includes('wide.png'));
+    const box = engine.blocks[at];
+    assert.equal(box.importDir, path.join(docDir, 'tex') + path.sep);
+    assert.equal(engine.blocks.at(-1).importDir ?? null, null, 'the text after the chapter is not in its folder');
+    const { iso } = await engine.compileIsolatedBlock(at);
+    // (8 cm wide, 2 cm high, and the box around it)
+    const high = Math.max(...iso.items.map((item) => (item.k === 'glue' ? 0 : (item.h ?? 0) + (item.d ?? 0))));
+    assert.ok(high > 57 && high < 100, `the box is ${high} high`);
+  } finally {
+    await engine.close();
+    rmSync(docDir, { recursive: true, force: true });
+  }
+});
+
 test('a class that puts the real \\vsize back does not end the dormant page', async () => {
   // jlreq's \tableofcontents leaves \vsize at \textheight. The page the
   // blocks are typeset on must stay unbounded: otherwise the builder fires

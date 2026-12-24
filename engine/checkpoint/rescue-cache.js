@@ -25,6 +25,9 @@ const readsIndex = (block) => (/\\printindex\b/.test(block.text) ? [block.hash ?
 const readsToc = (block, tocHash) =>
   (/\\(?:tableofcontents|listoffigures|listoftables)\b/.test(block.text) ? [`toc:${tocHash ?? ''}`] : []);
 
+// The files a \subfile's chapter names are found from its folder.
+const readsFolder = (block) => (block.importDir ? [`folder:${block.importDir}`] : []);
+
 /**
  * The rescue cache key carries every input the isolated compile depends
  * on: the block text, the previous block's exit state, the preamble, the
@@ -47,7 +50,7 @@ export function rescueCacheKey(block, idx, { blocks, labelTable, preHash, tocHas
   // (a split block the page starts is set without the strut's box:
   // iso-context.js pageTop, rescue-offsets.js)
   return fnv1a(
-    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...(rooms.some((room) => room !== 0) ? [rooms] : []), ...(block.pageTop ? ['top'] : []), ...(short ? [{ short }] : [])])
+    JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, refVals, pageOff, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...readsFolder(block), ...(rooms.some((room) => room !== 0) ? [rooms] : []), ...(block.pageTop ? ['top'] : []), ...(short ? [{ short }] : [])])
   );
 }
 
@@ -58,7 +61,7 @@ export function rescueCacheKey(block, idx, { blocks, labelTable, preHash, tocHas
  * then re-rescues the block if the offset it lands on differs.
  */
 export function rescueBaseKey(block, idx, { blocks, preHash, tocHash = null }) {
-  return fnv1a(JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash)]));
+  return fnv1a(JSON.stringify([block.text, blocks[idx - 1]?.stateVec ?? '', preHash, trailingGlueKey(blocks, idx), ...readsIndex(block), ...readsToc(block, tocHash), ...readsFolder(block)]));
 }
 
 export function isoCacheGet(isoCache, key) {
