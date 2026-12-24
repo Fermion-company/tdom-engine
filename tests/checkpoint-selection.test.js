@@ -469,6 +469,34 @@ test('an edited block keeps its exact-render history only when it was edited in 
   assert.equal(split.blocks[0].exactHistory, null);
 });
 
+test('a block of another file is a new block, not an edit of the one that stood in its place', async () => {
+  const { diffBlocks } = await import('../engine/segmenter.js');
+  const seg = (file, hash) => ({ file, hash, text: hash, start: 0, end: hash.length });
+  let n = 0;
+  const id = () => ++n;
+  // Live keeps one chapter of a long book: a move empties one file and fills another
+  const chapter = (name, count) => [seg(null, 'title'), ...Array.from({ length: count }, (_, i) => seg(name, `${name}${i}`))];
+  const old = diffBlocks([], chapter('a.tex', 3), id).blocks;
+  for (const b of old) Object.assign(b, { galley: { items: [] }, galleyHash: 'h' + b.id, exactHistory: new Map([['h', {}]]) });
+  const moved = diffBlocks(old, chapter('b.tex', 3), id);
+  assert.equal(moved.blocks[0], old[0]);
+  for (const [i, b] of moved.blocks.entries()) {
+    if (!i) continue;
+    assert.notEqual(b.id, old[i].id);
+    assert.equal(b.galley, undefined);
+    assert.equal(b.exactHistory, undefined);
+  }
+  assert.deepEqual(moved.removed, old.slice(1).map((b) => b.id));
+  assert.deepEqual(moved.added, moved.blocks.slice(1).map((b) => b.id));
+  assert.deepEqual([...moved.dirty], moved.added);
+  // the checkpoint before the chapter still stands before the chapter
+  assert.deepEqual(moved.bounds.boundaryMap.get(1), { to: 1, exact: true });
+  // typed into, a block of the same file keeps its id
+  const typed = diffBlocks(moved.blocks, [seg(null, 'title'), seg('b.tex', 'b.tex0!'), seg('b.tex', 'b.tex1'), seg('b.tex', 'b.tex2')], id);
+  assert.equal(typed.blocks[1].id, moved.blocks[1].id);
+  assert.deepEqual(typed.removed, []);
+});
+
 test('the checkpoint budget stays inside the machine for a heavy preamble', async () => {
   const { checkpointBudgetFor, memoryCheckpointCeiling } = await import('../engine/checkpoint/checkpoint-selection.js');
   const GiB = 2 ** 30;

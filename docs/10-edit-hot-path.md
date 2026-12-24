@@ -148,6 +148,8 @@ cold preview は古い checkpoint から block を読み、間の block を実�
 
 body は `segmentBody()` と `#expandIncludes()` で block 列になる。`diffBlocks()` は旧 block 列と新 block 列の hash を比較し、dirty block、removed block、共通 prefix/suffix と、編集 window 内の未変更 block の対応を返す。
 
+編集 window の中で変わった block は、同じ位置の旧 block と組にして id、galley、画素を引き継ぐ。本文が別のファイルのもの（`block.file` が違う）なら引き継がず、旧 block を removed、新 block を added にする。ページ数の上限を超える本では host が 1 章だけを本文に残すので、章を移ると全 block が別のファイルのものに入れ替わる。引き継ぐと、描き直しが届くまで前の章の枠がその高さのまま紙面に出る。
+
 現在の checkpoint 処理は次である。
 
 - prefix 内の checkpoint はそのまま残す。

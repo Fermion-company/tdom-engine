@@ -539,6 +539,34 @@ export function diffBlocks(oldBlocks, segs, nextId) {
   let regions = 0;
   let oi = p;
   let ni = p;
+  const mint = (sg) => {
+    const id = 'b' + nextId();
+    blocks.push({
+      id,
+      start: sg.start,
+      end: sg.end,
+      text: sg.text,
+      hash: sg.hash,
+      sem: null,
+      exp: null,
+      layout: null,
+      layoutKey: null,
+      file: sg.file ?? null,
+      sourceStart: sg.sourceStart ?? null,
+      sourceEnd: sg.sourceEnd ?? null,
+      sourceParts: sg.sourceParts ?? null,
+      includeStart: !!sg.includeStart,
+      includeEnd: !!sg.includeEnd,
+      subfileStart: !!sg.subfileStart,
+      subfileEnd: !!sg.subfileEnd,
+      importDir: sg.importDir ?? null,
+      externalGraphics: !!sg.externalGraphics,
+      structuralSinks: sg.structuralSinks ?? [],
+      sourceChanged: true,
+    });
+    dirty.add(id);
+    added.push(id);
+  };
   const gap = (oEnd, nEnd) => {
     const midOld = oEnd - oi;
     const midNew = nEnd - ni;
@@ -557,6 +585,12 @@ export function diffBlocks(oldBlocks, segs, nextId) {
       if (ob.hash === sg.hash) {
         blocks.push(refresh(ob, sg));
         matchedOld.set(base.o + i, base.n + i);
+      } else if ((ob.file ?? null) !== (sg.file ?? null)) {
+        // Another file's text is no edit of this one (a chapter of a long
+        // book gives way to the next): with the id carried, the page showed
+        // the old chapter's boxes, at their heights, until each was rendered.
+        removed.push(ob.id);
+        mint(sg);
       } else {
         // Modified in place: keep the id. Expansion/semantics must rebuild
         // (they depend on the text), but the layout cache is carried over —
@@ -621,35 +655,7 @@ export function diffBlocks(oldBlocks, segs, nextId) {
         dirty.add(nb.id);
       }
     }
-    for (let i = shared; i < midNew; i++) {
-      const sg = segs[base.n + i];
-      const id = 'b' + nextId();
-      blocks.push({
-        id,
-        start: sg.start,
-        end: sg.end,
-        text: sg.text,
-        hash: sg.hash,
-        sem: null,
-        exp: null,
-        layout: null,
-        layoutKey: null,
-        file: sg.file ?? null,
-        sourceStart: sg.sourceStart ?? null,
-        sourceEnd: sg.sourceEnd ?? null,
-        sourceParts: sg.sourceParts ?? null,
-        includeStart: !!sg.includeStart,
-        includeEnd: !!sg.includeEnd,
-        subfileStart: !!sg.subfileStart,
-        subfileEnd: !!sg.subfileEnd,
-        importDir: sg.importDir ?? null,
-        externalGraphics: !!sg.externalGraphics,
-        structuralSinks: sg.structuralSinks ?? [],
-        sourceChanged: true,
-      });
-      dirty.add(id);
-      added.push(id);
-    }
+    for (let i = shared; i < midNew; i++) mint(segs[base.n + i]);
     for (let i = shared; i < midOld; i++) removed.push(oldBlocks[base.o + i].id);
     oi = oEnd;
     ni = nEnd;
