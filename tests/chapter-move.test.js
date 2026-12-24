@@ -53,7 +53,7 @@ function viewer(extra = {}) {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
     provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
   };
-  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => syncChapterMove(); this.moving = () => chapterMove !== null;`, state);
+  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null;`, state);
   const settle = () => { state.moved(); };
   // what the reader sees: a page's own text, or the Build's sheet
   const face = (div) => (div.classes.has('outer-page') ? `Build ${div.dataset.sheet}`
@@ -183,4 +183,58 @@ test('the page in view stays until the picture that takes its place is here', ()
   waits.at(-1)();
   assert.equal(v.on(1), 'Build 5');
   assert.equal(v.shows(), 'Build 45', 'where the reader had come to');
+});
+
+test('a document opened on the chapter before: the Build stands for the one the host went on to', () => {
+  const v = viewer();
+  v.lists(1, 2);
+  v.page(1, 's1', 1);
+  v.page(2, 's2', 1);
+  v.outer(paper('b.tex', 20, 40, 2));
+  assert.ok(v.moving());
+  assert.equal(v.shows(), 'Build 21');
+  assert.equal(v.on(2), 'Build 22');
+  v.scrollTo('Build 34'); // (the host's handoff)
+  v.lists(2, 19);
+  assert.equal(v.shows(), 'Build 34');
+  v.page(14, 'b14', 2);
+  assert.equal(v.shows(), 'b14');
+});
+
+test('the paper of the chapter the document was opened on covers nothing', () => {
+  const v = viewer();
+  v.lists(1, 2);
+  v.page(1, 's1', 1);
+  v.outer(paper('a.tex', 20, 23, 1));
+  assert.equal(v.moving(), false);
+  v.outer(paper('a.tex', 20, 23, 2, 'next')); // (a Build while the reader types)
+  assert.equal(v.moving(), false);
+});
+
+test('leaving a chapter whose far pages never came: its own page is no sheet to stay on', () => {
+  const v = open();
+  v.outer(paper('b.tex', 40, 55, 2));
+  v.lists(2, 14);
+  v.page(3, 'b3', 2);
+  assert.ok(v.moving());
+  v.scrollTo('b3');
+  v.outer(paper('c.tex', 5, 9, 3));
+  assert.equal(v.shows(), 'Build 6');
+});
+
+test('a sheet after the chapter stays in view while the chapter finds its length', () => {
+  const v = open();
+  v.scrollTo('Build 50');
+  v.outer(paper('b.tex', 5, 20, 2));
+  v.lists(2, 16);
+  assert.equal(v.shows(), 'Build 50');
+  v.lists(2, 14);
+  assert.equal(v.shows(), 'Build 50');
+  for (let n = 1; n <= 14; n++) v.page(n, `b${n}`, 2);
+  assert.equal(v.moving(), false);
+  assert.equal(v.shows(), 'Build 50');
+  v.lists(3, 15); // (an edit in the live chapter)
+  assert.equal(v.shows(), 'Build 50');
+  v.lists(4, 13);
+  assert.equal(v.shows(), 'Build 50');
 });

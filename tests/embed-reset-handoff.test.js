@@ -44,6 +44,7 @@ function outerViewer({ before, afterFrom, pages, live }) {
   const run = (items) => ({ children: items, get childElementCount() { return items.length; } });
   viewer.outerBeforeEl = run(Array.from({ length: before }, (_, i) => sheet(`build ${i + 1}`)));
   viewer.outerAfterEl = run(Array.from({ length: pages - afterFrom + 1 }, (_, i) => sheet(`build ${afterFrom + i}`)));
+  viewer.chapterMove = null;
   viewer.outerPaper = { before, afterFrom, pages, key: 'k' };
   const order = () => [...viewer.outerBeforeEl.children, ...viewer.sortedPages().map(([, div]) => div), ...viewer.outerAfterEl.children];
   viewer.sheets = order;

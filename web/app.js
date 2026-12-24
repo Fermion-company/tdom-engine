@@ -84,9 +84,14 @@ function applyOuterPaper(next) {
     chapterMove.rev = next.srcRev;
     syncChapterMove();
   }
-  if (sameSheets && aspect === outerAspect) return;
-  const place = otherChapter(outerPaper, next) ? sheetInView() ?? { sheet: next.before + 1, dy: 0 } : null;
-  if (place && !outerPictureHere(next, place.sheet)) return;
+  // (a document opened on one chapter while the host already went on to
+  // another: its pages stood for the sheets of the one still to come)
+  const moved = otherChapter(outerPaper, next);
+  const behind = !moved && outerUnplaced && pageDivs.size > 0 && appliedSrcRev > 0 && next?.srcRev > appliedSrcRev;
+  if (sameSheets && aspect === outerAspect && !behind) return;
+  const place = behind || moved ? sheetInView() ?? { sheet: next.before + 1, dy: 0 } : null;
+  if (moved && !outerPictureHere(next, place.sheet)) return;
+  if (next && pageDivs.size) outerUnplaced = false;
   // the live page on screen stays where it is while sheets appear above it
   const anchor = pagesEl.querySelector('.page');
   const anchorTop = anchor?.getBoundingClientRect().top;
@@ -101,9 +106,9 @@ function applyOuterPaper(next) {
     outerPaper = next ?? null;
     outerBeforeEl.replaceChildren(...(next ? outerRun(1, next.before, image, kept) : []));
     outerAfterEl.replaceChildren(...(next ? outerRun(next.afterFrom, next.pages, image, kept) : []));
-    if (place) return beginChapterMove(place);
     if (!next) endChapterMove();
   }
+  if (place) return beginChapterMove(place);
   if (anchor?.isConnected && Number.isFinite(anchorTop)) {
     pagesEl.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
   }
@@ -116,6 +121,7 @@ function applyOuterPaper(next) {
 // going to be until paper of the new chapter is on it. The sheet the reader
 // has in view stays there (from inside the old chapter: the new one's first).
 let chapterMove = null; // { rev, sheets, place: { sheet, dy } | null, done }
+let outerUnplaced = true; // no outer paper was put around this document's pages yet
 const outerTailEl = document.createElement('div');
 outerTailEl.className = 'outer-run';
 function otherChapter(was, now) {
@@ -124,8 +130,8 @@ function otherChapter(was, now) {
   return outerImageKey(was) === outerImageKey(now) && (was.before !== now.before || was.afterFrom !== now.afterFrom);
 }
 // The Build sheet at the centre of the view and where its top stands; null on
-// a live page that shows its own chapter.
-function sheetInView() {
+// a live page that shows its own chapter (`own`: that page's sheet).
+function sheetInView({ own = false } = {}) {
   const view = pagesEl.getBoundingClientRect();
   const centre = view.top + pagesEl.clientHeight / 2;
   const at = (div) => {
@@ -141,7 +147,7 @@ function sheetInView() {
   if (!chapterMove) return null;
   for (const [n, div] of pageDivs) {
     const dy = at(div);
-    if (dy !== null) return { sheet: outerPaper.before + n, dy };
+    if (dy !== null) return own || !chapterMove.done.has(n) ? { sheet: outerPaper.before + n, dy } : null;
   }
   return null;
 }
@@ -151,18 +157,37 @@ function sheetElement(sheet) {
   return pageDivs.get(sheet - outerPaper.before) ??
     [...outerTailEl.children].find((div) => Number(div.dataset.sheet) === sheet);
 }
-const chapterMoveObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => syncChapterMove()) : null;
+const chapterMoveObserver = typeof MutationObserver === 'function'
+  ? new MutationObserver(() => (chapterMove ? syncChapterMove() : holdOuterPlace())) : null;
+chapterMoveObserver?.observe(pagesEl, { childList: true });
+// The reader on a sheet after the live chapter: the pages the chapter gains
+// or loses stand above that sheet, and no line of it is there to be kept
+// (captureViewAnchor). The first sheet after the chapter moves as it does.
+let outerPlace = null; // { div, top, at }
+function noteOuterPlace() {
+  const div = chapterMove ? null : outerAfterEl.firstElementChild;
+  const top = div?.getBoundingClientRect().top;
+  outerPlace = div && top <= pagesEl.getBoundingClientRect().top + pagesEl.clientHeight / 2
+    ? { div, top, at: pagesEl.scrollTop } : null;
+}
+function holdOuterPlace() {
+  if (outerPlace?.div.isConnected && !viewAnchorHeld()) {
+    const by = outerPlace.div.getBoundingClientRect().top - outerPlace.top + pagesEl.scrollTop - outerPlace.at;
+    if (Math.abs(by) > 0.5) pagesEl.scrollTop += by;
+  }
+  noteOuterPlace();
+}
 const CHAPTER_PAGE = { attributes: true, attributeFilter: ['class', 'data-prov-rev', 'data-canon-presented-rev'] };
 function beginChapterMove(place) {
   endChapterMove();
   chapterMove = { rev: outerPaper.srcRev, sheets: outerPaper.afterFrom - outerPaper.before - 1, place, done: new Set() };
-  chapterMoveObserver?.observe(pagesEl, { childList: true });
   syncChapterMove();
 }
 function endChapterMove() {
   if (!chapterMove) return;
   chapterMove = null;
   chapterMoveObserver?.disconnect();
+  chapterMoveObserver?.observe(pagesEl, { childList: true });
   outerTailEl.remove();
   for (const div of pageDivs.values()) coverPage(div, null);
 }
@@ -218,14 +243,18 @@ function syncChapterMove() {
     const div = sheetElement(move.place.sheet) ?? [...pageDivs.values()].at(-1);
     const by = div ? div.getBoundingClientRect().top - pagesEl.getBoundingClientRect().top - move.place.dy : 0;
     if (Math.abs(by) > 0.5) pagesEl.scrollTop += by;
-    // From here the view anchor keeps the reader's line, as in any edit.
-    const n = move.place.sheet - before;
-    if (listed && !missing && (!pageDivs.has(n) || move.done.has(n))) move.place = null;
+    // From here the view anchor keeps the reader's line, as in any edit. (A
+    // sheet of another chapter has none: the page count settles above it.)
+    if (listed && !missing && move.done.has(move.place.sheet - before)) move.place = null;
   }
-  if (listed && !missing && !owed) endChapterMove();
+  if (listed && !missing && !owed) {
+    endChapterMove();
+    noteOuterPlace();
+  }
 }
 pagesEl.addEventListener('scroll', () => {
-  if (chapterMove?.place) chapterMove.place = sheetInView() ?? chapterMove.place;
+  if (chapterMove?.place) chapterMove.place = sheetInView({ own: true }) ?? chapterMove.place;
+  if (!chapterMove) noteOuterPlace();
 }, { passive: true });
 const statusEl = document.getElementById('status');
 const inspectorEl = document.getElementById('inspector');
@@ -1010,6 +1039,7 @@ function adoptDoc(doc, replayingUpdate = false) {
   editor.value = doc.source;
   syncEditorHighlight();
   endChapterMove();
+  outerUnplaced = true;
   pagesEl.textContent = '';
   // the outer paper's sheets are not this document's pages: they stay
   pagesEl.append(outerBeforeEl, outerAfterEl);
@@ -13177,7 +13207,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         const buildSheet = !ownLive && (sheet <= outerPaper.before || sheet >= outerPaper.afterFrom);
         const outside = ownLive ? null
           : sheet <= outerPaper.before ? outerBeforeEl.children[sheet - 1]
-          : sheet >= outerPaper.afterFrom ? outerAfterEl.children[sheet - outerPaper.afterFrom] : null;
+          : sheet >= outerPaper.afterFrom ? outerAfterEl.children[sheet - outerPaper.afterFrom]
+          // (a sheet the chapter on its way has no page for yet: its picture)
+          : chapterMove && !pageDivs.has(sheet - outerPaper.before) ? sheetElement(sheet) : null;
         if (handoff && buildSheet && !outside) return;
         if (outside) {
           const y = syncPointY(outside, data);
