@@ -89,6 +89,9 @@ export function initializeEngineState(
   engine.fonts = new Map(); // fid -> {file,name,size,fmt, family, remap}
   engine.fontFiles = new Map(); // familyKey -> absolute path, or { collection, face } for one face of a .ttc
   engine.pages = [];
+  // whether `pages` leaves out blocks no walk had typeset (reader-first.js). Kept with
+  // the pages: the walk that typesets the last of them has not laid them out yet.
+  engine.layoutUnfinished = false;
   engine.chunks = makeChunkMap(); // chunkKey -> {svg, wBp, hBp, v} exact renders
   engine.isoCache = new Map(); // rescue key -> isolated compile result
   engine.isoDiskCache = null; // IsoDiskCache under workDir, created lazily (docs/08 §8.5)

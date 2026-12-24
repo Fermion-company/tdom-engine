@@ -8,6 +8,7 @@ import { canDeferPlainVerification, sameClearpageContinuation } from './plain-pr
 import { chunkTargets } from './chunk-targets.js';
 import { releasesHeld } from './name-run.js';
 import { defsMoved } from './def-watch.js';
+import { anyUnset, readerFirst, unset, unsetGalley } from './reader-first.js';
 
 export async function runUpdateTypesetPhase(engine, {
   oldBlocks,
@@ -33,6 +34,7 @@ export async function runUpdateTypesetPhase(engine, {
     computeToc,
     queueMovedOffsets,
     coldPreview = null,
+    retireOffGrid,
   } = callbacks;
   // An input recovery that failed in a background pass owes this update the
   // full rebuild (engine-v3 #oweRecoveryRebuild): the update-level safety
@@ -149,6 +151,11 @@ export async function runUpdateTypesetPhase(engine, {
     }
   }
   const replayToken = {};
+  // A document being opened, or a chapter Live moves to, is laid out as far
+  // as the reader's page first (reader-first.js). `left`: the walk stopped
+  // there, and the blocks after it are the cold resume's.
+  const reader = coldResume ? null : readerFirst(engine, { lastDirty, retire: retireOffGrid });
+  let left = false;
   let i = nearestCheckpoint(Math.min(firstDisplay, engine.blocks.length));
   // a walk that threw left its preview running
   engine.coldPreviewActive?.cancel();
@@ -208,8 +215,10 @@ export async function runUpdateTypesetPhase(engine, {
   // after a clean replay that reproduced its galley and exit state
   let atCleanBoundary = true;
   let previewAwaited = false;
-  // Open uses the full foreground walk. A paintable prefix can place ink
-  // (and its source hits) on a sheet that the rest of the walk moves.
+  // Open uses the full foreground walk, unless the host named the reader's
+  // place: a paintable prefix can place ink (and its source hits) on a sheet
+  // that the rest of the walk moves. The sheets before the last one of a
+  // prefix are closed, and the last one waits (reader-first.js unsetGalley).
   while (i < engine.blocks.length) {
     // the boundary the walk stands on: pinned while it waits for a cold
     // preview below (engine-v3 #enforceCheckpointCap)
@@ -296,12 +305,13 @@ export async function runUpdateTypesetPhase(engine, {
     const block = engine.blocks[i];
     // a cold preview is no witness of the block's own typeset (§10.4b)
     const before = { hash: block.galley?.tdomColdPreview ? null : block.galleyHash,
-      state: block.stateVec, defs: block.defSig, hadGalley: !!block.galley, galley: block.galley };
+      state: block.stateVec, defs: block.defSig, hadGalley: !unset(block), galley: block.galley };
     // The edited source block carries the old galley but not its closure;
     // that certificate was checked on oldBlocks before the walk.
     const plainBefore = plainPreviewAdmission?.blockId === block.id &&
       block.galley === plainPreviewAdmission.galley && block.stateVec === plainPreviewAdmission.stateVec
       ? plainPreviewAdmission.witness : null;
+    reader?.enters(i);
     const t0 = performance.now();
     const galley = await typesetBlock(i, i < firstDirty ? replayToken : null);
     if (!released && (releasesHeld(before.galley, galley) || (lostFrom != null && i >= lostFrom))) released = true;
@@ -311,6 +321,7 @@ export async function runUpdateTypesetPhase(engine, {
     const wasClean = before.hadGalley && !dirtySource.has(block.id);
     if (!wasClean) typesetDirty = true;
     adoptGalley(block, galley);
+    reader?.leaves(i);
     // A name the document's definitions assign holds something else after
     // this block than it did (def-watch.js): the blocks after it were
     // typeset with the old value, which neither the galley nor the exit
@@ -347,6 +358,15 @@ export async function runUpdateTypesetPhase(engine, {
       }
     }
     i++;
+    // The reader's page is closed, or this is the rest of such a chapter and
+    // a keystroke waits: the boundary here is as good as any other to go on
+    // from, no block after it has been typeset in another state.
+    if (reader?.stopsAt(i, forkMs / typesetCount) ||
+        (coldResume && !before.hadGalley && engine.editPending > 0 && i < engine.blocks.length && unset(engine.blocks[i]))) {
+      left = true;
+      verdict = 'cold';
+      break;
+    }
     // Cold prefix (docs/10 §10.4a): this block was a clean replay on the way
     // to a source-dirty block that is still ahead. Past the budget, stop at
     // this completed boundary instead of holding the keystroke for the whole
@@ -443,7 +463,7 @@ export async function runUpdateTypesetPhase(engine, {
     verdict = 'counters';
     break;
   }
-  if ((defEdit || released) && verdict) verdict = 'leak';
+  if ((defEdit || released) && verdict && !left) verdict = 'leak';
   // (a walk that stopped before that boundary: the next one owes it)
   if (lostFrom != null && !released && lostFrom < engine.blocks.length) engine.nameLostFrom = lostFrom;
   const fgStop = i;
@@ -486,12 +506,19 @@ export async function runUpdateTypesetPhase(engine, {
   // the walk reached the block itself, or the preview came too late
   if (preview && !preview.adopted) preview.cancel();
   engine.coldPreviewActive = null;
+  // (where the next keystroke replays from, until the rest is laid out)
+  if (!coldResume) engine.readerHold = reader?.held() ?? null;
+  if (left) {
+    for (let k = fgStop; k < engine.blocks.length; k++) {
+      if (!engine.blocks[k].galley) adoptGalley(engine.blocks[k], unsetGalley(engine, k));
+    }
+  }
   if (verdict === 'cold') {
     const pending = [];
     for (let k = fgStop; k < engine.blocks.length; k++) {
       const block = engine.blocks[k];
       // (the block after removed ones: its galley predates its input)
-      if (dirtySource.has(block.id) || !block.galley || removedAt.has(k)) pending.push(block.id);
+      if (dirtySource.has(block.id) || unset(block) || removedAt.has(k)) pending.push(block.id);
     }
     for (const id of pending) engine.coldDirty.add(id);
     cold = {
@@ -504,6 +531,15 @@ export async function runUpdateTypesetPhase(engine, {
     };
     engine.coldTrace = { stopAt: performance.now() };
     queueChainWork('cold', fgStop, changedLabels);
+    // What this walk found and only the rest can finish goes with it: the
+    // blocks after the last one left, typeset with another definition, and
+    // the paragraphs that name a label the walk set after them.
+    if (left) {
+      let after = engine.blocks.length;
+      while (after > fgStop && !unset(engine.blocks[after - 1])) after--;
+      if ((defEdit || released) && after < engine.blocks.length) queueChainWork('rebuild', after, changedLabels);
+      else if (changedLabels.size) queueChainWork('settle', fgStop, changedLabels);
+    }
   }
 
   // verdict dispatch: anything beyond the foreground bound is DEFERRED
@@ -526,7 +562,9 @@ export async function runUpdateTypesetPhase(engine, {
     if (verdict === 'verify') engine.pendingChain.plainBlockId = plainPreviewAdmission.blockId;
   }
 
-  if (engine.labelTable.hints) engine.labelTable.finishHints(engine.labelCount, engine.hrefTable);
+  if (engine.labelTable.hints && !anyUnset(engine)) {
+    engine.labelTable.finishHints(engine.labelCount, engine.hrefTable, oldBlocks.length ? changedLabels : null);
+  }
   flushVanishedLabels(engine.vanishedLabels, engine.labelCount, engine.labelTable, changedLabels);
 
   // Backward references: a label defined LATER in the chain (new figure,
@@ -627,6 +665,8 @@ export async function runUpdateTypesetPhase(engine, {
   queueMovedOffsets();
   timer.lap('pagectx');
   Object.assign(engine.lastWalkTrace, { typeset: typesetCount, stop: fgStop, verdict, ms: walkMs });
+  // (the place named was for this walk: a later one is of its own edit)
+  if (!coldResume) engine.reader = null;
   engine._typesetResult = { dirtyBlocks, depDirty, changedLabels, typesetCount, forkMs, fgStop, verdict, cold };
 }
 

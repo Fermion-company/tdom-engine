@@ -4,7 +4,7 @@ import { fnv1a } from '../hash.js';
 import { segmentBody, documentBounds, diffBlocks } from '../segmenter.js';
 import { classifyPreamble, classifyBodyBlock, bodyUsesColumnSwitch, usesVerticalWriting, TATE_PREVIEW_REASON } from './safety.js';
 import { classifyStructuralAliases, classifyStructuralAliasesOfBlocks } from './structural-aliases.js';
-import { firstDirtyIndex, nextEditHold, editPageRenderIds } from './update-helpers.js';
+import { firstDirtyIndex, holdLocus, editPageRenderIds } from './update-helpers.js';
 import { checkpointBudgetFor, checkpointMemoryFloorKb } from './checkpoint-selection.js';
 import { preserveCheckpointSuffix } from './checkpoint-preservation.js';
 import { sourceClosure } from './closure.js';
@@ -465,8 +465,8 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
       if (!engine.foregroundRenderIds.has(id)) engine.renderHold.delete(index);
     }
   }
-  engine.editHold = rebooted ? [] : nextEditHold(firstDirty,
-    dirtySource, engine.blocks, engine.editHold, pageRenderIds);
+  engine.editHold = holdLocus(engine, { idx: firstDirty, dirtySource, rebooted, pageBlocks: pageRenderIds,
+    resume: editLabel === 'cold-resume' });
 
   return { text, diagnostics, oldBlocks, diff, dirtySource, firstDirty, rebooted };
 }

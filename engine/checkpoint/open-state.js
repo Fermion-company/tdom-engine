@@ -47,6 +47,7 @@ export function resetOpenState(engine, text, file) {
   engine.vanishedLabels = new Set();
   engine._pageRun = null;
   engine.pages = [];
+  engine.layoutUnfinished = false;
   // a fresh document gets a fresh chance at the structured layer
   engine.mode = 'structured';
   engine.modeReasons = [];

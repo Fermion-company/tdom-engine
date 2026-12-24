@@ -2,6 +2,7 @@ import { reconcile } from './pagebuilder.js';
 import { buildPagePatches, EAGER_PAGES } from './page-patches.js';
 import { furniturePageKey } from './page-metadata.js';
 import { displayListBodyChanged } from './display-list.js';
+import { anyUnset } from './reader-first.js';
 
 export function asyncRepaginate(
   engine,
@@ -36,6 +37,7 @@ export function asyncRepaginate(
     bodyContext: `${engine.closureDeferred?.residentSrcRev ?? engine.srcRev}/${pages.length}` });
   const builtAt = performance.now();
   engine.pages = pages;
+  engine.layoutUnfinished = anyUnset(engine);
   if (later) pumpOwedPages();
   // A landing that moves pages (a rescue, a chain pass) moves their heads
   // too: the header map used to keep the layout of the last keystroke until

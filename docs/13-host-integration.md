@@ -99,6 +99,8 @@ Electron ホストは `execPath: process.execPath` と `extraEnv: { ELECTRON_RUN
 - 受理した要求はエンジンの待ち行列の 1 件にまとまる。順番が来たときに、それまでに受理したすべての変更を 1 つの範囲（ルート）と overlay の全文にして組む。組版中の打鍵は次の 1 件に集まり、打鍵が前の組版を待つことはない。
 - 409 の `reason: "stale"` はストリームが終わっているか `seq` が飛んだことを示す。ホストは文書を開き直す。`reason: "resync"` は要求の中身を拒否したことを示し、ストリームは `resync: true` の要求（全文）が来るまで以後の要求を拒否する。
 
+長い章を開く `/open` と、章を移す `resync: true` の `/edit` には、`reader: { filePath, offset }`（caret、無ければ前にあるファイルの先頭）を付けられる。エンジンはその場所のあるページまでを先に組んで公開し、残りを裏で組む（第10章 §10.4u）。その間 report と `/doc` には `layoutUnfinished: true` が付き、`pages` は文書の全ページではない。開いている間に caret が動いたら `POST /reader { filePath, offset }` で知らせる。付けなければ全部を組んでから公開する。
+
 `focus({ offset })` は `POST /warm` を叩き、カーソル位置周辺の常駐チェーンを投機的に温める。文書が開かれる前は意味がないので `ok: false` を返す。
 
 ## 13.5 ライブドライバ

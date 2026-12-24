@@ -164,3 +164,14 @@ export function nextEditHold(fgStop, dirtyBlocks, blocks, editHold, pageBlocks =
   }
   return [...new Set([...locusPins, ...editHold])].slice(0, 8);
 }
+
+/** The pins of an update. A chapter laid out from the reader's page
+ * (reader-first.js) keeps the reader's block pinned through the resumes
+ * that set the rest: their own blocks, a hundred of them, would take every
+ * pin, and the first keystroke went back to a boundary far before it. */
+export function holdLocus(engine, { idx, dirtySource, rebooted = false, pageBlocks = [], resume = false }) {
+  const held = engine.readerHold;
+  if (!held?.length) return rebooted ? [] : nextEditHold(idx, dirtySource, engine.blocks, engine.editHold, pageBlocks);
+  const many = rebooted || resume || dirtySource.size > 8;
+  return nextEditHold(idx, many ? [] : dirtySource, engine.blocks, [...held, ...engine.editHold], many ? [] : pageBlocks);
+}

@@ -56,12 +56,21 @@ export class LabelTable extends Map {
 
   // Reboot without hints on disagreement. A definition injected by a JOB
   // lives on in its descendants even if its own paragraph is retypeset.
-  finishHints(counts, hrefs) {
+  // `moved`: the document was left half laid out (reader-first.js) and may
+  // have been edited since. A label that came out otherwise is then one an
+  // edit moved: its key goes there, and the paragraphs that name it are
+  // typeset again.
+  finishHints(counts, hrefs, moved = null) {
     const used = this.used;
     this.discardHints();
     for (const [key, { value, href }] of used) {
       if (counts.get(key) !== 1 || this.get(key) !== value ||
           (href && hrefs?.get(key) !== href)) {
+        if (moved) {
+          this.ever.add(key);
+          moved.add(key);
+          continue;
+        }
         throw new Error('unconfirmed opening reference');
       }
     }

@@ -54,13 +54,14 @@ function viewer(extra = {}) {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
     provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
   };
-  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null;`, state);
+  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout;`, state);
   const settle = () => { state.moved(); };
   // what the reader sees: a page's own text, or the Build's sheet
   const face = (div) => (div.classes.has('outer-page') ? `Build ${div.dataset.sheet}`
     : div.chapterCover ? `Build ${div.chapterCover.dataset.sheet}` : div.text);
   return {
-    pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving,
+    pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving, unfinished: (left) => state.unfinished(left),
+    sheets: () => sheets().map(face),
     // the layout of `total` pages, the lists of the first `count` of them
     lists(rev, count, total = count) {
       state.appliedSrcRev = rev;
@@ -273,4 +274,48 @@ test('a sheet after the chapter stays in view while the chapter finds its length
   assert.equal(v.shows(), 'Build 50');
   v.lists(4, 13);
   assert.equal(v.shows(), 'Build 50');
+});
+
+test('a chapter laid out as far as the reader\'s page: the Build stands for the pages after it', () => {
+  const v = viewer();
+  v.outer(paper('a.tex', 20, 40, 1));
+  v.lists(1, 6);
+  v.unfinished(true);
+  for (let n = 1; n <= 6; n++) v.page(n, `a${n}`, 1);
+  v.scrollTo('a5');
+  assert.deepEqual(v.sheets().slice(24, 28), ['a5', 'a6', 'Build 27', 'Build 28']);
+  assert.equal(v.sheets().length, 60, 'every sheet of the book is there once');
+  // the rest comes: two pages fewer than the Build had
+  v.lists(1, 17);
+  v.unfinished(undefined);
+  assert.equal(v.shows(), 'a5');
+  assert.deepEqual(v.sheets().slice(25, 27), ['a6', 'Build 27'], 'until its own paper is there');
+  for (let n = 7; n <= 17; n++) v.page(n, `a${n}`, 1);
+  assert.equal(v.moving(), false);
+  assert.equal(v.shows(), 'a5');
+  assert.deepEqual(v.sheets().slice(35, 38), ['a16', 'a17', 'Build 40']);
+});
+
+test('the same when the host\'s paper comes after the unfinished chapter, and when Live moves to one', () => {
+  const v = viewer();
+  v.lists(1, 6);
+  v.unfinished(true);
+  v.outer(paper('a.tex', 20, 40, 1));
+  for (let n = 1; n <= 6; n++) v.page(n, `a${n}`, 1);
+  assert.deepEqual(v.sheets().slice(25, 27), ['a6', 'Build 27']);
+  v.lists(1, 19);
+  v.unfinished(false);
+  for (let n = 7; n <= 19; n++) v.page(n, `a${n}`, 1);
+  v.scrollTo('Build 50');
+  v.outer(paper('c.tex', 44, 60, 2));
+  v.lists(2, 7);
+  v.unfinished(true);
+  v.page(6, 'c6', 2);
+  assert.equal(v.shows(), 'c6');
+  assert.deepEqual(v.sheets().slice(50, 53), ['Build 51', 'Build 52', 'Build 53']);
+  v.lists(2, 15);
+  v.unfinished(false);
+  for (let n = 1; n <= 15; n++) v.page(n, `c${n}`, 2);
+  assert.equal(v.moving(), false);
+  assert.equal(v.shows(), 'c6');
 });

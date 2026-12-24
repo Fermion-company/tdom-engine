@@ -35,6 +35,7 @@ export function buildUpdateResponse({
   diagnostics,
   engineDiagnostics,
   residentEditCandidate = false,
+  layoutUnfinished = false,
 }) {
   return {
     rev,
@@ -46,6 +47,9 @@ export function buildUpdateResponse({
     previewPolicy,
     previewReasons,
     residentEditCandidate,
+    // blocks after these pages have no layout yet (reader-first.js): the
+    // page count is not the document's
+    ...(layoutUnfinished ? { layoutUnfinished } : {}),
     canonical,
     fonts,
     dirtySourceNodes: [...dirtySource].map((id) => 'src-' + id),

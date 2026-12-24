@@ -1425,6 +1425,20 @@ class StreamText {
 let editStream = null;
 let editStreamCount = 0;
 
+// Where the reader is in a document the host opens, or in the chapter it
+// moves Live to (engine reader-first.js). The host goes on naming it while
+// that takes (/reader): the caret moves, and the first keys are typed.
+let openingReader = null;
+function readerPlace(place) {
+  return typeof place?.filePath === 'string' && Number(place.offset) >= 0
+    ? { file: path.resolve(place.filePath), offset: Number(place.offset) } : null;
+}
+function moveReader(place) {
+  if (openingReader) openingReader = place;
+  if (editStream?.reader) editStream.reader = place;
+  if (engine.reader) engine.noteReader(place);
+}
+
 function openEditStream(source, overlays) {
   const stream = {
     id: `${process.pid}-${++editStreamCount}`,
@@ -1437,6 +1451,7 @@ function openEditStream(source, overlays) {
     broken: false,
     scheduled: false,
     clientEditAtEpochMs: null,
+    reader: null,
   };
   if (reopening?.resident) stream.opening = reopening;
   editStream = stream;
@@ -1535,6 +1550,9 @@ function sealStreamBatch(stream) {
   stream.removed.clear();
   if (!root && !overlays.length && !removeOverlays.length) return null;
   stream.takenAt = engine.srcRev;
+  engine.reader = null;
+  engine.noteReader(stream.reader);
+  stream.reader = null;
   return {
     start: root?.start ?? 0,
     end: root?.end ?? 0,
@@ -1586,6 +1604,12 @@ function acceptStreamEdit(body, res) {
     } else if (body.resync) stream.openingSeq = stream.opening.through;
   }
   if (Number.isFinite(Number(body.clientEditAtEpochMs))) stream.clientEditAtEpochMs = Number(body.clientEditAtEpochMs);
+  if (body.reader) stream.reader = readerPlace(body.reader);
+  else if (body.resync !== true) {
+    // (typed while the chapter it is in is still being laid out)
+    const typed = body.edits?.findLast?.((edit) => Number.isFinite(edit?.start));
+    if (typed) moveReader({ file: path.resolve(typed.file ?? activeProject.filePath), offset: typed.start });
+  }
   const pending = stream.root.pending || stream.touched.size || stream.removed.size;
   // What the host held back while this stream's open took over the last
   // Build has waited through that open already (canonical.openingCatchup).
@@ -2613,6 +2637,7 @@ function docPayload() {
     opening: !!engine.opening,
     source: engine.getSource(),
     pages: engine.getDisplayLists(),
+    ...(engine.layoutUnfinished ? { layoutUnfinished: true } : {}),
     // (the engine revision these lists are of: a viewer that took newer
     // patches meanwhile keeps them, web/app.js resyncPendingLayout)
     layoutRev: engine.rev,
@@ -3824,6 +3849,12 @@ const server = http.createServer(async (req, res) => {
       };
       return json(res, { ok: true });
     }
+    if (req.method === 'POST' && url.pathname === '/reader') {
+      const place = readerPlace(JSON.parse(await readBody(req)));
+      if (!place) return json(res, { error: 'reader requires {filePath, offset}' }, 400);
+      moveReader(place);
+      return json(res, { ok: true });
+    }
     if (req.method === 'POST' && url.pathname === '/warm') {
       const body = JSON.parse(await readBody(req));
       const offset = Number(body.offset);
@@ -3833,7 +3864,10 @@ const server = http.createServer(async (req, res) => {
       }
       const filePath = typeof body.filePath === 'string' ? body.filePath : engine.file;
       const requestedFile = path.resolve(activeProject.docDir, filePath);
-      if (Number.isFinite(offset)) anchorFocus = { offset, filePath };
+      if (Number.isFinite(offset)) {
+        anchorFocus = { offset, filePath };
+        moveReader({ file: requestedFile, offset });
+      }
       const warmProofRequest = ++warmProofRequestSeq;
       const warming = engine.canonical.waitForBuildLease().then(() => {
         if (warmProofRequest !== warmProofRequestSeq) return { status: 'stale' };
@@ -4698,6 +4732,7 @@ const server = http.createServer(async (req, res) => {
           }
           if (!requestedImport) await engine.canonical.waitForBuildLease();
           editStream = null;
+          openingReader = readerPlace(body.reader);
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
           if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot &&
@@ -4773,6 +4808,7 @@ const server = http.createServer(async (req, res) => {
           try {
             lastReport = await engine.open(text, context.file, {
               canonicalBaseline: !preparedImport, firstPaper: true, buildAux: preparedImport?.seedFiles.aux,
+              reader: openingReader,
             });
             openCompleted = true;
             if (preparedImport) {
@@ -4799,6 +4835,7 @@ const server = http.createServer(async (req, res) => {
               throw error;
             }
           } finally {
+            openingReader = null;
             engine.canonical.dropPreparedBuildGeneration(preparedImport);
           }
           // Keep the previous exact document intact while the new root boots,

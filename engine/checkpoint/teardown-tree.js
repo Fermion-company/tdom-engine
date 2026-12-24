@@ -28,6 +28,7 @@ export function teardownResidentTree(engine) {
   }
   engine.preHash = null; // a later promotion must reboot from scratch
   engine.pages = [];
+  engine.layoutUnfinished = false;
   releaseFurniture(engine);
   engine._pageRun = null;
 }

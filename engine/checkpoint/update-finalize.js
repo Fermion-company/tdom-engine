@@ -1,12 +1,13 @@
 import { performance } from 'node:perf_hooks';
 import { reconcile } from './pagebuilder.js';
-import { nextEditHold, editPageRenderIds, focusRescueIds, pagesDrawing } from './update-helpers.js';
+import { holdLocus, editPageRenderIds, focusRescueIds, pagesDrawing } from './update-helpers.js';
 import { buildPagePatches, EAGER_PAGES } from './page-patches.js';
 import { buildUpdateResponse } from './update-response.js';
 import { physicalReplayReady, residentPaintable } from './ship-pacing.js';
 import { instrumentEditRegions } from '../edit-regions.js';
 import { furniturePageKey } from './page-metadata.js';
 import { displayListBodyChanged } from './display-list.js';
+import { anyUnset } from './reader-first.js';
 
 export function finalizeUpdate(engine, {
   text,
@@ -30,7 +31,7 @@ export function finalizeUpdate(engine, {
   } = callbacks;
   const { dirtyBlocks, depDirty, changedLabels, typesetCount, forkMs, fgStop, verdict, cold = null } = typesetResult;
   // pin the edit locus so the next keystroke is fork-once, typeset-once
-  engine.editHold = rebooted ? [] : nextEditHold(fgStop, dirtySource, engine.blocks, engine.editHold);
+  engine.editHold = holdLocus(engine, { idx: fgStop, dirtySource, rebooted });
 
   // ---- pages, display lists, patches ---------------------------------
   const pagesRaw = paginateNow();
@@ -74,6 +75,7 @@ export function finalizeUpdate(engine, {
     }
   }
   engine.pages = pages;
+  engine.layoutUnfinished = anyUnset(engine);
   if (later) pumpOwedPages();
   // the edited pages' own rescues go first (engine #pumpRescues)
   if (!rebooted && dirtySource.size) engine.rescueFocus = focusRescueIds(pages, dirtySource, engine.rescueQueue);
@@ -158,6 +160,7 @@ export function finalizeUpdate(engine, {
     diagnostics,
     engineDiagnostics: engine.diagnostics,
     residentEditCandidate,
+    layoutUnfinished: engine.layoutUnfinished,
   });
 }
 
@@ -187,6 +190,7 @@ export function finalizeShippingExactUpdate(engine, {
     // Even a height-only witness can mislabel pages, crops and Jump bands.
     engine.pendingChain = null;
     engine.pages = [];
+    engine.layoutUnfinished = false;
     engine._pageRun = null;
     engine.rescueQueue.clear();
     engine.renderWant.clear();

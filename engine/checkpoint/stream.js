@@ -37,7 +37,9 @@ export function buildStream(block, chunks) {
   if (galley?.tdomPendingPaint) {
     // No measured box exists for a first rescue/deferred block. This is a
     // zero-layout readiness marker, not a fabricated box or page break.
-    stream.push({ t: 'pending-exact', bid: block.id });
+    // (a block no walk has reached holds no page before its own: 'unset',
+    // reader-first.js closedPages)
+    stream.push({ t: galley.tdomUnset ? 'unset' : 'pending-exact', bid: block.id });
   }
   let li = 0;
   let yOff = 0;

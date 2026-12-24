@@ -109,6 +109,7 @@ function applyOuterPaper(next) {
     if (!next) endChapterMove();
   }
   if (place) return beginChapterMove(place);
+  if (layoutUnfinished && !chapterMove && next && pageDivs.size) beginChapterMove(null);
   if (anchor?.isConnected && Number.isFinite(anchorTop)) {
     pagesEl.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
   }
@@ -120,7 +121,10 @@ function applyOuterPaper(next) {
 // the new chapter has more of, shows the Build's picture of the sheet it is
 // going to be until paper of the new chapter is on it. The sheet the reader
 // has in view stays there (from inside the old chapter: the new one's first).
+// The same while a chapter is laid out no further than the reader's page
+// (`layoutUnfinished`): the sheets after it are the Build's until the rest is in.
 let chapterMove = null; // { rev, sheets, place: { sheet, dy } | null, done }
+let layoutUnfinished = false;
 let outerUnplaced = true; // no outer paper was put around this document's pages yet
 const outerTailEl = document.createElement('div');
 outerTailEl.className = 'outer-run';
@@ -180,8 +184,16 @@ function holdOuterPlace() {
 const CHAPTER_PAGE = { attributes: true, attributeFilter: ['class', 'data-prov-rev', 'data-canon-presented-rev'] };
 function beginChapterMove(place) {
   endChapterMove();
-  chapterMove = { rev: outerPaper.srcRev, sheets: outerPaper.afterFrom - outerPaper.before - 1, place, done: new Set() };
+  chapterMove = { rev: outerPaper.srcRev ?? 0, sheets: outerPaper.afterFrom - outerPaper.before - 1, place, done: new Set() };
   syncChapterMove();
+}
+// An opened chapter whose layout is unfinished takes the same way as one
+// moved to; its reader is on a live page, or where the host puts them.
+function syncUnfinishedLayout(unfinished) {
+  const was = layoutUnfinished;
+  layoutUnfinished = unfinished === true;
+  if (layoutUnfinished && !chapterMove && outerPaper && pageDivs.size) beginChapterMove(null);
+  else if (was !== layoutUnfinished) syncChapterMove();
 }
 function endChapterMove() {
   if (!chapterMove) return;
@@ -225,7 +237,9 @@ function syncChapterMove() {
   // The report names the count and brings the lists of a few pages; the
   // others come in slices, page-patches.js EAGER_PAGES)
   const listed = appliedSrcRev >= move.rev;
-  const count = listed && (pageTopologyCount || provisionalDisplayLists.size) || (canonical?.rev >= move.rev ? canonical.pageCount : move.sheets);
+  const laidOut = listed ? pageTopologyCount || provisionalDisplayLists.size : 0;
+  const count = layoutUnfinished && laidOut ? Math.max(laidOut, move.sheets)
+    : laidOut || (canonical?.rev >= move.rev ? canonical.pageCount : move.sheets);
   let owed = 0;
   for (const [n, div] of pageDivs) {
     chapterMoveObserver?.observe(div, CHAPTER_PAGE);
@@ -237,7 +251,7 @@ function syncChapterMove() {
       coverPage(div, n > count ? -1 : n <= move.sheets ? before + n : 0);
     }
   }
-  const missing = pageDivs.size < count;
+  const missing = pageDivs.size < count || layoutUnfinished;
   const from = Math.max(0, ...pageDivs.keys()) + 1;
   const tail = missing ? Math.min(count, move.sheets) : 0;
   if (outerAfterEl.previousSibling !== outerTailEl) pagesEl.insertBefore(outerTailEl, outerAfterEl);
@@ -1046,6 +1060,7 @@ function adoptDoc(doc, replayingUpdate = false) {
   syncEditorHighlight();
   endChapterMove();
   outerUnplaced = true;
+  layoutUnfinished = doc.layoutUnfinished === true;
   pagesEl.textContent = '';
   // the outer paper's sheets are not this document's pages: they stay
   pagesEl.append(outerBeforeEl, outerAfterEl);
@@ -1107,6 +1122,7 @@ function adoptDoc(doc, replayingUpdate = false) {
   }
   // (a paper named before this document came may be of a later chapter)
   if (outerPaper) applyOuterPaper(outerPaper);
+  syncUnfinishedLayout(doc.layoutUnfinished);
 }
 
 // ---------------------------------------------------------------- pages
@@ -3507,6 +3523,7 @@ function applyReport(report) {
     canonicalAnchorPreview.targetSrcRev = anchorIntent.srcRev;
   }
   const frozen = leased || Boolean(canonicalAnchorPreview?.retiring);
+  syncUnfinishedLayout(report.layoutUnfinished);
   const provisionalPatches = [];
   // (a report older than the page set: stageProvisionalPatches)
   const end = pageSetEnd(listsRev);

@@ -85,6 +85,7 @@ import { indexBlock, unindexBlock } from './block-index.js';
 import { rescueCacheKey, rescueBaseKey, isoCacheGet, isoCacheSet } from './rescue-cache.js';
 import { IsoDiskCache } from './iso-disk-cache.js';
 import { brokenBlockGalley as brokenBlockGalleyHelper } from './broken-galley.js';
+import { closedPages } from './reader-first.js';
 import { heldBeforeName, heldGalley, noteReplay, restoreBaseChunks, reuseReplay, sameVersion } from './name-run.js';
 import { sourceClosure } from './closure.js';
 import { mayCaptureNativeBlock, mayNeedRender, releaseRenderHold } from './render-hold.js';
@@ -247,8 +248,18 @@ export class CheckpointEngine {
       this.hfBindings?.get(this.canonical.last?.id)?.checking || bindingDue(this));
   }
 
-  async open(text, file = 'main.tex', { canonicalBaseline = true, projectSeeds = true, firstPaper = false, buildAux } = {}) {
+  /** Where the reader is, for the walk that opens the document or moves Live
+   * to another chapter (reader-first.js): `offset` in the source file. */
+  noteReader(place) {
+    if (typeof place?.file !== 'string' || !(Number(place.offset) >= 0)) return false;
+    this.reader = { file: place.file, offset: Number(place.offset) };
+    return true;
+  }
+
+  async open(text, file = 'main.tex', { canonicalBaseline = true, projectSeeds = true, firstPaper = false, buildAux, reader = null } = {}) {
     resetOpenState(this, text, file);
+    this.readerHold = this.reader = null;
+    this.noteReader(reader);
     // The opening phase belongs to the opened revision (`rev`, reserved
     // below): it ends once that revision's baseline canonical has landed,
     // failed or been superseded by an edit, and the body work is idle
@@ -1309,6 +1320,9 @@ export class CheckpointEngine {
       !block.galley.tdomDeferred && !block.galley.tdomFrozen &&
       !block.galley.tdomPendingPaint && !block.galley.tdomStale;
     let killed = false;
+    // (nothing of the block is kept for a fallback: no walk has set it yet)
+    const left = block.galley?.tdomUnset ? block.galley : null;
+    if (left) block.galley = null;
     // (pinned through the in-chain JOB and every fallback after it:
     // #enforceCheckpointCap)
     const outerTypesetAt = this.typesetAt;
@@ -1333,6 +1347,7 @@ export class CheckpointEngine {
       // a background walk an edit killed mid-block (#update): its partial
       // time is no sample of the block's cost (the minimum is kept)
       killed = this.bgAbort && this.bgActive;
+      if (left) block.galley ??= left;
       throw err;
     } finally {
       this.typesetAt = outerTypesetAt;
@@ -2899,7 +2914,9 @@ export class CheckpointEngine {
     // pages keep being served.
     // A boot (or reboot) walk may compile first-ever rescues inline
     // (#bootIsoCompile) for this much compile time in total.
-    this.bootRescueBudgetMs = rebooted || editLabel === 'open' ? this.bootRescueMs : 0;
+    // (and the walk to the reader's page: the rescues wait for the rest of
+    // the chapter, coldResumeAhead)
+    this.bootRescueBudgetMs = rebooted || editLabel === 'open' || (this.reader && !coldResume) ? this.bootRescueMs : 0;
     // the blocks an edit of the document changed (their jobs are marked K: #jobBlock)
     this.keystrokeSource = rebooted || editLabel === 'open' ? null : dirtySource;
     try {
@@ -2920,6 +2937,7 @@ export class CheckpointEngine {
           nearestCheckpoint: (idx) => this.#nearestCheckpoint(idx),
           typesetBlock: (idx, replayToken) => this.#typesetBlock(idx, replayToken),
           adoptGalley: (block, galley) => this.#adoptGalley(block, galley),
+          retireOffGrid: (idx) => this.#retireOffGrid(idx),
           queueChainWork: (kind, from, labels) => this.#queueChainWork(kind, from, labels),
           retypesetChain: (from, target, onBlock, shouldAbort) =>
             this.#retypesetChain(from, target, onBlock, shouldAbort),
@@ -4228,7 +4246,7 @@ export class CheckpointEngine {
   // --------------------------------------------------------------- units
 
   #paginateNow() {
-    const { pages, pageRun } = paginateNow({
+    const { pages: built, pageRun } = paginateNow({
       blocks: this.blocks,
       geometry: this.geometry,
       chunks: this.chunks,
@@ -4236,6 +4254,7 @@ export class CheckpointEngine {
       pageRun: this._pageRun,
     });
     this._pageRun = pageRun;
+    const pages = closedPages(this, built);
     // the pages that may carry paint a block adds at shipout wait for their
     // exact paper (ship-paint.js)
     if (this.shipPaintUsed || this.shipPaintStray || this.shipPaintMarked) {

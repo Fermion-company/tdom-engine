@@ -444,6 +444,18 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 
 測定（製品と同じ設定の server と Live の iframe、LuaLaTeX で 19 ページの装飾文書、脚注の後にある 60 行の `longtblr` のセルに 150 ms 間隔で 24 打鍵、`TDOM_MAX_CHECKPOINTS=8`、1 分 load 2.8〜4.1）: 読者のページの画素を約 55 ms ごとに取ると、打った字を含む表の絵が最初に出るのは打ち始めから 1,548〜1,585 ms（4 回）だったのが 408〜441 ms（2 回）になった。待っていた間も表の絵は 390〜460 ms ごとに届いていて（表 1 つを単独で組む時間）、読者のページの両隣のページには出ていた。その後の絵の間隔は変わらない。回帰テストは `tests/view-anchor.test.js`。
 
+## 10.4u 読んでいるページから先に組む（reader first）
+
+文書を開く walk と、Live を別の章へ移す walk は、block を全部組み終えるまで何も公開しない。19 ページの章では preamble のあと 10.5 s かかり、その間に打った字も出なかった。ホストが「読者の場所」（caret、無ければ前にあるファイルの先頭）を渡すと、walk はその場所のあるページが閉じたところで止まり、残りは裏で組む。実装は `engine/checkpoint/reader-first.js`。
+
+- **場所の渡し方**: `/open` の `reader: { filePath, offset }`、resync の `reader`（`/edit`）、walk の途中で caret が動いたときの `POST /reader`・`/warm`・打鍵。`noteReader` が `engine.reader` に置き、その walk だけが使う（終わりに `null` へ戻す）。渡されなければどの walk も最後まで組む。
+- **止まる条件**（`readerFirst().stopsAt`）: 場所の block を過ぎ、そこから 1.25 ページ分を組み、残りの見込み（残り block 数 × ここまでの 1 block の平均）が 800 ms を超えるとき。verdict は `cold`。短い残りのために紙面を 2 回出さない。
+- **残した block** は置き場の galley（`unsetGalley`、`tdomUnset`）を持ち、`coldDirty` に入る。直前の block の state をそのまま引き継ぎ、stream では `{t:'unset'}` になる。組むのは §10.4a の cold resume で、打鍵が待っていれば block の境ごとに譲る。`pending-exact` を使わないのは、それが 1 つでもあると全ページの公開が止まるため。
+- **公開するページ**は閉じたものだけ（`closedPages`）。残した最初の block が来るページは、後ろの float が載りうるのでまだ文書のページではない。
+- **ラベル**: まだ組んでいない block のラベルは決まらないので、`finishHints` は残りが無くなってから確定する。途中の紙面で仮の番号だった参照は、そのとき組み直す。
+- **checkpoint**: 場所の block の境とその次を pin する（`readerHold`・`holdLocus`）。残りの walk が pin を使い切ると、次の打鍵が章の頭からの再生になる。同じページで絵を待つ block の境も、場所に近い順に 5 つまで pin する（`enters`・`leaves`）。最初の打鍵はページの絵がそろうまで紙面にならず、境が無いとその絵を描くために章の頭へ戻る（19 ページの章で 5.4 s、残すと 0.17 s）。
+- **報告**: 残りがある間だけ report と `/doc` に `layoutUnfinished: true` が付く。viewer（`syncUnfinishedLayout`）は、まだ無いページを章の移動と同じ仕組みで Build の絵にして見せ、残りが届いたところで外す。
+
 ## 10.5 definition edit
 
 body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironment`、`\newcounter`、`\setlength`、`\catcode`、`\pagestyle` などは、下流 block の意味を state vector だけでは追えない可能性がある。

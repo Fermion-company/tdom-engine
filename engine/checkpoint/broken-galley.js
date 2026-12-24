@@ -1,5 +1,5 @@
 import { withStateDefs } from './def-watch.js';
-import { wrapfigStateOfVec } from './wrapfig-state.js';
+import { passthroughState } from './reader-first.js';
 
 /** The copy of `held` a failed block keeps (its chunks stand for it). */
 export function keptGalley(held, deferred) {
@@ -29,22 +29,7 @@ export async function brokenBlockGalley(engine, idx, frozen, deferred, { jobBloc
     });
     return withStateDefs(keptGalley(block.galley, deferred), stateJob);
   }
-  const prevVec = idx > 0 ? JSON.parse(engine.blocks[idx - 1].stateVec ?? '[]') : [];
-  const state = {};
-  engine.counters.forEach((c, i) => {
-    state[c] = prevVec[i] ?? 0;
-  });
-  const hasColumnState = prevVec.length >= engine.counters.length + 5;
-  state['tdom@twocolumn'] = hasColumnState
-    ? prevVec[engine.counters.length]
-    : Number(engine.geometry?.twocolumn ?? 0);
-  state['tdom@columnwidth'] = hasColumnState
-    ? prevVec[engine.counters.length + 1]
-    : Math.round(Number(engine.geometry?.columnwidth ?? engine.geometry?.textwidth ?? 0) * 65781.76);
-  Object.assign(state, wrapfigStateOfVec(prevVec, engine.counters));
-  state['tdom@pd'] = prevVec.length >= 3 ? prevVec[prevVec.length - 3] : -65536000;
-  state['tdom@nobreak'] = prevVec.length >= 2 ? prevVec[prevVec.length - 2] : 0;
-  state['tdom@ls'] = prevVec.length >= 1 ? prevVec[prevVec.length - 1] : 0;
+  const state = passthroughState(engine, idx);
   const stateJob = await jobBlock(idx, {
     id: block.id + '@state',
     body: stateJobBody({ state, labels: [] }),

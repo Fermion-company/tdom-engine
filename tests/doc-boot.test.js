@@ -25,7 +25,7 @@ function viewer(t) {
     navigator: { deviceMemory: 1 }, window: { parent: { postMessage() {} } }, embedActivationId: 'live',
     embeddedViewport() {}, cancelDirectOpenings() {}, cancelObsoleteOpaqueBatches() {},
     deferredDirectPresentationCommits: new Set(), directEditRevisits: [], shipGlyphCache: new Map(),
-    statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, outerPaper: null, endChapterMove() {}, syncEditorHighlight() {},
+    statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, outerPaper: null, endChapterMove() {}, syncUnfinishedLayout() {}, syncEditorHighlight() {},
     syncCanonical() { synced.push(v.appliedSrcRev); }, renderInspector(r) { reports.push(r.rev); },
     setMode(mode) { v.mode = mode; }, rememberOutlines() {},
     EventSource: class { constructor() { v.stream = this; } close() {} },

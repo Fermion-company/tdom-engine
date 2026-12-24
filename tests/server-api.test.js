@@ -425,6 +425,33 @@ test('a host names an outer paper: its sheets are served, and the revision its c
   assert.ok(after.outer.srcRev <= after.srcRev, `${after.outer.srcRev} is a revision there is (${after.srcRev})`);
 });
 
+test('a host that names the reader\'s place gets that page first, and the rest after it', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+  const base = await startServer(t);
+  const post = (route, body) => fetch(`${base}${route}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const words = 'The quick brown fox jumps over the lazy dog and keeps running through the long field. '.repeat(5);
+  const source = `\\documentclass{article}\n\\begin{document}\n${Array.from({ length: 300 }, (_, i) => `P${i + 1}X ${words}`).join('\n\n')}\n\\end{document}\n`;
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-reader-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filePath = path.join(dir, 'long.tex');
+  writeFileSync(filePath, source);
+  assert.equal((await post('/reader', { offset: 3 })).status, 400);
+  const opened = await post('/open', { text: source, filePath, reader: { filePath, offset: source.indexOf('P12X') } });
+  assert.equal(opened.status, 200);
+  const doc = () => fetch(`${base}/doc`).then((res) => res.json());
+  const first = await doc();
+  assert.equal(first.layoutUnfinished, true);
+  let last = first;
+  for (const deadline = Date.now() + 60_000; last.layoutUnfinished && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    last = await doc();
+  }
+  assert.equal(last.layoutUnfinished, undefined);
+  assert.ok(first.pages.length >= 2 && last.pages.length > first.pages.length + 5, `${first.pages.length}, then ${last.pages.length}`);
+});
+
 test('a compact open acknowledges the same document the viewer fetches and replays only that shape',
   { skip: !texReady && 'lualatex not installed' }, async (t) => {
     const base = await startServer(t);
