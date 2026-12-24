@@ -654,7 +654,7 @@ test('a /doc snapshot is ordered by its layout revision', async () => {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual([...viewer.provisionalDisplayLists.keys()].sort(), [1, 2, 3]);
-  assert.ok(viewer.provisionalStages.has(3), 'the added page is still staged for paper');
+  assert.equal(viewer.pageDivs.get(3)?.dataset.prov, '1', 'the added page is on paper');
   assert.equal(viewer.provisionalRemovedPages.size, 0, 'and nothing is removed');
 });
 

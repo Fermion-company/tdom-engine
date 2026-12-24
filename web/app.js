@@ -1335,12 +1335,13 @@ function tryCommitProvisionalStages() {
   // Canonical may have replaced an incomplete or differently paginated
   // resident layout and cleared its stages. Its next delta cannot certify
   // physical page addresses, even if every delivered chunk is drawable.
+  // The whole resident layout can, though: stageDriftedLayout.
   if (committedCanonicalGeneration?.epoch === documentReset.adoptedEpoch &&
       committedCanonicalGeneration.rev < appliedSrcRev &&
       committedCanonicalGeneration.residentLayoutCompatible === false) {
     for (const page of pageDivs.keys()) pageDirtyRev.set(page, appliedSrcRev);
     requestCanonicalDisplay({ residentImpossible: true });
-    return traceStage('hold', null, { why: 'layout-incompatible' });
+    if (!stageDriftedLayout()) return traceStage('hold', null, { why: 'layout-incompatible' });
   }
   if (!provisionalStages.size && !provisionalRemovedPages.size) return;
   const residentPageCount = provisionalDisplayLists.size;
@@ -1431,9 +1432,14 @@ function tryCommitProvisionalStages() {
     // owe exact pixels keep what they show until they are scrolled to
     // (scheduleViewportWarm) or the next canonical lands.
     sight = pagesInSight();
+    // Unless there is nothing of this document on it (showsNothingCurrent):
+    // no old line there can contradict the new sheets, and a chapter's first
+    // page, ready in a second, waited 10 s more for the second one's pictures.
     const owedInSight = stages.filter(stage => !stageReady(stage) && sight.has(stage.dl.page) && !canonicalOnly(stage));
+    const readyInSight = stages.some(stage => stageReady(stage) && sight.has(stage.dl.page));
+    const holding = owedInSight.some(stage => !readyInSight || !showsNothingCurrent(stage.dl.page));
     const tailInSight = [...provisionalRemovedPages].some(page => sight.has(page));
-    if (((pageCountMismatch || provisionalRemovedPages.size) && (owedInSight.length || (tailInSight && !canonicalStalled))) ||
+    if (((pageCountMismatch || provisionalRemovedPages.size) && (holding || (tailInSight && !canonicalStalled))) ||
         (canonicalPageCount === null && !residentCountSettled) || directEditor) {
       // (where no page is taken without the others, the pages put off while
       // out of sight are built after all: renderPage `mayDefer`)
@@ -1449,7 +1455,8 @@ function tryCommitProvisionalStages() {
     if (!pageCountMismatch && stages.some(stage => !pageDivs.has(stage.dl.page))) {
       return traceStage('hold', null, { why: 'no-shell' });
     }
-    committing = provisionalCommitGroups(stages, committedPageSrcs, pageEditGroup, pagePainted, stageReady,
+    committing = provisionalCommitGroups(stages, committedPageSrcs, pageEditGroup,
+      page => pagePainted(page) && !showsNothingCurrent(page), stageReady,
       page => !sight.has(page))
       .filter(group => group.every(stageReady)).flat()
       .sort((a, b) => a.dl.page - b.dl.page);
@@ -1491,7 +1498,7 @@ function tryCommitProvisionalStages() {
       // A removed paragraph has no destination to match. Once another
       // sheet of its edit switches, the old copy must go with it.
       const edit = pageEditGroup.get(n);
-      if (provisionalRemovedPages.size || !sight.has(n) ||
+      if (provisionalRemovedPages.size || !sight.has(n) || showsNothingCurrent(n) ||
           committing.some(stage => (edit !== undefined && pageEditGroup.get(stage.dl.page) === edit) ||
             !paperOfAnotherPage(div[div.heldBody], stage.dl))) releaseHeldBody(div);
     }
@@ -1578,6 +1585,46 @@ function tryCommitProvisionalStages() {
     void refreshDirectEditGeometry();
   }
   updateBadge();
+}
+
+// Sheet `n` shows nothing of the document as it is now: an empty shell, or
+// only blocks the source no longer has (the chapter the reader came from).
+function showsNothingCurrent(n) {
+  const div = pageDivs.get(n);
+  if (!div || div.classList.contains('awaiting-canonical')) return true;
+  const painted = div.heldBody ? div[div.heldBody] : div.classList.contains('is-final') ? div.exactListDl : div.provisionalDl;
+  const srcs = painted ? [...bodyFragments(painted).keys()] : [];
+  return srcs.length > 0 && ![...provisionalDisplayLists.values()].some(dl => {
+    const now = displayListSrcs(dl);
+    return srcs.some(src => now.has(src));
+  });
+}
+
+// The resident layout breaks its pages differently from the canonical on
+// screen (typically by one page: a box or a long table it does not split
+// where TeX does). A single sheet of it cannot stand among canonical sheets,
+// lines would be lost or doubled at its edges, and every keystroke waited for
+// the next canonical (9-14 s in a 19-page chapter, its page ready within a
+// second). So the first edit in sight stages the complete layout: the sheets
+// in sight change to it together, the reader's line kept in place
+// (captureViewAnchor), and the next canonical takes all of them back. Page
+// breaks may stand elsewhere meanwhile. Not for a layout still missing pages
+// or far from canonical's count: that one is wrong, not merely shifted.
+function stageDriftedLayout() {
+  const generation = committedCanonicalGeneration;
+  if (generation.residentStaged) return true;
+  const count = provisionalDisplayLists.size;
+  const drift = Math.abs(count - generation.pageCount);
+  if (!provisionalStages.size || provisionalPendingLayout.size || drift > Math.max(2, generation.pageCount / 10)) return false;
+  for (let n = 1; n <= count; n++) if (!provisionalDisplayLists.has(n)) return false;
+  // (the same text can stand up to `drift` sheets away on the canonical paper)
+  const sight = [...pagesInSight()];
+  if (![...provisionalStages.keys()].some(page => sight.some(n => Math.abs(n - page) <= Math.max(1, drift)))) return false;
+  generation.residentStaged = true;
+  if ([...pageDivs.keys()].some(n => n > count)) removePagesFrom(count + 1);
+  traceStage('drifted', null, { residentPageCount: count, canonicalPageCount: generation.pageCount });
+  for (const [n, dl] of provisionalDisplayLists) if (!provisionalStages.has(n)) renderPage(dl, false, true);
+  return true;
 }
 
 // ---------------------------------------------------------------- view anchor
@@ -2345,7 +2392,9 @@ function canHoldBody(div, dl, rev, exact) {
   if (!old.commands.some(cmd => (cmd.op === 'glyphs' || cmd.op === 'outline' && cmd.g.length) &&
       cmd.src && !String(cmd.src).startsWith('_') && !furnitureBandOf(cmd) && commandDrawsInk(cmd))) return false;
   const oldRev = Number(exact ? div.dataset.canonPresentedRev : div.dataset.provRev);
-  if (!(oldRev < rev) || (exact ? div.exactListSrc !== div.dataset.canonPresentedSrc
+  // (the same revision too: a late cut that moves the page breaks leaves every
+  // line of the outgoing sheet true, it only stands on another sheet now)
+  if (!(oldRev <= rev) || (exact ? div.exactListSrc !== div.dataset.canonPresentedSrc
     : div.provisionalSnapshot?.documentEpoch !== documentReset.adoptedEpoch)) return false;
   // A late list can arrive after a different sheet has already switched,
   // even across a second edit. The old spread is no longer intact.
@@ -2413,23 +2462,38 @@ function dropExactPaper(div, img, page) {
 // (updateOwedFurnitureClip). Otherwise its bands are not known, and it
 // cannot stay: a retained sheet kept the old section head under the edited
 // one while the next PDF was on its way.
-function furnitureHolds(div, dl, rev) {
-  if (!(Number(dl?.hfSince) > rev)) return true;
+const furnitureHolds = (div, dl, rev) => !unknownFurnitureSlots(div, dl, rev);
+function unknownFurnitureSlots(div, dl, rev) {
+  if (!(Number(dl?.hfSince) > rev)) return '';
   const mountedHere = div?.exactListRev === rev && div.exactListDl;
   const mounted = mountedHere ? div.exactListDl : div?.listHistory?.get(rev)?.dl;
-  if (!mounted) return false;
+  if (!mounted) return 'hf';
   const attested = mountedHere ? div.exactFurniture ?? {} : {};
-  return [...String(mounted.hfUnknown ?? '')].every((which) => attested[which]);
+  return [...String(mounted.hfUnknown ?? '')].filter((which) => !attested[which]).join('');
 }
 
 // The exact page on `div` goes when the head or foot it prints is no longer
-// the page's and its bands are not known (furnitureHolds).
+// the page's and its bands are not known (furnitureHolds), if the page has
+// resident paper beneath it. With none the sheet went blank until the next
+// canonical (two sheets of a 19-page chapter for 66 s, the moment their first
+// exact page landed): its body stays, and the head and foot areas of the
+// paper are cut off it (updateOwedFurnitureClip).
 function retireStaleFurniturePaper(div, dl, page) {
   const img = div?.querySelector('img.canon');
   const rev = Number(div?.dataset.canonPresentedRev);
   if (!img || !dl || !Number.isFinite(rev) || furnitureHolds(div, dl, rev)) return false;
+  // (an unedited opening cuts nothing: updateOwedFurnitureClip)
+  if (!div.provisionalDl && !(openingPreview && !openingEdited)) return false;
   dropExactPaper(div, img, page);
   return true;
+}
+
+// Where a head or foot nothing describes can stand: the paper above or below
+// the text area, up to the middle of the space that separates them.
+function furnitureArea(which, geo, [left, top, right, bottom]) {
+  const bodyTop = 72 + (geo.topmargin ?? 0) + (geo.headheight ?? 0) + (geo.headsep ?? 0);
+  return which === 'h' ? [left, top, right, bodyTop - (geo.headsep ?? 0) / 2]
+    : [left, bodyTop + (geo.textheight ?? 0) + (geo.footskip ?? 30) / 2, right, bottom];
 }
 
 function furnitureBandOf(cmd) {
@@ -2616,7 +2680,9 @@ function updateOwedFurnitureClip(div, img, stage) {
   const attested = div.exactFurniture ??= {};
   const after = next && listFurniture(next, geometry);
   const painted = div.provisionalDl && listFurniture(div.provisionalDl, geometry);
-  if (!old && !painted?.h && !painted?.f && !after?.h && !after?.f &&
+  // (slots of the image that went out of date, their bands not described: retireStaleFurniturePaper)
+  const lost = img && next ? unknownFurnitureSlots(div, next, Number(div.dataset.canonPresentedRev)) : '';
+  if (!old && !lost && !painted?.h && !painted?.f && !after?.h && !after?.f &&
       !div.stagedFurniture && !img?.style?.clipPath) return false;
   const before = old && listFurniture(old, oldGeo);
   const exactBody = old ?? div.provisionalDl ?? {};
@@ -2632,9 +2698,11 @@ function updateOwedFurnitureClip(div, img, stage) {
     div.classList.toggle(`withdrawn-slot-${which}`, replacesMounted && Boolean(mounted));
     const layer = stageFurnitureSlot(div, which, replacesMounted ? current : null, nextPaper);
     if (current?.generation != null && current.generation === id) attested[which] = current;
-    const exact = attested[which] ?? before?.[which];
+    const exact = attested[which] ?? before?.[which] ??
+      (lost.includes(which) ? { rect: furnitureArea(which, oldGeo, oldPaper) } : undefined);
     const differsFromExact = img && (old || exact) && next &&
-      Number(div.dataset.canonPresentedRev) < stage.sourceRev && current?.paint !== exact?.paint;
+      Number(div.dataset.canonPresentedRev) < stage.sourceRev &&
+      (current?.paint !== exact?.paint || lost.includes(which));
     if (differsFromExact) {
       changed = true;
       const remove = exact && intersectPaperRects(exact.rect, oldPaper);

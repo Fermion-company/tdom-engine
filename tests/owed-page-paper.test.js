@@ -1455,7 +1455,9 @@ test('Chromium composites exact and rendered furniture independently and preserv
 // statement about the head and foot); `\section{Alpha}` on sheet 1 becomes
 // Bravo. Sheet 2's head reads that mark, and its body is unchanged, so the
 // same-body rule kept the old ALPHA head on screen until the next PDF.
-test('an edit that changes a retained sheet\'s head takes the exact page off when its bands are not known, also while opening', () => {
+// The sheet keeps its body: only the head and foot areas are cut off it
+// (it went blank until the next PDF, up to a minute in a long chapter).
+test('an edit that changes a retained sheet\'s head cuts that area off the exact page when its bands are not known, also while opening', () => {
   // (its body owes a picture: the staged list waits, the exact page is retained meanwhile)
   const sheet = (extra = {}) => Object.assign(owing(2, ['b2', 'b3', 'b4']), { body: 'page-two-body', hfUnknown: 'hf' }, extra);
   for (const stamp of [2, null]) {
@@ -1473,17 +1475,19 @@ test('an edit that changes a retained sheet\'s head takes the exact page off whe
     v.renderPage(sheet(stamp ? { hfSince: stamp } : {}));
     v.updateCanonState(2);
     if (stamp) {
-      assert.equal(page.querySelector('img.canon'), null, 'the old head is not shown while the next PDF is on its way');
-      assert.ok(!page.classes().includes('is-final'));
-      assert.ok(v.traced.includes('dropped-canonical:2'));
-      // it is not shown again by the same generation
+      const cut = () => page.querySelector('img.canon').style.clipPath;
+      assert.match(cut(), /^inset\(\d/, 'the old head is not shown while the next PDF is on its way');
+      assert.ok(page.classes().includes('is-final'), 'its body is');
+      assert.ok(!v.traced.includes('dropped-canonical:2'));
+      // nor by the same generation, asked again
       v.updateCanonState(2);
-      assert.equal(page.querySelector('img.canon'), null);
+      assert.match(cut(), /^inset\(\d/);
       // the PDF of the edited source brings the sheet back
       v.canonicalAt(2);
       v.updateCanonState(2);
       assert.ok(page.classes().includes('is-final'));
       assert.equal(page.dataset.canonPresentedRev, '2');
+      assert.equal(cut(), '', 'whole again');
     } else {
       assert.ok(page.classes().includes('is-final'), 'an edit that leaves its head and foot keeps the exact page');
       assert.equal(page.dataset.canonPresentedRev, '1');
@@ -1510,4 +1514,76 @@ test('an edit that changes a retained sheet\'s head withdraws only that slot whe
     assert.ok(page.classes().includes('is-final'), 'the body stays');
     assert.notEqual(page.querySelector('img.canon').style.clipPath, '', 'the old head is cut from the exact page');
   }
+});
+
+// A chapter's first page was ready a second after the reader moved to it, and
+// stayed under the old chapter's paper for 10 s more: page 2 owed pictures.
+test('a ready page of another chapter does not wait for the next one: what the old chapter left beside it goes', () => {
+  const chapter = Array.from({ length: 6 }, (_, i) => [i + 101, 4]);
+  for (const exact of [true, false]) {
+    for (const length of [3, 8, 12]) { // fewer sheets than the old chapter, as many, more
+      const v = reflow(pairs, { exact });
+      const next = Array.from({ length: length * 2 }, (_, i) => [i + 101, 4]);
+      const all = Array.from({ length }, (_, i) => i + 1);
+      v.send(next, all, [2]);
+      assert.deepEqual(v.front(1), [101, 102], `the first page shows, exact=${exact} length=${length}`);
+      assert.deepEqual(v.front(2), [], 'no sheet of the other chapter beside it');
+      v.send(next, [2]);
+      assert.deepEqual(v.front(2), [103, 104]);
+    }
+    // neither ready: the old chapter stays, whole
+    const v = reflow(pairs, { exact });
+    v.send(chapter, [1, 2, 3], [1, 2]);
+    assert.deepEqual([v.front(1), v.front(2)], [[1, 2], [3, 4]]);
+  }
+});
+
+test('on an opening page the sheet that is ready does not wait for an empty one in sight', () => {
+  const v = reflow(pairs, { anchor: 3 });
+  // nothing painted yet, no canonical, and the settled layout has a sheet less than the first one
+  v.canonical = null; v.committedCanonicalGeneration = null;
+  for (const d of v.pageDivs.values()) {
+    d.querySelector('img.canon')?.remove();
+    d.exactListDl = null; delete d.dataset.canonPresentedRev;
+    d.classList.remove('is-final'); d.classList.add('awaiting-canonical');
+  }
+  const after = pairs.slice(0, 14);
+  v.stageProvisionalPatches([{ type: 'remove-pages', from: 8 }], false, null, null, 2);
+  v.send(after, [1, 2, 3, 4, 5, 6, 7], [3]);
+  assert.deepEqual(v.front(4), [7, 8], 'the ready sheet shows');
+  assert.deepEqual(v.front(3), []);
+  v.send(after, [3]);
+  assert.deepEqual(v.front(3), [5, 6]);
+});
+
+// (a 19-page chapter: a late cut made 20 sheets 21 with no edit, and the page in sight was blank for 4 s)
+test('a sheet laid out again under the same source keeps its ink until its new list is ready', () => {
+  const v = reflow(pairs, { exact: false, anchor: 2 });
+  v.send(pairs, [1, 2, 3, 4, 5, 6, 7, 8]); // the edit, on paper
+  assert.equal(v.pageDivs.get(2).dataset.provRev, '2');
+  // (their exact pages went for an older head: nothing else to fall back on)
+  for (const n of [2, 3]) v.pageDivs.get(n).canonRetired = true;
+  const after = [[1, 8], [2, 8], ...pairs.slice(2)];
+  v.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+  v.advance(5000); // (past the reading line's own allowance)
+  assert.deepEqual([v.front(2), v.front(3)], [[3, 4], [5, 6]]);
+  v.send(after, [2, 3]);
+  assert.deepEqual([v.front(2), v.front(3)], [[2], [3, 4]]);
+});
+
+test('the first exact page of a sheet that nothing covers keeps its body when its head is already out of date', () => {
+  const v = viewerOf(2), page = v.pageDivs.get(2);
+  Object.assign(v.geometry, { topmargin: 0, headheight: 12, headsep: 24, textheight: 600, footskip: 30 });
+  v.emptyStructuredCanonicalFallback = (n, div, img) => Boolean(img) && !('prov' in div.dataset) && !div.canonRetired;
+  page.classList.add('awaiting-canonical');
+  v.appliedSrcRev = 3;
+  v.renderPage(Object.assign(owing(2, ['b2', 'b3', 'b4']), { hfUnknown: 'hf', hfSince: 3 }));
+  assert.ok(page.classes().includes('awaiting-canonical'));
+  v.canonicalAt(2);
+  v.updateCanonState(2);
+  v.updateCanonState(2); // (the picture that landed, then the next report)
+  const img = page.querySelector('img.canon');
+  assert.ok(img && page.classes().includes('is-final') && !page.classes().includes('awaiting-canonical'), 'the body is on screen');
+  // paper 800 high: text area 108..708, the head above 96, the foot below 723
+  assert.equal(img.style.clipPath, 'inset(12% 0 9.625% 0)', 'without the old head and foot');
 });

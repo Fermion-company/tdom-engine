@@ -44,21 +44,20 @@ test('a ready replacement cannot shrink past missing layout elsewhere', () => {
   assert.deepEqual(papers(viewer), ['canonical:1:1', 'canonical:1:2', 'canonical:1:3']);
 });
 
-test('known resident/canonical pagination drift cannot publish phantom pages', () => {
-  const viewer = provisionalViewer([pageList(1), pageList(2), pageList(3)], 2);
-  viewer.stageProvisionalPatches([], true, 3);
+test('a resident layout far from canonical\'s page count cannot publish phantom pages', () => {
+  const pages = (...numbers) => numbers.map(n => replace(pageList(n)));
+  const viewer = provisionalViewer([1, 2, 3, 4, 5].map(n => pageList(n)), 2);
+  viewer.stageProvisionalPatches([], true, 5);
   assert.equal(viewer.pageDirtyRev.get(1), 2, 'the physical edit page is unknown, so even an empty delta reports pending');
   assert.equal(viewer.presentationPending([[1, viewer.pageDivs.get(1)]]), true);
-  viewer.stageProvisionalPatches([1, 2, 3].map(n => replace(pageList(n))), true, 3);
-  assert.deepEqual(papers(viewer), ['canonical:1:1', 'canonical:1:2']);
-  // A coincidental count match after an edit does not repair its base mapping.
-  viewer.stageProvisionalPatches([replace(pageList(1)), replace(pageList(2))], true, 2);
+  viewer.stageProvisionalPatches(pages(1, 2, 3, 4, 5), true, 5);
   assert.deepEqual(papers(viewer), ['canonical:1:1', 'canonical:1:2']);
   viewer.commitCanonical(2);
   assert.equal(viewer.pageDirtyRev.size, 0, 'current canonical retires the pending display');
   assert.equal(viewer.presentationPending([...viewer.pageDivs]), false);
+  // (a count near canonical's is only shifted page breaks: keep-paper-until-next.test.js)
   viewer.appliedSrcRev++;
-  viewer.stageProvisionalPatches([replace(pageList(2))], true, 2);
+  viewer.stageProvisionalPatches(pages(2), true, 3);
   assert.equal(viewer.pageDivs.get(2).dataset.provRev, '3');
 });
 
