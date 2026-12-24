@@ -10,7 +10,7 @@ import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { segmentBody } from '../engine/segmenter.js';
 import { expandIncludes } from '../engine/checkpoint/include-expander.js';
-import { collectBreakableTcolorboxNames } from '../engine/checkpoint/rescue-classifier.js';
+import { collectBreakableTcolorboxNames, needsRescue } from '../engine/checkpoint/rescue-classifier.js';
 import {
   documentBodyRange,
   subfileOpenTeX,
@@ -27,6 +27,25 @@ test('an environment that wraps a breakable tcolorbox splits like one', () => {
 \NewDocumentEnvironment{viacommand}{m}{\oldstyle[#1]}{\endoldstyle}
 `);
   assert.deepEqual(names.sort(), ['codebox', 'oldstyle', 'outer', 'viacommand']);
+});
+
+test('a command that sets its argument in a breakable box splits like one', () => {
+  const definitions = String.raw`
+\NewDocumentEnvironment{codebox}{ O{} }{\begin{tcolorbox}[blanker, breakable]}{\end{tcolorbox}}
+\NewDocumentCommand{\bracednote}{ s O{note} +m }{\begin{codebox}#3\end{codebox}}
+\NewDocumentCommand \barenote { +m } {\begin{codebox}#1\end{codebox}}
+\newcommand*{\oldnote}[2][x]{\begin{tcolorbox}[title=#1,breakable]#2\end{tcolorbox}}
+\newcommand\outernote[1]{\bracednote{#1}}
+\newcommand{\inline}[1]{\textbf{#1}}
+\newcommand{\solid}[1]{\begin{tcolorbox}#1\end{tcolorbox}}
+\newcommandx{\other}{\begin{codebox}}
+`;
+  assert.deepEqual(collectBreakableTcolorboxNames(definitions).sort(),
+    ['\\barenote', '\\bracednote', '\\oldnote', '\\outernote', 'codebox']);
+  const asked = (text) => needsRescue(text, { preHash: 'p', source: () => `\\documentclass{book}${definitions}\\begin{document}${text}\\end{document}` }).needs;
+  assert.equal(asked('\\bracednote{Long.}'), true);
+  assert.equal(asked('\\begin{codebox}x\\end{codebox}'), true);
+  assert.equal(asked('\\bracednotes{Another command.} \\inline{bold} \\solid{one piece}'), false);
 });
 
 test('a wrapper of a box that does not break is left on the fast path', () => {

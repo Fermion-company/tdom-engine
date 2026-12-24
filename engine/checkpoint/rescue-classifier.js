@@ -259,23 +259,30 @@ export function collectBreakableTcolorboxNames(preamble) {
   // arguments a tcolorbox declaration cannot take:
   //   \NewDocumentEnvironment{codebox}{ O{} }{\begin{tcolorbox}[breakable,...]}{\end{tcolorbox}}
   // A wrapper of a wrapper is found on the next round.
+  // So does a command that opens and closes one around its argument; it is
+  // listed with its backslash:
+  //   \NewDocumentCommand{\note}{ +m }{\begin{codebox}#1\end{codebox}}
   const wrappers =
-    /\\(NewDocumentEnvironment|DeclareDocumentEnvironment|RenewDocumentEnvironment|ProvideDocumentEnvironment|newenvironment|renewenvironment)\*?/g;
+    /\\(NewDocumentEnvironment|DeclareDocumentEnvironment|RenewDocumentEnvironment|ProvideDocumentEnvironment|newenvironment|renewenvironment|NewDocumentCommand|DeclareDocumentCommand|RenewDocumentCommand|ProvideDocumentCommand|newcommand|renewcommand|providecommand)(?![A-Za-z@])\*?/g;
   const opensBreakable = (code) => {
     for (const open of code.matchAll(/\\(?:begin\s*\{tcolorbox\}|tcolorbox\b)\s*/g)) {
       const options = readBalanced(code, open.index + open[0].length, '[', ']');
       if (options && /\bbreakable\b(?!\s*=\s*false\b)/.test(options.value)) return true;
     }
-    return names.some((known) => code.includes(`\\begin{${known}}`) || new RegExp(`\\\\${known.replace(/[@]/g, '\\$&')}(?![A-Za-z@])`).test(code));
+    return names.some((known) => code.includes(`\\begin{${known}}`) ||
+      new RegExp(`\\\\${known.replace(/^\\/, '')}(?![A-Za-z@])`).test(code));
   };
   for (let round = 0; round < 3; round++) {
     const before = names.length;
     for (const match of source.matchAll(wrappers)) {
       let at = skipSpace(source, match.index + match[0].length);
-      const name = readBalanced(source, at, '{', '}');
-      if (!name || !/^[A-Za-z@0-9]+$/.test(name.value) || names.includes(name.value)) continue;
+      const command = /ommand$/.test(match[1]);
+      const bare = command ? /^\\[A-Za-z@]+/.exec(source.slice(at, at + 80))?.[0] : null;
+      const name = bare ? { value: bare, end: at + bare.length } : readBalanced(source, at, '{', '}');
+      if (command && name) name.value = name.value.trim();
+      if (!name || !(command ? /^\\[A-Za-z@]+$/ : /^[A-Za-z@0-9]+$/).test(name.value) || names.includes(name.value)) continue;
       at = skipSpace(source, name.end);
-      if (/DocumentEnvironment$/.test(match[1])) {
+      if (/^(?:New|Declare|Renew|Provide)Document/.test(match[1])) {
         const spec = readBalanced(source, at, '{', '}');
         if (!spec) continue;
         at = skipSpace(source, spec.end);
@@ -343,9 +350,12 @@ export function visitProjectPackages(preamble, { docDir, sourceDir = docDir, ove
   visit(preamble, 0);
 }
 
-const namesRe = (names) => names.length
-  ? new RegExp(`\\\\begin\\{(?:${names.map((name) => name.replace(/[@]/g, '\\$&')).join('|')})\\}`)
-  : null;
+const namesRe = (names) => {
+  const environments = names.filter((name) => name[0] !== '\\');
+  const uses = names.filter((name) => name[0] === '\\').map((name) => `\\${name}(?![A-Za-z@])`);
+  if (environments.length) uses.push(`\\\\begin\\{(?:${environments.join('|')})\\}`);
+  return uses.length ? new RegExp(uses.join('|')) : null;
+};
 
 /**
  * Rescue triggers: the static hijack list plus breakable tcolorbox
