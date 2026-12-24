@@ -19,7 +19,18 @@
 // else runs: no update, no walk, no edit or warm for QUIET_MS. A page that
 // no longer owes ink is dropped; each page is tried a few times per source
 // revision. Every turn waits on a timer.
+//
+// The same turns draw what canonical could not give (noteOwedPages). Its
+// paper shows every page, but only a block it can prove line by line gets
+// its picture from there (canonical-arrival.js cropCanonicalChunks): boxes
+// and listings mostly do not. The first keystroke on a page nobody had
+// scrolled to then waited for every one of them (24 boxes, 8.7 s, on a
+// 19-page chapter where a page already drawn takes 0.2 s).
 const MAX_PAGES = 8;
+// how far from the reader's page the pictures are drawn ahead of need
+const AHEAD_PAGES = 20;
+// how long a warm that waits for its turn holds them back
+const WARM_WAIT_MS = 10_000;
 const QUIET_MS = 600;
 const MAX_TRIES = 3;
 
@@ -30,6 +41,54 @@ export function pageOwesExact(engine, number) {
   const ids = new Set((page.draw ?? []).map((d) => d.u?.blockId));
   return engine.blocks.some((block) => ids.has(block.id) && block.needsRender &&
     engine.chunkTargetsOf(block).some((t) => engine.chunks.get(t.key)?.forGalley !== block.galleyHash));
+}
+
+/** Canonical paper of the current source is in, and the pictures it proves
+ * are cut: the pages around the reader that still owe one are warmed too
+ * (`warm(number)`), each block's picture tried once. The boundaries of the
+ * block being written in stay pinned through it (caretWarm: the host names
+ * the caret when it moves, a keystroke names its block). */
+export function noteOwedPages(engine, warm) {
+  if (engine.closed) return;
+  noteWrittenBlock(engine);
+  const known = engine.owedAhead?.chunks === engine.chunks ? engine.owedAhead.tried : new Map();
+  engine.owedAhead = { srcRev: engine.srcRev, chunks: engine.chunks, tried: known };
+  arm(engine, warm, QUIET_MS);
+}
+
+/** The caret's block is the one last typed in, until the host names another
+ * place in this version of the text: a warm for a page keeps its boundaries. */
+export function noteWrittenBlock(engine) {
+  if (engine.caretWarm?.sourceRev === engine.srcRev) return;
+  const target = engine.blocks.findIndex((block) => block.id === engine.heldFocus);
+  if (target >= 0) engine.caretWarm = { target, sourceRev: engine.srcRev };
+}
+
+/** The next page to draw ahead of need. From the reader's on, then those
+ * before it from the first: a walk goes forward only. */
+function nextOwedPage(engine) {
+  const ahead = engine.owedAhead;
+  if (!ahead || ahead.srcRev !== engine.srcRev || ahead.chunks !== engine.chunks) return null;
+  const owed = new Map();
+  for (const block of engine.blocks) {
+    if (block.needsRender && ahead.tried.get(block.id) !== block.galleyHash &&
+        engine.chunkTargetsOf(block).some((t) => engine.chunks.get(t.key)?.forGalley !== block.galleyHash)) {
+      owed.set(block.id, block.galleyHash);
+    }
+  }
+  if (!owed.size) return null;
+  const draws = (page, id) => page.draw?.some((d) => d.u?.blockId === id);
+  const caret = caretBlock(engine)?.id;
+  const reader = (caret && engine.pages.find((page) => draws(page, caret))?.number) ?? engine.viewPage ?? 1;
+  const near = engine.pages.filter((page) => Math.abs(page.number - reader) <= AHEAD_PAGES &&
+    page.draw?.some((d) => owed.has(d.u?.blockId)));
+  const page = near.find((p) => p.number >= reader) ?? near[0];
+  if (!page) return null;
+  return { number: page.number, owed: [...owed].filter(([id]) => draws(page, id)) };
+}
+
+function caretBlock(engine) {
+  return engine.caretWarm?.sourceRev === engine.srcRev ? engine.blocks[engine.caretWarm.target] : null;
 }
 
 /** A warm of page `number` was overtaken: warm it again later (`warm(number)`). */
@@ -58,8 +117,8 @@ function arm(engine, warm, ms) {
 }
 
 async function drain(engine, warm) {
-  const queue = engine.overtakenPages;
-  if (!queue?.size || engine.closed || engine.mode !== 'structured') return;
+  const queue = (engine.overtakenPages ??= new Map());
+  if (!(queue.size || engine.owedAhead) || engine.closed || engine.mode !== 'structured') return;
   // quiet: measured from the last edit and from the last warm anyone started
   const seen = (engine.overtakenSeen ??= { seq: engine.warmSeq, at: Date.now() });
   if (seen.seq !== engine.warmSeq) {
@@ -69,6 +128,38 @@ async function drain(engine, warm) {
   const since = Date.now() - Math.max(engine.lastEditAt ?? 0, seen.at);
   if (engine.updating || engine.warming || engine.editPending > 0 || since < QUIET_MS) {
     arm(engine, warm, Math.max(50, QUIET_MS - since));
+    return;
+  }
+  // (a warm that waits for the chain, the caret's after a keystroke, is not overtaken)
+  if (engine.warmInfo?.status === 'scheduled' && engine.warmInfo.sourceRev === engine.srcRev && since < WARM_WAIT_MS) {
+    arm(engine, warm, QUIET_MS);
+    return;
+  }
+  if (!queue.size) {
+    // (a compile, or work on the text itself, goes first)
+    if (engine.canonical?.running || engine.canonicalBodyWork > 0 || engine.coldDirty?.size ||
+        engine.rescuePumping || engine.rescueQueue?.size) {
+      arm(engine, warm, QUIET_MS);
+      return;
+    }
+    const ahead = engine.owedAhead;
+    const page = nextOwedPage(engine);
+    if (page) {
+      for (const [id, hash] of page.owed) ahead.tried.set(id, hash);
+      const result = await warm(page.number, { ahead: true }).catch(() => null);
+      // (an edit or the reader went first: the next paper asks for it again)
+      if (result?.status === 'superseded') for (const [id] of page.owed) ahead.tried.delete(id);
+    } else {
+      if (ahead.srcRev !== engine.srcRev) return;
+      ahead.srcRev = null;
+      // where the next keystroke replays from, if the walks took it
+      const caret = caretBlock(engine), at = engine.caretWarm?.target;
+      if (!caret || (engine.checkpoints.has(at) && engine.checkpoints.has(at + 1))) return;
+      await engine.warmEditOffset(caret.start, caret.file ?? engine.file, { caret: false, block: caret }).catch(() => null);
+    }
+    seen.seq = engine.warmSeq;
+    seen.at = Date.now();
+    arm(engine, warm, QUIET_MS);
     return;
   }
   const [number, entry] = [...queue].at(-1);
@@ -88,5 +179,5 @@ async function drain(engine, warm) {
     // (overtaken again: warmPage noted it again, with its tries)
     if (result?.status === 'superseded' && queue.has(number)) queue.get(number).tries = Math.max(queue.get(number).tries, entry.tries);
   }
-  if (queue.size) arm(engine, warm, QUIET_MS);
+  if (queue.size || engine.owedAhead?.srcRev === engine.srcRev) arm(engine, warm, QUIET_MS);
 }

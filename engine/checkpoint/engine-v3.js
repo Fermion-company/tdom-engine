@@ -122,7 +122,7 @@ import {
   verifyAgainstCanonical as verifyAgainstCanonicalHelper,
 } from './canonical-arrival.js';
 import { asyncRepaginate as asyncRepaginateHelper } from './async-repaginate.js';
-import { noteOvertakenPage } from './page-warm-queue.js';
+import { noteOvertakenPage, noteOwedPages, noteWrittenBlock } from './page-warm-queue.js';
 import { notePageArtLanding } from './page-art.js';
 import { pageHfSig } from './header-footer.js';
 import { buildPagePatches } from './page-patches.js';
@@ -477,7 +477,7 @@ export class CheckpointEngine {
    * its promise to tests, while the app deliberately schedules it fire-and-
    * forget during cursor idle time.
    */
-  async warmPage(pageNumber, { again = false } = {}) {
+  async warmPage(pageNumber, { again = false, ahead = false } = {}) {
     // (the page the reader is on: its head and foot bands are cut first,
     // canonical-arrival.js bandsWanted; not a page warmed again behind it)
     if (!again) {
@@ -494,8 +494,8 @@ export class CheckpointEngine {
     const result = await this.warmEditOffset(block.start, block.file ?? this.file, { caret: false, block });
     // A later warm overtook it before its pictures were made: warmed again
     // once nothing else runs (page-warm-queue.js)
-    if (!this.opening && result?.status === 'superseded') {
-      noteOvertakenPage(this, Number(pageNumber), (n) => this.warmPage(n, { again: true }));
+    if (!this.opening && !ahead && result?.status === 'superseded') {
+      noteOvertakenPage(this, Number(pageNumber), (n, options) => this.warmPage(n, { again: true, ...options }));
     }
     return result;
   }
@@ -535,6 +535,7 @@ export class CheckpointEngine {
     });
     if (target < 0) return { status: 'rejected', reason: 'outside-body' };
     if (caret) this.caretWarm = { target, sourceRev };
+    else noteWrittenBlock(this);
     if (caret) {
       // (and a process of the shipping chain left just before the caret)
       // (in a file the root reads once, the unit of that read: a key there
@@ -3211,6 +3212,9 @@ export class CheckpointEngine {
       this.canonicalBodyWork = (this.canonicalBodyWork ?? 0) + 1;
       void body.finally(() => {
         this.canonicalBodyWork--;
+        if (!info.error && !this.closed && this.srcRev === info.rev && this.mode === 'structured') {
+          noteOwedPages(this, (n, options) => this.warmPage(n, { again: true, ...options }));
+        }
         if (!opening && !this.opening && !this.closed && this.srcRev === info.rev) {
           void this.#waitForFurnitureIdle(() => !this.opening && this.srcRev === info.rev).then((idle) => {
             if (idle) this.#scheduleHeaders();

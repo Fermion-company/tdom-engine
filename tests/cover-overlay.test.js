@@ -479,3 +479,53 @@ First page.
       else process.env.TDOM_RENDER_HOT_MAX = hotMax;
     }
   });
+
+// Canonical shows every page, but a box it cannot prove line by line gets no picture from it. On a 19-page chapter
+// the first keystroke on a page nobody had scrolled to waited 8.7 s for the 24 boxes there. Once the paper is in and
+// nothing else runs, the pages around the reader are drawn ahead of need (page-warm-queue.js noteOwedPages).
+test('the pages nobody looked at get their pictures once the exact paper is in, and an edit stops that',
+  { skip: !texReady && 'lualatex not installed' }, async () => {
+    const box = (k) => T`\clearpage
+\begin{tcolorbox}[enhanced, title=Box ${k}]Text of box ${k}. \tikz\draw (0,0) -- (1,.4);\end{tcolorbox}`;
+    const source = T`\documentclass{article}
+\usepackage{tikz}
+\usepackage[most]{tcolorbox}
+\begin{document}
+First page.
+` + [2, 3, 4].map(box).join('\n\n') + T`
+\end{document}
+`;
+    const hotMax = process.env.TDOM_RENDER_HOT_MAX;
+    process.env.TDOM_RENDER_HOT_MAX = '0';
+    try {
+      await withEngine(source, async (engine) => {
+        const { noteOwedPages, pageOwesExact } = await import('../engine/checkpoint/page-warm-queue.js');
+        await until(() => engine.pages.length === 4, 'four pages');
+        const warmed = [];
+        const warm = (n, options) => { warmed.push(n); return engine.warmPage(n, { again: true, ...options }); };
+        assert.deepEqual([2, 3, 4].map((n) => pageOwesExact(engine, n)), [true, true, true], 'the boxes are not rendered at the boot');
+        // (as when canonical paper of this source has arrived: engine-v3.js #onCanonicalResult)
+        // the reader writes on page 2: the walks to the other pages leave its boundaries
+        const at = engine.blocks.findIndex((block) => block.text.includes('box 2'));
+        engine.heldFocus = engine.blocks[at].id;
+        engine.checkpointCeiling = engine.maxCheckpoints = 3;
+        noteOwedPages(engine, warm);
+        await until(() => ![2, 3, 4].some((n) => pageOwesExact(engine, n)), 'every page has its picture');
+        assert.ok(warmed.length <= 4 && warmed.every((n, i) => !i || n > warmed[i - 1]), `one turn a page, forward: ${warmed}`);
+        await until(() => engine.owedAhead.srcRev === null && !engine.warming, 'the turns are over');
+        await until(() => engine.checkpoints.has(at) && engine.checkpoints.has(at + 1), 'the caret keeps its boundaries');
+        // (typed before the turn came: the paper is not of this source any more)
+        warmed.length = 0;
+        for (const key of [...engine.chunks.keys()]) engine.chunks.delete(key);
+        engine.owedAhead = null;
+        noteOwedPages(engine, warm);
+        engine.srcRev++;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        engine.srcRev--;
+        assert.deepEqual(warmed, []);
+      });
+    } finally {
+      if (hotMax === undefined) delete process.env.TDOM_RENDER_HOT_MAX;
+      else process.env.TDOM_RENDER_HOT_MAX = hotMax;
+    }
+  });
