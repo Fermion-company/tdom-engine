@@ -166,6 +166,23 @@ test('multi-locus: a missing exact neighbor whose input is resident is held for 
   assert.equal(visited.includes(5), true);
 });
 
+test('missing pixels before the edit send the walk back on the edited page only', async () => {
+  const drawing = (...ids) => ({ draw: ids.map((id) => ({ u: { blockId: id } })) });
+  for (const [pages, back] of [
+    [[drawing('b3', 'b4', 'b5'), drawing('b5', 'b9')], true], // b5 runs onto the edited page
+    [[drawing('b4', 'b5', 'b6'), drawing('b6', 'b9')], false], // b5 is on the page b6 ties to it
+  ]) {
+    const { engine, options, visited } = multiLocusFixture([9]);
+    engine.pages = pages;
+    Object.assign(engine.blocks[5], { needsRender: true, fidelity: { blockExact: true } });
+    engine.foregroundRenderIds.add('b5');
+    engine.checkpoints.delete(5);
+    await runUpdateTypesetPhase(engine, options);
+    assert.equal(visited[0], back ? 4 : 9);
+    assert.equal(engine._typesetResult.verdict, 'clean');
+  }
+});
+
 test('multi-locus: a real state ripple must cross clean blocks before skipping', async () => {
   const { engine, options, visited } = multiLocusFixture();
   const typeset = options.callbacks.typesetBlock;

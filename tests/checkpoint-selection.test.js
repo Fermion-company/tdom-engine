@@ -12,6 +12,7 @@ import {
   retireOffGrid,
   sharedCheckpointBudget,
 } from '../engine/checkpoint/checkpoint-retirement.js';
+import { nextEditHold } from '../engine/checkpoint/update-helpers.js';
 import { ShippingChain } from '../engine/checkpoint/shipping.js';
 import { editElsewhereThanWalk, walkKillPaysOff } from '../engine/checkpoint/walk-preemption.js';
 
@@ -544,4 +545,16 @@ test('two shipping slots keep the local frontier in preference to the last page'
     await chain.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('an edit pins the blocks its page waits for nearest first, not in document order', () => {
+  const blocks = Array.from({ length: 60 }, (_, i) => ({ id: `b${i}` }));
+  // two pages before the edited block are tied to its page and owe their pixels as well
+  const tied = Array.from({ length: 18 }, (_, i) => `b${14 + i}`).filter(id => id !== 'b30');
+  const pins = nextEditHold(30, new Set(['b30']), blocks, [3, 4], tied);
+  assert.deepEqual(pins.slice(0, 2), [30, 31], 'the edited block, and the boundary behind it');
+  for (const idx of [28, 29]) assert.ok(pins.includes(idx), `the box ${30 - idx} before it on the same page`);
+  assert.ok(pins.every(idx => idx >= 24), 'none far before it');
+  assert.equal(pins.length, 8, 'and no more of them than before');
+  assert.deepEqual(nextEditHold(30, new Set(['b30']), blocks, [3, 4]), [30, 31, 3, 4], 'earlier loci fill what is left');
 });

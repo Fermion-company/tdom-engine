@@ -150,10 +150,16 @@ export function pagesDrawing(pages, ids) {
   return found;
 }
 
-export function nextEditHold(fgStop, dirtyBlocks, blocks, editHold) {
+// `pageBlocks`: the other blocks whose exact pixels the edited page waits for
+// (editPageRenderIds), pinned nearest the edit first. They reach over the
+// pages tied to it, and the pins are few: taken in document order they went
+// to the pages before, a box on the edited page itself lost its checkpoint
+// and waited for a walk from the chapter's start (7 to 9 s in a 19-page one).
+export function nextEditHold(fgStop, dirtyBlocks, blocks, editHold, pageBlocks = []) {
+  const indexOf = (id) => blocks.findIndex((b) => b.id === id);
+  const near = pageBlocks.map(indexOf).sort((a, b) => Math.abs(a - fgStop) - Math.abs(b - fgStop));
   const locusPins = [fgStop];
-  for (const id of dirtyBlocks) {
-    const idx = blocks.findIndex((b) => b.id === id);
+  for (const idx of [...[...dirtyBlocks].map(indexOf), ...near]) {
     if (idx >= 0) locusPins.push(idx, idx + 1);
   }
   return [...new Set([...locusPins, ...editHold])].slice(0, 8);

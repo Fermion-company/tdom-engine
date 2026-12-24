@@ -466,7 +466,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     }
   }
   engine.editHold = rebooted ? [] : nextEditHold(firstDirty,
-    [...dirtySource, ...pageRenderIds], engine.blocks, engine.editHold);
+    dirtySource, engine.blocks, engine.editHold, pageRenderIds);
 
   return { text, diagnostics, oldBlocks, diff, dirtySource, firstDirty, rebooted };
 }

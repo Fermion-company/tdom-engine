@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { hasDefinitionEdit } from './update-helpers.js';
+import { hasDefinitionEdit, pagesDrawing } from './update-helpers.js';
 import { flushVanishedLabels, labelReferenceCandidates, pushLabelDependencies } from './reference-deps.js';
 import { push2, resolvedInGalley, vecLocalsEqual } from './util/galley.js';
 import { canDeferPlainVerification, sameClearpageContinuation } from './plain-preview.js';
@@ -112,6 +112,10 @@ export async function runUpdateTypesetPhase(engine, {
   let firstDisplay = firstDirty;
   let lastDisplay = lastDirty;
   const displayReplay = new Set();
+  // the blocks on the pages the edit itself is on
+  let editedPages = null;
+  const onEditedPage = (id) => (editedPages ??= new Set([...pagesDrawing(engine.pages, dirtySource)]
+    .flatMap((page) => (page.draw ?? []).map((draw) => draw.u?.blockId)))).has(id);
   if (engine.previewPolicy === 'structured' && engine.foregroundRenderIds) {
     for (let k = 0; k < engine.blocks.length; k++) {
       const block = engine.blocks[k];
@@ -132,6 +136,13 @@ export async function runUpdateTypesetPhase(engine, {
         }
         continue;
       }
+      // Pixels missing on the page tied to the edited one from before it do
+      // not send the walk back for them: with the boundaries in between
+      // retired it started near the head of the chapter, stopped cold, and
+      // the typed text itself waited (2.7 s where the block's own checkpoint
+      // was standing). The viewer holds the edited page for that one only
+      // while it is in sight, and asks for a warm of it then.
+      if (k < firstDirty && !onEditedPage(block.id)) continue;
       displayReplay.add(k);
       firstDisplay = Math.min(firstDisplay, k);
       lastDisplay = Math.max(lastDisplay, k);
