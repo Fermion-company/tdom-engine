@@ -4261,13 +4261,17 @@ function tdom_real_wait()
   end
 end
 
+-- Ends the run of one block's picture, with the PDF dictionaries pgf writes at
+-- the end of a document: opacities and patterns (util/tex.js END_RUN_TEX).
+END_RUN = '\\ifcsname pgfutil@everybye\\endcsname\\the\\csname pgfutil@everybye\\endcsname\\fi\\csname @@end\\endcsname'
+
 function inject_capture()
   tex.print({
     '\\directlua{tdom_ship_capture()}',
     '\\shipout\\box255',
     '\\directlua{tdom_ship_floats()}',
     '\\directlua{tdom_render_end()}',
-    '\\csname @@end\\endcsname',
+    END_RUN,
   })
 end
 
@@ -4670,7 +4674,7 @@ function inject_job(body, ship)
     lines[#lines + 1] = '\\shipout\\box255'
     lines[#lines + 1] = '\\directlua{tdom_ship_floats()}'
     lines[#lines + 1] = '\\directlua{tdom_render_end()}'
-    lines[#lines + 1] = '\\csname @@end\\endcsname'
+    lines[#lines + 1] = END_RUN
   else
     for _, name in ipairs(COUNTERS) do
       lines[#lines + 1] = '\\ifcsname c@' .. name .. '\\endcsname\\directlua{tdom_counter(\'' ..

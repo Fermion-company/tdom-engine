@@ -1,4 +1,4 @@
-import { luaStr, labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
+import { END_RUN_TEX, luaStr, labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
 import { parseVec } from './util/galley.js';
 import { wrapfigStartTex, wrapfigStateOfVec, wrapfigStateReportTex, wrapfigStateTex } from './wrapfig-state.js';
 
@@ -1250,6 +1250,6 @@ export function buildIsoCompileSource({
     L.push('\\newcount\\TDOMisofl\\loop\\ifnum\\TDOMisofl<\\directlua{tex.write(tostring(tdom_iso.nfl or 0))}\\relax' +
       '\\advance\\TDOMisofl 1 \\directlua{tdom_iso_load_float(\\the\\TDOMisofl)}\\shipout\\box255 \\repeat');
   }
-  L.push('\\csname @@end\\endcsname');
+  L.push(END_RUN_TEX);
   return L.join('\n') + '\n';
 }

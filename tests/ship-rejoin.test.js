@@ -507,3 +507,19 @@ test('a replay the compile was let go beside is shown at the end of the document
     process.env.TDOM_SHIP_WAVE_CUTOFF = '60000';
   }
 });
+
+// (pgf writes the opacities its pictures use at the end of the document; the
+// PDF of a replay that ends early is shown too)
+test('the pages of a replay that ends early keep the opacity of their pictures', opts, async () => {
+  const src = sectioned
+    .replace('\\begin{document}', '\\usepackage{tikz}\n\\begin{document}')
+    .replace('Paragraph76Start', () => '\\tikz\\fill[red, opacity=0.3] (0,0) rectangle (1,.2); Paragraph76Start');
+  const chain = await boot('opacity', src);
+  assert.equal(chain.resume(typeAt(src, 76)).mode, 'resumed');
+  await until(() => chain.err || chain.waves.length === 1, 'the wave');
+  const wave = chain.waves[0];
+  assert.ok(Number.isInteger(wave.metAt), 'the wave was shown before its replay reached the end');
+  const svgs = await Promise.all(wave.changedPages.map((page) => chain.pageSVG(page)));
+  assert.ok(svgs.some((svg) => svg.includes('fill-opacity="0.3"')), 'the picture is as pale as in the exact paper');
+  await settled(chain);
+});

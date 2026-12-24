@@ -1,4 +1,4 @@
-import { labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
+import { END_RUN_TEX, labelDefBody, startsAddvspace, startsVertical } from './util/tex.js';
 import { wrapfigStartTex } from './wrapfig-state.js';
 
 export function buildIsolatedRenderSource({
@@ -141,6 +141,6 @@ export function buildIsolatedRenderSource({
   );
   L.push('\\shipout\\box255');
   L.push('\\directlua{tdom_iso_ship_floats()}');
-  L.push('\\csname @@end\\endcsname');
+  L.push(END_RUN_TEX);
   return L.join('\n') + '\n';
 }

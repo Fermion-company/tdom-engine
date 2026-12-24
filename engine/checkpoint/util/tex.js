@@ -88,7 +88,15 @@ function luaStr(s) {
   return s.replace(/\\/g, '/').replace(/'/g, "\\'");
 }
 
+// Ends the run of one block's picture. pgf names the opacities and the
+// patterns its pictures use in PDF dictionaries it writes at the end of the
+// document (\pgfutil@everybye, from \AtEndDocument). A run that stops at the
+// primitive \end never gets there: opacity was lost, a pattern drew nothing.
+// (the same lines in daemon.lua and shipd.lua: END_RUN)
+const END_RUN_TEX = '\\ifcsname pgfutil@everybye\\endcsname\\the\\csname pgfutil@everybye\\endcsname\\fi\\csname @@end\\endcsname';
+
 export {
+  END_RUN_TEX,
   luaStr,
   labelDefBody,
   extractBraced,

@@ -1040,6 +1040,10 @@ end
 -- (\TDOMshiploop) so each printed unit is a single input level that opens
 -- and CLOSES before the next step — a Lua-side recursion would stack input
 -- levels and hit "text input levels=15".
+-- A PDF that is shown ends with the dictionaries pgf writes at the end of a
+-- document, opacities and patterns, as \end{document} would (util/tex.js
+-- END_RUN_TEX).
+local END_RUN = '\\ifcsname pgfutil@everybye\\endcsname\\the\\csname pgfutil@everybye\\endcsname\\fi\\csname @@end\\endcsname'
 local PDFCHECKED = false
 function tdom_ship_feed()
   if not PDFCHECKED then
@@ -1057,11 +1061,11 @@ function tdom_ship_feed()
   if ROLE == 'pagerdone' then
     -- main loop, outside any output routine: end the run so luatex
     -- finalizes this pager's single-page PDF (finish_pdffile → SPAGED)
-    tex.print('\\csname @@end\\endcsname')
+    tex.print(END_RUN)
     return
   end
   if ROLE == 'joiner' or ROLE == 'cut' then
-    tex.print('\\csname @@end\\endcsname')
+    tex.print(END_RUN)
     return
   end
   ensure_root_checkpoint()
@@ -1069,7 +1073,7 @@ function tdom_ship_feed()
     JOIN_REF = nil
     if not EOF and fork_joiner() then
       tex.setcount('global', 'TDOMdiscard', 1)
-      tex.print('\\csname @@end\\endcsname')
+      tex.print(END_RUN)
       return
     end
   end
@@ -1077,7 +1081,7 @@ function tdom_ship_feed()
     CUT_DONE = true
     if not EOF and JOIN_AT == 0 and fork_cut() then
       tex.setcount('global', 'TDOMdiscard', 1)
-      tex.print('\\csname @@end\\endcsname')
+      tex.print(END_RUN)
       return
     end
   end
