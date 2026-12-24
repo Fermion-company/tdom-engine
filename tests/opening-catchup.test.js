@@ -75,7 +75,19 @@ test('the allowance is tied to the adopted Build generation and to its inputs', 
   assert.equal(c.delayFor(), 2 * 11_727);
 });
 
-test('a display demand, a fallback and an opaque document keep their own cadence', (t) => {
+test('a viewer that asks for the paper of what was held does not wait longer than one that does not', (t) => {
+  const c = reopened(t);
+  c.grantOpeningCatchup(7);
+  c.schedule('held edit', 2);
+  assert.equal(c.delayFor(), 5000);
+  assert.equal(c.requestDisplay(2, 0, { demandId: 'viewer', residentImpossible: false }).accepted, true);
+  assert.equal(c.delayFor(), 5000);
+  assert.equal(c.timerDueAt, 105_000);
+  c.openingCatchup = null;
+  assert.equal(c.delayFor(), 11_727 * c.displayCooldownFactor, 'without the allowance: the display cooldown');
+});
+
+test('a fallback and an opaque document keep their own cadence', (t) => {
   const c = reopened(t);
   c.grantOpeningCatchup(7);
   c.schedule('held edit', 2, { fallbackReason: 'closure-deferred:test' });

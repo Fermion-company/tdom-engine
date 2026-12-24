@@ -1968,7 +1968,10 @@ export class CanonicalRenderer {
       // documents, but never let a long document compile back-to-back
       if (!this.last?.ms || failedBehind) return displayWait;
       const cool = Math.min(this.typesetEstimateMs() * this.displayCooldownFactor, this.displayCooldownCapMs);
-      return Math.max(displayWait, cool - since);
+      const wait = Math.max(displayWait, cool - since);
+      // (a viewer asking for the paper of what was typed during the open
+      // must not get it later than one that asks for nothing)
+      return this.pressure !== 'authority' || job?.fallbackReason ? wait : this.#withinOpeningCatchup(job, wait, now);
     }
     const elapsed = preserveIdleStart && Number.isFinite(job?.scheduledAt)
       ? Math.max(0, Date.now() - job.scheduledAt) : 0;
@@ -1977,7 +1980,11 @@ export class CanonicalRenderer {
     if (failedBehind) return Math.max(0, Math.min(this.idleMs - elapsed, stale));
     const cooldown = Math.min(this.#authorityCooldownMs(), this.cooldownCapMs);
     const wait = Math.max(0, Math.min(this.idleMs - elapsed, stale), cooldown - since);
-    // (what was typed while the document opened onto its last Build)
+    return this.#withinOpeningCatchup(job, wait, now);
+  }
+
+  /** `wait`, or the rest of the allowance of what was typed while the document opened. */
+  #withinOpeningCatchup(job, wait, now) {
     const opening = this.#openingCatchupFor(job);
     if (!opening || opening.since === null) return wait;
     return Math.min(wait, Math.max(0, opening.since + this.openingCatchupMs - now));

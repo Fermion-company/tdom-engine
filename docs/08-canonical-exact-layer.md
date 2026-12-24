@@ -24,7 +24,7 @@ compile は aux family の hash が安定するまで回る。上限は `MAX_PAS
 
 canonical scheduling は latest-wins である。compile 中に新しい source が来た場合、完了後に最新 source が pending として残る。
 
-structured mode では `pressure = 'authority'` で、基本 debounce に加えて前回 compile time に比例した cooldown を持つ。aux を落ち着かせるために複数 pass を回した compile では、次の編集に要るのは 1 pass なので、最後の pass の時間（`settledPassMs`）に係数を掛ける。ただし compile 全体の時間よりは短くしない（duty は display と同じ 1/2 まで）。文書を開いて最初の compile が走る間に打たれた編集は、その着地のあと cooldown を待たず、打鍵から `openingCatchupMs` 以内に始まる（1 回だけ）。opaque mode では `pressure = 'display'` になり、canonical compile 自体が表示更新なので debounce 中心で動く。
+structured mode では `pressure = 'authority'` で、基本 debounce に加えて前回 compile time に比例した cooldown を持つ。aux を落ち着かせるために複数 pass を回した compile では、次の編集に要るのは 1 pass なので、最後の pass の時間（`settledPassMs`）に係数を掛ける。ただし compile 全体の時間よりは短くしない（duty は display と同じ 1/2 まで）。文書を開いて最初の compile が走る間に打たれた編集は、その着地のあと cooldown を待たず、打鍵から `openingCatchupMs` 以内に始まる（1 回だけ。viewer がその紙面を要求していても同じ）。opaque mode では `pressure = 'display'` になり、canonical compile 自体が表示更新なので debounce 中心で動く。
 
 compile time（generation の `ms`）は process が動いていた時間で測る（`engine/checkpoint/awake-clock.js`）。Mac のスリープや process の停止で止まっていた区間は、1 秒ごとの拍が 5 秒を超えて遅れたことで分かり、その長さを引く。壁時計で測ると止まっていた時間がそのまま compile time に入り、復帰後の最初の編集の正規版が cooldown の上限まで待たされる。
 
