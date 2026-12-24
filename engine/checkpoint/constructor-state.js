@@ -302,6 +302,7 @@ export function initializeEngineState(
   // the memory budget, while navigation idle time pays any sparse replay
   // before the first keystroke instead of after it.
   engine.warmSeq = 0;
+  engine.warmsWaiting = 0;
   engine.warmInfo = null;
   // Deferred chain work (the ONLY background chain activity): 'rebuild'
   // re-typesets the suffix serially (definition edits, untracked-state

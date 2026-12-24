@@ -599,6 +599,7 @@ export class CheckpointEngine {
     // edit. Reuse the established abort path so a deep LuaTeX-ja job cannot
     // hold the foreground lock until its timeout.
     this.bgAbort = true;
+    this.warmsWaiting++;
     // A warm walk being superseded stops at its next block boundary instead:
     // its in-flight STEP child is the walk's only continuation, and killing
     // it threw the replay away (viewer page, file focus and caret warms for
@@ -607,17 +608,22 @@ export class CheckpointEngine {
     // (the task may be asleep in its idle gate: background-scheduler.js)
     this.bgGateWake?.();
     await this.bgTask.catch(() => {});
-    // A keystroke that arrived meanwhile owns the next turn of the lock: it
-    // set bgAbort and is waiting for the same task this warm waited for.
-    // Starting here would clear its flag and walk the whole prefix ahead of
-    // it (measured: a keystroke behind the host's warm waited 56 s).
-    if (this.closed || request !== this.warmSeq || sourceRev !== this.srcRev || this.editPending > 0) {
-      return { status: 'superseded', sourceRev, target };
-    }
-    this.bgAbort = false;
     const startedAt = performance.now();
     const run = this.#locked(async () => {
+      // The flag stands until this warm holds the lock, as it does for an
+      // edit: the adoption of an isolated result (#asyncRescueOne) walks the
+      // chain and is not part of bgTask. Lowered before that walk had seen
+      // it, the job killed above counted as a failure of the text: its block
+      // was compiled in isolation, the rest of a 19-page chapter followed
+      // from that state, every picture of it was drawn again, and this warm
+      // waited 27 s for the lock.
+      this.warmsWaiting--;
+      if (!this.closed && !this.warmsWaiting && !this.editPending) this.bgAbort = false;
+      // A keystroke that arrived meanwhile owns the next turn of the lock: it
+      // set bgAbort and is waiting for the same task this warm waited for.
+      // Walking the whole prefix ahead of it cost it 56 s (measured).
       if (this.closed || request !== this.warmSeq || sourceRev !== this.srcRev || this.editPending > 0) {
+        if (!this.bgAbort) this.#kickPendingChain();
         return { status: 'superseded', sourceRev, target };
       }
       this.warmInfo = { status: 'running', sourceRev, target, offset: numericOffset, file: sourceFile };
@@ -3718,7 +3724,15 @@ export class CheckpointEngine {
       }
       // retypesetChain swallows a killed job into an early break — treat
       // any abort-flagged pass as pre-empted so the queue entry retries
-      if (n < 0 || this.bgAbort) return 'aborted';
+      if (n < 0 || this.bgAbort) {
+        // Past the block its result is in: the retry finds the exit it was
+        // compiled for, adopts it in place and walks no further. The blocks
+        // from here on still follow from the old exit (an equation typed in
+        // two columns left every number after them one short).
+        const reached = walkFrom + (n < 0 ? -n - 1 : n);
+        if (reached > idx && reached < this.blocks.length) this.#queueChainWork('settle', reached, []);
+        return 'aborted';
+      }
       if (native) block.contextNativeOwed = null;
       const adopted = [block];
       for (const rider of riders) {
