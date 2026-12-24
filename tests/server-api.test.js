@@ -359,7 +359,7 @@ test('a stream that takes cuts gets each page\'s list as its change from the one
   assert.equal(resolveStreamLists({ kind: 'patches', patches: [{ type: 'replace-page', displayList: { page: previous.page, commands: [] } }] }), true);
 });
 
-test('a host names an outer paper: its sheets around the chapter are served, the chapter\'s own are not', { skip: !texReady && 'lualatex not installed' }, async (t) => {
+test('a host names an outer paper: its sheets are served, and the revision its chapter is live from', { skip: !texReady && 'lualatex not installed' }, async (t) => {
   const base = await startServer(t);
   const post = (body) => fetch(`${base}/outer`, { method: 'POST', body: JSON.stringify(body) }).then(async (r) => [r.status, await r.json()]);
   // any PDF stands in for the paper of a full Build: here the demo's own
@@ -377,14 +377,16 @@ test('a host names an outer paper: its sheets around the chapter are served, the
 
   assert.equal((await post({ pdfPath, pages, before: pages + 1, afterFrom: pages + 2 }))[0], 400);
   assert.equal((await post({ pdfPath: 'relative.pdf', pages, before: 0, afterFrom: 1 }))[0], 400);
-  const [status, answer] = await post({ pdfPath, pages, before: 1, afterFrom: pages + 1 });
+  const [status, answer] = await post({ pdfPath, pages, before: 1, afterFrom: pages + 1, chapter: 'ch/two.tex' });
   assert.equal(status, 200);
-  const outer = (await (await fetch(`${base}/status`)).json()).outer;
-  assert.deepEqual(outer, { key: answer.key, before: 1, afterFrom: pages + 1, pages });
+  const { outer, srcRev } = await (await fetch(`${base}/status`)).json();
+  assert.ok(answer.key.startsWith(outer.paper));
+  assert.deepEqual(outer, { key: answer.key, paper: outer.paper, before: 1, afterFrom: pages + 1, pages, srcRev, chapter: 'ch/two.tex' });
   const sheet = await fetch(`${base}/outer/1.svg?k=${encodeURIComponent(outer.key)}`);
   assert.equal(sheet.status, 200);
   assert.match(await sheet.text(), /<svg/);
-  assert.equal((await fetch(`${base}/outer/2.svg?k=${encodeURIComponent(outer.key)}`)).status, 404, 'a sheet of the chapter itself');
+  assert.equal((await fetch(`${base}/outer/2.svg?k=${encodeURIComponent(outer.paper)}`)).status, 200, 'the chapter\'s own sheet, until its page is ready');
+  assert.equal((await fetch(`${base}/outer/${pages + 1}.svg?k=${encodeURIComponent(outer.paper)}`)).status, 404);
   assert.equal((await fetch(`${base}/outer/1.svg?k=stale`)).status, 404, 'another paper\'s key');
   assert.equal((await post({ clear: true }))[0], 200);
   assert.equal((await (await fetch(`${base}/status`)).json()).outer, null);

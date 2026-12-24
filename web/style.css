@@ -634,6 +634,10 @@ body.slide-dragging .slide-move-bar { opacity: 0; }
   box-shadow: var(--page-shadow);
 }
 .outer-page img { display: block; width: 100%; height: 100%; user-select: none; }
+/* another chapter was made live (app.js syncChapterMove): the Build's picture
+   of the sheet, over a page that still is the chapter before it or is empty */
+.page > .chapter-cover { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 20; visibility: visible; box-shadow: none; }
+.page.chapter-gone { display: none; }
 .page svg { display: block; width: 100%; height: auto; }
 .page svg text { cursor: pointer; }
 /* Math glyph runs exist only as TeX geometry for hit-testing. Never paint

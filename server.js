@@ -800,13 +800,17 @@ function setOuterPaper(spec) {
   const paper = `${fnv1a(pdf)}-${Math.round(st.mtimeMs)}-${st.size}`;
   const dir = path.join(engine.workDir, 'outer-paper', paper);
   mkdirSync(dir, { recursive: true });
-  outerPaper = { key: `${paper}-${before}-${afterFrom}`, pdf, before, afterFrom, pages, dir };
+  // The chapter between them is in the source from this revision on: the host
+  // names the paper right after the edit that made the chapter live.
+  const srcRev = engine.srcRev + (editStream?.scheduled ? 1 : 0);
+  const chapter = typeof spec.chapter === 'string' ? spec.chapter : null;
+  outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
   return outerPaper;
 }
 async function outerPageSvg(sheet) {
   const paper = outerPaper;
-  if (!paper || !Number.isInteger(sheet) || sheet < 1 || sheet > paper.pages ||
-      (sheet > paper.before && sheet < paper.afterFrom)) return null;
+  // (the chapter's own sheets too: they stand in for its pages until those exist)
+  if (!paper || !Number.isInteger(sheet) || sheet < 1 || sheet > paper.pages) return null;
   // (a folder an engine before page-picture.js filled has `${sheet}.svg`, without the sizes)
   const file = path.join(paper.dir, `sheet-${sheet}.svg`);
   if (existsSync(file)) return file;
@@ -3516,7 +3520,8 @@ const server = http.createServer(async (req, res) => {
         rev: engine.rev,
         srcRev: engine.srcRev,
         documentEpoch,
-        outer: outerPaper && { key: outerPaper.key, before: outerPaper.before, afterFrom: outerPaper.afterFrom, pages: outerPaper.pages },
+        outer: outerPaper && { key: outerPaper.key, paper: outerPaper.paper, before: outerPaper.before, afterFrom: outerPaper.afterFrom,
+          pages: outerPaper.pages, srcRev: outerPaper.srcRev, chapter: outerPaper.chapter },
         unchangedInputEvents: engine.unchangedInputEvents,
         diffStats: engine.diffStats ?? null,
         // preamble edits served without a reboot (tex64-internal #93)
@@ -4397,7 +4402,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname.startsWith('/outer/')) {
       const sheet = Number(url.pathname.slice('/outer/'.length).replace(/\.svg$/, ''));
-      const file = url.searchParams.get('k') === outerPaper?.key ? await outerPageSvg(sheet).catch(() => null) : null;
+      const file = [outerPaper?.key, outerPaper?.paper].includes(url.searchParams.get('k')) ? await outerPageSvg(sheet).catch(() => null) : null;
       if (!file) {
         res.writeHead(404, { 'Cache-Control': 'no-store' });
         return res.end('no outer page');

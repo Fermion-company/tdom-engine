@@ -1,0 +1,149 @@
+// The host makes another chapter of a long document live (app.js
+// syncChapterMove): the sheet in view stays in view, and until a page of the
+// new chapter is ready the Build's picture of its sheet stands there, never
+// the chapter the reader left. The viewer's own code runs; only layout is faked.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const app = readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+const SECTION = app.slice(app.indexOf('// ---- outer paper'), app.indexOf("const statusEl = document.getElementById('status')"));
+const HEIGHT = 800;
+
+class Element {
+  constructor() { Object.assign(this, { children: [], dataset: {}, style: {}, classes: new Set(), parentNode: null }); }
+  set className(value) { this.classes = new Set(String(value).split(' ').filter(Boolean)); }
+  get classList() {
+    const { classes } = this;
+    return { contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c),
+      toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) };
+  }
+  get childElementCount() { return this.children.length; }
+  get firstElementChild() { return this.children[0] ?? null; }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  get previousSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) - 1] ?? null; }
+  get isConnected() { return this.parentNode !== null; }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((e) => e !== this); this.parentNode = null; }
+  append(...items) { for (const item of items) this.insertBefore(item, null); }
+  appendChild(item) { this.append(item); }
+  insertBefore(item, next) {
+    item.remove();
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, item);
+    item.parentNode = this;
+  }
+  replaceChildren(...items) { for (const child of [...this.children]) child.remove(); this.append(...items); }
+  addEventListener(type, listener) { this[`on${type}`] = listener; }
+}
+
+function viewer() {
+  const pagesEl = Object.assign(new Element(), { scrollTop: 0, clientHeight: HEIGHT });
+  // the sheets top to bottom: a run adds no box, a hidden page takes no room
+  const sheets = () => pagesEl.children.flatMap((e) => (e.classes.has('outer-run') ? e.children : [e]))
+    .filter((e) => !e.classes.has('chapter-gone'));
+  pagesEl.getBoundingClientRect = () => ({ top: 0, bottom: HEIGHT, height: HEIGHT });
+  Element.prototype.getBoundingClientRect = function box() {
+    const at = sheets().indexOf(this);
+    const top = at * HEIGHT - pagesEl.scrollTop;
+    return at < 0 ? { top: 0, bottom: 0, height: 0 } : { top, bottom: top + HEIGHT, height: HEIGHT };
+  };
+  pagesEl.querySelector = () => [...state.pageDivs.values()][0] ?? null;
+  const state = {
+    document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
+    provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false,
+  };
+  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => syncChapterMove(); this.moving = () => chapterMove !== null;`, state);
+  const settle = () => { state.moved(); };
+  // what the reader sees: a page's own text, or the Build's sheet
+  const face = (div) => (div.classes.has('outer-page') ? `Build ${div.dataset.sheet}`
+    : div.chapterCover ? `Build ${div.chapterCover.dataset.sheet}` : div.text);
+  return {
+    pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving,
+    lists(rev, count) {
+      state.appliedSrcRev = rev;
+      state.provisionalDisplayLists = new Map(Array.from({ length: count }, (_, i) => [i + 1, {}]));
+      for (const [n, div] of state.pageDivs) if (n > count) { div.remove(); state.pageDivs.delete(n); }
+      for (let n = 1; n <= count; n++) if (!state.pageDivs.has(n)) this.page(n);
+      settle();
+    },
+    page(n, text = null, rev = null) {
+      let div = state.pageDivs.get(n);
+      if (!div) {
+        div = new Element();
+        state.pageDivs.set(n, div);
+        pagesEl.insertBefore(div, pagesEl.children.at(-1)); // (before the sheets after the chapter)
+      }
+      div.classList.toggle('awaiting-canonical', text === null);
+      Object.assign(div, { text });
+      if (rev !== null) div.dataset.provRev = String(rev);
+      settle();
+    },
+    scrollTo(text) {
+      const at = sheets().findIndex((e) => face(e) === text);
+      assert.ok(at >= 0, `${text} is on the paper`);
+      pagesEl.scrollTop = at * HEIGHT;
+      pagesEl.onscroll();
+    },
+    shows: () => face(sheets()[Math.round(pagesEl.scrollTop / HEIGHT)]),
+  };
+}
+
+const paper = (chapter, before, afterFrom, srcRev, build = 'k') =>
+  ({ key: `${build}-${before}-${afterFrom}`, paper: build, chapter, before, afterFrom, pages: 60, srcRev });
+const open = () => {
+  const v = viewer();
+  v.outer(paper('a.tex', 20, 40, 1));
+  v.lists(1, 19);
+  for (let n = 1; n <= 19; n++) v.page(n, `a${n}`, 1);
+  return v;
+};
+
+test('the sheet of another chapter the reader is on stays in view through the move', () => {
+  const v = open();
+  v.scrollTo('Build 50');
+  v.outer(paper('c.tex', 44, 60, 2)); // sheets 45-59, more than the pages there were before
+  assert.equal(v.shows(), 'Build 50');
+  v.lists(2, 15);
+  assert.equal(v.shows(), 'Build 50');
+  v.page(6, 'c6', 2);
+  assert.equal(v.shows(), 'c6');
+  for (let n = 1; n <= 15; n++) v.page(n, `c${n}`, 2);
+  assert.equal(v.moving(), false);
+  assert.equal(v.shows(), 'c6');
+});
+
+test('from a page of the old chapter the reader comes to the first sheet of the new one, not to the cover', () => {
+  const v = open();
+  v.scrollTo('a7');
+  v.outer(paper('b.tex', 4, 7, 2));
+  assert.equal(v.shows(), 'Build 5');
+  v.lists(2, 3); // a page more than the Build had
+  assert.equal(v.shows(), 'Build 5');
+  v.page(1, 'b1', 2);
+  assert.equal(v.shows(), 'b1');
+});
+
+test('the reader may scroll on while the new chapter is on its way', () => {
+  const v = open();
+  v.scrollTo('Build 50');
+  v.outer(paper('c.tex', 44, 60, 2));
+  v.scrollTo('Build 55');
+  v.lists(2, 15);
+  assert.equal(v.shows(), 'Build 55');
+});
+
+test('a new Build of the same chapter moves nothing and covers nothing', () => {
+  const v = open();
+  v.scrollTo('a7');
+  v.outer(paper('a.tex', 23, 43, 1, 'later'));
+  assert.equal(v.moving(), false);
+  assert.equal(v.shows(), 'a7');
+});
+
+test('a host that names no chapter: another range of the same Build is another chapter', () => {
+  const v = open();
+  v.scrollTo('a7');
+  v.outer({ ...paper(null, 4, 7, 2) });
+  assert.equal(v.shows(), 'Build 5');
+});
