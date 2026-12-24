@@ -25,7 +25,7 @@ function viewer(t) {
     navigator: { deviceMemory: 1 }, window: { parent: { postMessage() {} } }, embedActivationId: 'live',
     embeddedViewport() {}, cancelDirectOpenings() {}, cancelObsoleteOpaqueBatches() {},
     deferredDirectPresentationCommits: new Set(), directEditRevisits: [], shipGlyphCache: new Map(),
-    statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, endChapterMove() {}, syncEditorHighlight() {},
+    statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, outerPaper: null, endChapterMove() {}, syncEditorHighlight() {},
     syncCanonical() { synced.push(v.appliedSrcRev); }, renderInspector(r) { reports.push(r.rev); },
     setMode(mode) { v.mode = mode; }, rememberOutlines() {},
     EventSource: class { constructor() { v.stream = this; } close() {} },
@@ -53,6 +53,16 @@ function viewer(t) {
   return v;
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a document is placed in the outer paper named before it once its pages are in', async t => {
+  const v = viewer(t);
+  const placed = [];
+  v.outerPaper = { key: 'k', srcRev: 3 };
+  v.applyOuterPaper = paper => placed.push([paper.key, v.appliedSrcRev, v.provisionalDisplayLists.size]);
+  v.reads[0].answer(doc({}));
+  await settle();
+  assert.deepEqual(placed, [['k', 2, 1]]);
+});
 
 test('one reset read replays the uncovered reports and lists in order before readiness', async t => {
   const v = viewer(t);

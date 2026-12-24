@@ -49,6 +49,7 @@ function viewer(extra = {}) {
     return at < 0 ? { top: 0, bottom: 0, height: 0 } : { top, bottom: top + HEIGHT, height: HEIGHT };
   };
   pagesEl.querySelector = () => [...state.pageDivs.values()][0] ?? null;
+  pagesEl.querySelectorAll = () => sheets().filter((e) => e.classes.has('outer-page'));
   const state = {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
     provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
@@ -197,6 +198,22 @@ test('a document opened on the chapter before: the Build stands for the one the 
   v.scrollTo('Build 34'); // (the host's handoff)
   v.lists(2, 19);
   assert.equal(v.shows(), 'Build 34');
+  v.page(14, 'b14', 2);
+  assert.equal(v.shows(), 'b14');
+});
+
+test('the same when the host\'s paper is known before the document is', () => {
+  const v = viewer();
+  v.outer(paper('b.tex', 20, 40, 2));
+  v.lists(1, 2);
+  v.page(1, 's1', 1);
+  v.page(2, 's2', 1);
+  assert.equal(v.moving(), false);
+  v.outer(paper('b.tex', 20, 40, 2)); // (adoptDoc, once its pages are in)
+  assert.ok(v.moving());
+  assert.equal(v.on(1), 'Build 21');
+  v.scrollTo('Build 34'); // (the host's handoff)
+  v.lists(2, 19);
   v.page(14, 'b14', 2);
   assert.equal(v.shows(), 'b14');
 });

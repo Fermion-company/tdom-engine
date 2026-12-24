@@ -1099,6 +1099,8 @@ function adoptDoc(doc, replayingUpdate = false) {
   if (mode === 'structured' && canonical && canonical.rev < appliedSrcRev) {
     for (const dl of doc.pages) pageDirtyRev.set(dl.page, appliedSrcRev);
   }
+  // (a paper named before this document came may be of a later chapter)
+  if (outerPaper) applyOuterPaper(outerPaper);
 }
 
 // ---------------------------------------------------------------- pages
@@ -12528,7 +12530,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // unless the page at the centre is there already: the picture beside it
       // is what the host's paper shows of that sheet too)
       const centred = required.some(([, page]) => !page.chapterCover && holdsCentre(page));
-      return required.every(([, page]) => centred && page.chapterCover ? outerSheetDecoded(page.chapterCover)
+      return required.every(([, page]) => page.chapterCover ? centred && outerSheetDecoded(page.chapterCover)
         : !page.classList.contains('awaiting-canonical') &&
         !awaitsRetainedFurniture(page) &&
         Boolean(page.querySelector('svg') ||
@@ -12540,7 +12542,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!required.length && !outer.length) return true;
       if (!outer.every(outerSheetDecoded)) return true;
       return required.some(([n, page]) => {
-        if (provisionalRemovedPages.has(n)) return true;
+        if (provisionalRemovedPages.has(n) || page.chapterCover) return true;
         const dirtyRev = pageDirtyRev.get(n) ?? 0;
         if (page.classList.contains('is-final')) {
           const image = page.querySelector('img.canon');
