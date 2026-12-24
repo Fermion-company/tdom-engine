@@ -806,6 +806,7 @@ function setOuterPaper(spec) {
   const srcRev = Math.max(engine.srcRev, (editStream?.takenAt ?? -1) + 1) + (editStream?.scheduled ? 1 : 0);
   const chapter = typeof spec.chapter === 'string' ? spec.chapter : null;
   outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
+  engine.canonical.noteWindow(chapter, srcRev);
   return outerPaper;
 }
 async function outerPageSvg(sheet) {

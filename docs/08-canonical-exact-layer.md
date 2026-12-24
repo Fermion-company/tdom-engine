@@ -87,6 +87,12 @@ pass ループの fixpoint 判定は `canon.*` しか見ないので、子 aux �
 判定する（到達境界は pin され、次の warm はそこから再開する）。/open の resident 起動そのものは中断しない
 （設計案は issue #52 の引き継ぎ §4A）。
 
+### 8.2c' 章の窓の aux と索引
+
+長い本では、host が編集中の章だけを残した source を渡し、`POST /outer` でその章の名前を伝える。`setOuterPaper()` は章と、その章が入る最初の revision を `noteWindow()` に渡す。章が替わると aux 系はまるごと別物になり、前の章の aux から始めた compile は 2 pass 以上かかる。着地した compile の aux 系は章ごとに持ち（`windowAux`、最大 `MAX_WINDOW_AUX` 章）、戻ってきた章は自分の aux から始める。その compile が失敗したら、ほかの種と同じく種なしで 1 回やり直す。
+
+`#runIndexTools()` は `.idx` が変わるたびに makeindex を走らせるが、追加 pass を求めるのは文書がその `.ind` を読むとき（recorder の INPUT にある）と、`.ind` がまだ無かったときだけにする。章の窓は索引項目を書くが索引を刷らないので、章を移るたびに 1 pass 余分に回っていた。
+
 ### 8.2d pass 間の譲り渡し
 
 `#drain` が起動した scheduled compile は、各 LuaLaTeX pass の正常終了時に「より新しい rev の pending job

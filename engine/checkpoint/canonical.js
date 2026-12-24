@@ -224,6 +224,9 @@ export async function writeSyncTeXWithoutForms(synctexFile, target) {
   return true;
 }
 const MAX_PASSES = 3;
+const AUX_FILES = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
+// chapters whose aux family is kept while another one is live (a few KB each)
+const MAX_WINDOW_AUX = 64;
 const SVG_CACHE_MAX = 400; // pages kept as SVG strings (LRU)
 // Keep the latest result plus three predecessors. A browser may still be
 // presenting generation N while generation N+1 is compiling/loading; those
@@ -405,6 +408,9 @@ export class CanonicalRenderer {
     this.onResult = null; // callback({...info}) after every compile attempt
     this.projectSeedKey = null; // docDir + main file of the open document (restoreProjectSeeds)
     this.projectSeedsPlaced = false; // the next compile starts from kept aux (retried without on failure)
+    this.windows = []; // the chapter the host keeps live, from a revision on: { chapter, rev } (noteWindow)
+    this.windowAux = new Map(); // chapter -> the aux family its last compile ended with
+    this.auxWindow = null; // the chapter whose aux family is in the work directory
     this.disposed = false;
     this.resetting = false;
     this._texts = null;
@@ -1252,6 +1258,47 @@ export class CanonicalRenderer {
       }
       return false;
     }
+  }
+
+  /** From revision `rev` on the source is the long document with only `chapter` in it (server.js setOuterPaper). */
+  noteWindow(chapter, rev) {
+    if ((this.windows.at(-1)?.chapter ?? null) === (chapter ?? null)) return;
+    this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev }];
+  }
+
+  #windowOf(rev) {
+    return this.windows.findLast((window) => window.rev <= rev)?.chapter ?? null;
+  }
+
+  // Another chapter has another aux family: started from the one of the
+  // chapter before it, its compile runs twice at least. A chapter the reader
+  // comes back to starts from its own.
+  #placeWindowSeed(job) {
+    const chapter = this.#windowOf(job.rev);
+    if (chapter === this.auxWindow) return false;
+    this.auxWindow = chapter;
+    const kept = chapter !== null ? this.windowAux.get(chapter) : null;
+    if (!kept) return false;
+    try {
+      for (const name of AUX_FILES) {
+        const text = kept.files[path.extname(name).slice(1)];
+        if (text === undefined) rmSync(path.join(this.workDir, name), { force: true });
+        else writeFileSync(path.join(this.workDir, name), text, 'utf8');
+      }
+      for (const [name, text] of Object.entries(kept.included)) writeFileSync(path.join(this.workDir, name), text, 'utf8');
+      return true;
+    } catch {
+      return false; // the compile settles what is there
+    }
+  }
+
+  #keepWindowSeed(generation) {
+    const chapter = this.#windowOf(generation.rev);
+    this.auxWindow = chapter;
+    if (chapter === null) return;
+    this.windowAux.delete(chapter);
+    this.windowAux.set(chapter, { files: generation.seedFiles, included: generation.includedAux });
+    if (this.windowAux.size > MAX_WINDOW_AUX) this.windowAux.delete(this.windowAux.keys().next().value);
   }
 
   #placePaginationSeed(job) {
@@ -2186,7 +2233,7 @@ export class CanonicalRenderer {
     // once more from nothing, which is exactly the unseeded behaviour. The
     // failed run already removed its mutable aux files.
     const projectSeeded = this.projectSeedsPlaced === true;
-    const seeded = this.#placePaginationSeed(job) || this.#placeOutputSeed(job) || projectSeeded;
+    const seeded = this.#placeWindowSeed(job) || this.#placePaginationSeed(job) || this.#placeOutputSeed(job) || projectSeeded;
     this.projectSeedsPlaced = false;
     try {
       return await this.#compileOnce(job);
@@ -2210,7 +2257,7 @@ export class CanonicalRenderer {
     const srcHash = this.#sourceHash(source, inputEpoch);
     const tex = path.join(this.workDir, 'canon.tex');
     writeFileSync(tex, source.replace(/\r\n?/g, '\n'), 'utf8');
-    const auxFiles = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
+    const auxFiles = AUX_FILES;
     const auxState = () =>
       auxFiles
         .map((f) => {
@@ -2340,6 +2387,7 @@ export class CanonicalRenderer {
     this.#registerGeneration(generation, { promote: !obsolete });
     this.#captureSyncSources(generation, source, compileStartedAt);
     if (!obsolete) this.#persistProjectSeeds(generation, source);
+    this.#keepWindowSeed(generation);
     // Keep PDF import/open off the typing path. This intentionally does not
     // await: canonical pixels are already committed and the index is merely
     // an optional fast-proof accelerator.
@@ -2373,7 +2421,9 @@ export class CanonicalRenderer {
    * Bibliographies do not need this; the server materializes canon.bbl from
    * the project's .bib files before compiling. makeindex runs only when an
    * .idx changed since it last ran, so an edit that touches no index entry
-   * costs nothing. Returns whether any .ind changed (one more pass). */
+   * costs nothing. Returns whether an .ind the document reads changed (one
+   * more pass): a long document's live chapter writes index entries and
+   * prints no index. One that was not there yet may have been asked for. */
   async #runIndexTools(background) {
     let files = null;
     try { files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir); } catch { /* no recorder */ }
@@ -2408,7 +2458,8 @@ export class CanonicalRenderer {
         // missing index, exactly as a latexmk run would.
       }
       this.indexToolKeys.set(ind, key);
-      if (readText(ind) !== before) changed = true;
+      const read = before === null || [...files.inputs].some((file) => path.basename(file) === path.basename(ind));
+      if (read && readText(ind) !== before) changed = true;
     }
     return changed;
   }
@@ -3692,6 +3743,9 @@ export class CanonicalRenderer {
       this.realInputOverlayDir = this.overlayDir && existingRealpath(this.overlayDir);
       this.projectSeedKey = null;
       this.projectSeedsPlaced = false;
+      this.windows = [];
+      this.windowAux.clear();
+      this.auxWindow = null;
       this.#clearGenerations();
       this.lastError = null;
       this.failedBehindRev = null;

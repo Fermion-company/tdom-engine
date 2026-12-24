@@ -2005,6 +2005,32 @@ test('open starts the canonical baseline beside the resident boot and compiles i
   }
 });
 
+test('a chapter window: an index nobody prints costs no pass, and a chapter come back to settles at once', opts, async () => {
+  const work = `${WORK}-window`;
+  rmSync(work, { recursive: true, force: true });
+  const chapter = (name, more = '') => ['\\documentclass{article}', '\\usepackage{makeidx}', '\\makeindex', '\\begin{document}',
+    `\\section{${name}}\\label{sec:${name}}See \\ref{sec:${name}}.\\index{${name}}${more}`, '\\end{document}', ''].join('\n');
+  const c = new CanonicalRenderer({ workDir: work, debounceMs: 0 });
+  try {
+    await c.ensure(chapter('one'), 1);
+    c.noteWindow('one.tex', 1);
+    assert.equal((await c.ensure(chapter('one', ' Typed.'), 2)).passes, 1);
+    c.noteWindow('two.tex', 3);
+    const two = await c.ensure(chapter('two'), 3);
+    assert.equal(two.passes, 2, 'its own labels, and no third pass for the index');
+    assert.match(two.seedFiles.ind, /two/, 'the index is still made');
+    c.noteWindow('one.tex', 4);
+    const back = await c.ensure(chapter('one', ' Typed again.'), 4);
+    assert.equal(back.passes, 1);
+    assert.match(back.seedFiles.aux, /sec:one/);
+    c.noteWindow('one.tex', 5); // (every status of the host names it)
+    assert.equal(c.windows.length, 3);
+  } finally {
+    await c.dispose?.();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test('canonical runs makeindex between passes, as the Build does (tex64-internal #68)', opts, async () => {
   const work = `${WORK}-index`;
   rmSync(work, { recursive: true, force: true });
