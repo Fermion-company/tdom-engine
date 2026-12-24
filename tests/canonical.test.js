@@ -410,6 +410,41 @@ test('a revision whose replay wrote other page numbers starts its paper at once,
   }
 });
 
+test('authority pacing: passes that settled the aux family are not charged to the next edit twice', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 500_000 });
+  const c = new CanonicalRenderer({ workDir: WORK + '-pass-pacing' });
+  t.after(() => c.dispose());
+  c.lastEndAt = Date.now();
+  c.maxStaleMs = 0;
+  c.authorityStaleSince = 0;
+  const pause = (last) => { c.last = { id: 1, rev: 1, ...last }; return c.delayFor({ rev: 2 }); };
+  assert.equal(pause({ ms: 12_000, passes: 1, settledPassMs: 12_000 }), 24_000, 'one pass: twice its cost, as before');
+  assert.equal(pause({ ms: 25_000, passes: 2, settledPassMs: 12_000 }), 25_000);
+  assert.equal(pause({ ms: 37_000, passes: 3, settledPassMs: 12_000 }), 37_000, 'never less than the compile itself');
+  assert.equal(pause({ ms: 20_000, passes: 2, settledPassMs: 15_000 }), 30_000);
+  assert.equal(pause({ ms: 12_000, passes: 2 }), 24_000, 'an adopted Build says only what it took in all');
+});
+
+test('what was typed during the first compile follows it without a cost cooldown', opts, async () => {
+  const c = new CanonicalRenderer({ workDir: WORK + '-opening-typed', debounceMs: 0 });
+  c.cooldownFactor = 1000;
+  try {
+    c.schedule(DOC1, 1);
+    await untilRunning(c);
+    c.schedule(DOC1.replace('Page one canonical test.', 'Page one typed while it opened.'), 2);
+    const typedAt = Date.now();
+    const deadline = typedAt + 30_000;
+    while (c.last?.rev !== 2) {
+      assert.ok(Date.now() < deadline, 'the paper of what was typed must follow');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    c.schedule(DOC1.replace('Page one canonical test.', 'Page one typed later.'), 3);
+    assert.ok(c.info().scheduledInMs >= 100_000, `later edits are paced by cost (${c.info().scheduledInMs} ms)`);
+  } finally {
+    c.dispose();
+  }
+});
+
 test('authority staleness: idle, deadline and cooldown use independent clocks', (t) => {
   t.mock.method(CanonicalRenderer.prototype, 'prepareSyncTeXHelper', async () => false);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
@@ -623,7 +658,7 @@ test('a failure the edits have moved past does not hold the next compile behind 
   try {
     await c.ensure(DOC1, 1);
     // a long document's compile: its cost cooldown is far longer than any pause
-    c.last.ms = 60_000;
+    c.last.ms = c.last.settledPassMs = 60_000;
     c.cooldownFactor = 2;
     const broken = DOC1.replace('Page two.', '\\clearpa Page two.');
     c.schedule(broken, 2);
@@ -642,7 +677,7 @@ test('a failure the edits have moved past does not hold the next compile behind 
     // a landed compile gives the waiver back
     await c.settle();
     assert.equal(c.info().rev, 5);
-    c.last.ms = 60_000;
+    c.last.ms = c.last.settledPassMs = 60_000;
     c.schedule(broken, 6);
     await c.settle();
     c.schedule(DOC1, 7);
@@ -674,7 +709,7 @@ test('a failure the edits have moved past does not hold the next compile behind 
     await c.ensure(DOC1.replace('Page two.', 'Page two, exported.'), 14);
     assert.equal(c.info().rev, 14);
     assert.equal(c.failedBehindRev, null, 'the exported generation is past the failure');
-    c.last.ms = 60_000;
+    c.last.ms = c.last.settledPassMs = 60_000;
     c.schedule(DOC1.replace('Page two.', 'Page two, after the export.'), 15);
     assert.ok(c.info().scheduledInMs >= 100_000, `the next edit keeps its cost cooldown (${c.info().scheduledInMs} ms)`);
     c.failureWaiverUsed = true;
@@ -1661,8 +1696,9 @@ test('authority staleness: an overdue compile lands and paces edits received dur
     assert.equal(c.authorityStaleSince, firstPendingAt, 'landing retains the oldest still-uncompiled edit');
     assert.equal(c.pendingJob.rev, 4);
     assert.equal(c.pendingJob.staleSince, firstPendingAt, 'replacement did not restart the next deadline');
-    const cooldown = Math.min(c.last.ms * c.cooldownFactor, c.cooldownCapMs);
-    assert.ok(c.timerDueAt >= c.lastEndAt + cooldown, 'the pending timer uses the just-finished compile cost');
+    assert.ok(c.last.settledPassMs > 0 && c.last.settledPassMs < c.last.ms, 'the last pass alone is known too');
+    const cooldown = Math.max(c.last.settledPassMs * c.cooldownFactor, c.last.ms);
+    assert.ok(c.timerDueAt >= c.lastEndAt + cooldown - 1, 'the pending timer uses the just-finished compile cost');
     await c.settle();
     assert.equal(c.last.rev, 4);
     assert.equal(c.authorityStaleSince, null, 'current canonical paper clears the stale clock');

@@ -346,6 +346,8 @@ export class CanonicalRenderer {
     // which compiles the typed text itself (tex64-internal #152). The first
     // pending job behind such an open starts within openingCatchupMs of its
     // first reservation, once. Every other gate of #drain still applies.
+    // The first compile of a document opened here leaves the same allowance
+    // to what was typed while it ran (#drain).
     this.openingCatchup = null; // {baselineId, inputEpoch, since}
     this.openingCatchupSpent = null; // the generation whose allowance was used
     this.openingCatchupMs = Number(process.env.TDOM_CANON_OPEN_CATCHUP ?? 5000);
@@ -1926,7 +1928,7 @@ export class CanonicalRenderer {
     const stale = this.#authorityStaleIn();
     if (!this.last?.ms) return Math.max(0, Math.min(this.debounceMs - elapsed, stale)); // fast first baseline
     if (failedBehind) return Math.max(0, Math.min(this.idleMs - elapsed, stale));
-    const cooldown = Math.min(this.typesetEstimateMs() * this.cooldownFactor, this.cooldownCapMs);
+    const cooldown = Math.min(this.#authorityCooldownMs(), this.cooldownCapMs);
     const wait = Math.max(0, Math.min(this.idleMs - elapsed, stale), cooldown - since);
     // (what was typed while the document opened onto its last Build)
     const opening = this.#openingCatchupFor(job);
@@ -2160,6 +2162,12 @@ export class CanonicalRenderer {
           inputEpoch: this.pendingJob.inputEpoch,
           source: this.pendingJob.source,
         };
+        // What was typed while the document opened has waited through its
+        // first compile already: the paper of it follows within
+        // openingCatchupMs of the typing, not a cost cooldown later.
+        if (this.openingCatchupMs >= 0 && this.pendingJob.inputEpoch === this.inputEpoch) {
+          this.openingCatchup = { baselineId: this.last.id, inputEpoch: this.inputEpoch, since: this.pendingJob.scheduledAt };
+        }
       }
       // A timer armed during the compile used the previous compile's cost
       // and end time. Rebase ordinary authority work onto the new cooldown.
@@ -2215,6 +2223,7 @@ export class CanonicalRenderer {
         .join(',');
     const startedAt = Date.now();
     let passes = 0;
+    let awakeAtLastPass = awakeAtStart;
     let log = '';
     let furnitureMs = 0;
     // (whether this compile says which pages carried paint added at shipout: ship-paint.lua)
@@ -2228,6 +2237,7 @@ export class CanonicalRenderer {
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
+      awakeAtLastPass = this.awakeNow();
       log = await this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch);
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
@@ -2304,6 +2314,8 @@ export class CanonicalRenderer {
       // one is not cost: counted in, it held the next exact paper back by up
       // to the cooldown cap.
       ms: Math.round(this.awakeNow() - awakeAtStart),
+      // (what it would have cost with the aux family it ended with)
+      settledPassMs: Math.round(this.awakeNow() - awakeAtLastPass),
       furnitureMs,
       readers: 0,
       retired: false,
@@ -2462,6 +2474,17 @@ export class CanonicalRenderer {
       throw new Error(texErrorFrom(out) || String(err.message || err));
     }
     return out;
+  }
+
+  // Passes that only settled the aux family are not what the next edit costs:
+  // a chapter opened without kept aux took three (37 s), its next keystroke
+  // needs one, and the paper of what was typed meanwhile came 80 s after the
+  // first. Whatever the passes were, the pause is never shorter than the
+  // compile before it: half duty at most, as for a display compile.
+  #authorityCooldownMs() {
+    const cost = this.typesetEstimateMs();
+    const pass = this.last?.passes > 1 ? Math.min(cost, this.last.settledPassMs ?? cost) : cost;
+    return Math.max(pass * this.cooldownFactor, Math.min(cost, cost * this.cooldownFactor));
   }
 
   typesetEstimateMs() {
