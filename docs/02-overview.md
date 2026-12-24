@@ -64,7 +64,7 @@ canonical は aux fixed point を最大 3 pass で追う。`GET /pdf` は checkp
 | page-level の正規版待ち | 本文で `shipout/background`・`shipout/foreground` に足す描画 | 呼び出しを TeX が読むページから後ろだけ、その版の正規の紙面が届くまで確定表示にしない。見せるだけのコードは待たせない（docs/10 §10.2b） |
 | block-level rescue | `multicols`、`paracol`、`longtable`、`landscape`、`mdframed`、`framed`、`shaded`、breakable `tcolorbox`（それを開く命令も）、`\includepdf` | 該当 block を構造化せず exact chunk として扱う |
 
-tabularray の `longtblr`・`longtabs` は、TeX が本文の中で組んだ box がページに収まらないときだけ block-level rescue になる（docs/06 §6.4）。
+tabularray の `longtblr`・`longtabs` は、TeX が本文の中で組んだ box がページに収まらないときだけ block-level rescue になる。isolated compile が本文と同じに組めると示せない表は、chain の中でページの残りを渡して TeX に分割させる（docs/06 §6.4）。
 
 `pdfpages` の読み込み自体は document-level unsafe ではない。実際に `\includepdf` が現れる block は block-level rescue の対象になる。
 

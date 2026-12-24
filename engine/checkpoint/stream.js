@@ -139,6 +139,9 @@ export function buildStream(block, chunks) {
       // LaTeX's \@specialoutput ran here for a \marginpar (daemon.lua
       // tdom_absorb_output): \vsize is \@colroom again from this point
       stream.push({ t: 'sout' });
+    } else if (it.k === 'tb') {
+      // a part of a tabularray long table: the builder notes its room here
+      stream.push({ t: 'tb', bid: block.id, n: it.n, s: it.s });
     } else if (it.k === 'ev') {
       // page-style event marker: invisible, but its page decides when the
       // event (pagenumbering/style/marks) takes effect. The payload kind

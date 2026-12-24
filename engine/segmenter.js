@@ -632,6 +632,7 @@ export function diffBlocks(oldBlocks, segs, nextId) {
           contextSplit: ob.contextRescue != null || ob.contextSplit === true,
           pageOffset: ob.pageOffset,
           pageTop: ob.pageTop,
+          tableRooms: ob.tableRooms,
           fidelity: ob.fidelity,
           needsRender: ob.needsRender,
           gfx: ob.gfx,

@@ -1812,6 +1812,12 @@ local function extract_items(head, parentBox)
         items[#items + 1] = { k = 'eject', v = tonumber(pen) or -10000 }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:sout:') then
         items[#items + 1] = { k = 'sout', v = tonumber(n.data:match('^tdom:sout:(%-?%d+)')) or -10002 }
+      elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:tb:') then
+        -- a part of a tabularray long table begins here (tdom_table_open)
+        local t, part, top, room, lo, hi = n.data:match('^tdom:tb:(%d+):(%d+):(%d):(%-?%d*):(%-?%d*):(%-?%d*)$')
+        local function at(sp) return sp ~= '' and bp(tonumber(sp)) or nil end
+        items[#items + 1] = { k = 'tb', n = tonumber(t), s = tonumber(part), top = top == '1' and 1 or nil,
+          r = at(room), lo = at(lo), hi = at(hi) }
       elseif SPECIAL_SUB and n.subtype == SPECIAL_SUB and n.data and n.data:match('^tdom:fb:') then
         local below, above = n.data:match('^tdom:fb:(%d):(%d)')
         items[#items + 1] = { k = 'fb', below = tonumber(below) or 0, above = tonumber(above) or 0 }
@@ -2107,6 +2113,146 @@ end
 local absorb_fires = 0
 function tdom_absorb_reset()
   absorb_fires = 0
+end
+
+-- tabularray breaks a long table itself: it asks \pagegoal and \pagetotal how
+-- much of the page is left and ends the part with \newpage. On the dormant
+-- page \pagegoal is \maxdimen, so every table was one box, taller than the
+-- page or not. In a JOB or RENDER the driver reads \pagegoal through
+-- tdom_table_goal while such a table is built (tex-templates.js): the room the
+-- page builder gave each part of the table on the last pass, which the block's
+-- job carries (job-body.js), or no end where nothing is known yet.
+--
+-- Each part leaves a marker `tdom:tb:<table>:<part>:<top>:<room>:<lo>:<hi>`
+-- (sp): the room it was set for, and the rooms from `lo` up to `hi` for which
+-- tabularray breaks at the same row. The page builder reports the room it has
+-- there; outside those limits the table is set again (rescue-offsets.js).
+-- (\pagetotal and its kin come from TeX: after `tex.pagetotal = 0`, which
+-- reseed_page runs, `tex.pagetotal` reads that 0 and no longer TeX's value.)
+do
+  local NO_END = 1000000000
+  local rooms, count, st = {}, 0, nil
+
+  function tdom_tables_reset()
+    rooms, count, st = {}, 0, nil
+  end
+
+  -- { table, part, room, 1 when nothing stands above it on its page, shrink }
+  function tdom_table_rooms(list)
+    for _, r in ipairs(list) do
+      rooms[r[1]] = rooms[r[1]] or {}
+      rooms[r[1]][r[2]] = { room = r[3], top = r[4] == 1, shrink = r[5] }
+    end
+  end
+
+  -- What the wrapper relies on: a tabularray that reads \pageshrink just
+  -- before it pushes a table that has no room for its first row.
+  function tdom_table_ready()
+    local body = token.get_macro('__tblr_build_long_table:n')
+    local ok = body and body:find('\\pageshrink', 1, true) and body:find('\\TblrNewPage', 1, true) and
+      pcall(function()
+        return tex.dimen['l__tblr_remain_height_dim'] + tex.dimen['l__tblr_next_rows_dim']
+      end)
+    tex.sprint(ok and '1' or '0')
+  end
+
+  local function plant()
+    local m = node.new('whatsit', SPECIAL_SUB)
+    local given = st.given
+    st.head = ('tdom:tb:%d:%d:%d:%s:'):format(st.table, st.part, st.top and 1 or 0, given and given.room or '')
+    m.data = st.head .. ':'
+    st.mark = m
+    if tex.nest.ptr > 0 then
+      local list = tex.nest[0]
+      node.insert_after(list.head, list.tail, m)
+      list.tail = m
+    else
+      node.write(m)
+    end
+  end
+
+  local function size(name)
+    local b = tex.box[name]
+    return b and b.height + b.depth or 0
+  end
+
+  -- The limits of the part that ends here: `left` is what it has left below
+  -- its last row, `next` the rows that did not fit (or the last ones set).
+  local function settle(how)
+    local left = tex.dimen['l__tblr_remain_height_dim']
+    local rows = tex.dimen['l__tblr_next_rows_dim']
+    local kind = st.first and 'first' or 'middle'
+    local around = size('l__tblr_table_' .. kind .. 'head_box') + size('l__tblr_table_' .. kind .. 'foot_box')
+    local lo, hi = '', ''
+    if how == 'end' then
+      lo = st.room - (left - around)
+    elseif around + rows <= left then
+      lo = st.room - (left - around - rows) -- (a break the author asked for)
+    else
+      hi = st.room + (around + rows - left)
+      if how ~= 'push' then lo = st.room - (left - around) end
+    end
+    st.mark.data = st.head .. lo .. ':' .. hi
+  end
+
+  function tdom_table_open(total, depth, shrink)
+    if not (JOB and JOB.tables) or tex.nest.ptr ~= 0 or tex.vsize < 1073741823 then
+      tex.sprint('0')
+      return
+    end
+    count = count + 1
+    local own = rooms[count] or {}
+    local given = own[0]
+    st = {
+      table = count, part = 0, own = own, given = given, top = given and given.top or false,
+      first = true, fires = absorb_fires, shrink = shrink,
+    }
+    local at = total + depth
+    st.room = given and given.room or NO_END - at
+    if not st.top then st.goal = at + st.room end
+    plant()
+    tex.sprint('1')
+  end
+
+  local function goal(total)
+    if st.pushed or absorb_fires ~= st.fires then
+      settle(st.pushed and 'push' or 'break')
+      if not st.pushed then st.first = false end
+      st.pushed, st.fires = false, absorb_fires
+      st.part = st.part + 1
+      st.given, st.top = st.own[st.part], false
+      st.room = st.given and st.given.room or tex.dimen.textheight
+      st.goal = total + st.room
+      plant()
+    elseif not st.goal then
+      -- the first question is whether the page is empty, the second how much
+      -- of it is left once the table's own first box stands on it
+      if not st.asked then
+        st.asked = true
+        return 1073741823
+      end
+      st.goal = total + st.room
+    end
+    return st.goal
+  end
+
+  function tdom_table_goal(total)
+    tex.sprint(goal(total) .. 'sp')
+  end
+
+  -- Read for the glue that pushes the whole table to the next page: it has to
+  -- overfill the page the block lands on, whose shrink is not on this one.
+  -- (The same length is taken back after the break: a point more is no error.)
+  function tdom_table_shrink(shrink)
+    local above = st.given and st.given.shrink or 0
+    st.pushed = true
+    tex.sprint(above + shrink - st.shrink + 65536 .. 'sp')
+  end
+
+  function tdom_table_close()
+    if st.goal then settle('end') end
+    st = nil
+  end
 end
 
 function tdom_absorb_output(boxnum)
@@ -3831,6 +3977,8 @@ function tdom_wait()
         blk_trail = {}
         pending_fmarks = {}
         tdom_absorb_reset()
+        tdom_tables_reset()
+        JOB.tables = true
         tdom_pos_queries_reset()
         RENDER_MODE = false
         if cmd == 'STEP' then
@@ -3878,7 +4026,8 @@ function tdom_wait()
       local pid = fork_for(request)
       if pid == 0 then
         drop_capture()
-        JOB = { id = request, ckpt = -1, body = body }
+        JOB = { id = request, ckpt = -1, body = body, tables = true }
+        tdom_tables_reset()
         blk_floats = {}
         pending_fmarks = {}
         RENDER_MODE = true

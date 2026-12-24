@@ -515,6 +515,20 @@ export function buildDriverSource({
   L.push('\\newbox\\TDOMabsorbbox');
   L.push('\\directlua{TDOM_ABSORBBOX=\\number\\TDOMabsorbbox}');
   L.push('\\output={\\global\\setbox\\TDOMabsorbbox=\\box255\\relax\\directlua{tdom_absorb_output(TDOM_ABSORBBOX)}}');
+  // tabularray's long tables are broken for the room the page builder gave
+  // them, not for the dormant page (daemon.lua tdom_table_open)
+  L.push('\\ifnum\\directlua{tdom_table_ready()}=1');
+  L.push('\\global\\let\\TDOMpagegoal\\pagegoal\\global\\let\\TDOMpageshrink\\pageshrink');
+  L.push('\\gdef\\TDOMtablegoal{\\dimexpr\\directlua{tdom_table_goal(\\number\\pagetotal)}\\relax}');
+  L.push('\\gdef\\TDOMtableshrink{\\dimexpr\\directlua{tdom_table_shrink(\\number\\TDOMpageshrink)}\\relax}');
+  L.push('\\global\\expandafter\\let\\expandafter\\TDOMlongtable\\csname __tblr_build_long_table:n\\endcsname');
+  L.push('\\protected\\long\\expandafter\\gdef\\csname __tblr_build_long_table:n\\endcsname#1{\\par');
+  L.push('\\ifnum\\directlua{tdom_table_open(\\number\\pagetotal,\\number\\pagedepth,\\number\\pageshrink)}=1 ');
+  L.push('\\let\\pagegoal\\TDOMtablegoal\\let\\pageshrink\\TDOMtableshrink\\TDOMlongtable{#1}\\directlua{tdom_table_close()}');
+  L.push('\\let\\pagegoal\\TDOMpagegoal\\let\\pageshrink\\TDOMpageshrink');
+  // (a table in a cell of another one is not on the page, nor asks the outer one's room)
+  L.push('\\else\\let\\pagegoal\\TDOMpagegoal\\let\\pageshrink\\TDOMpageshrink\\TDOMlongtable{#1}\\fi}');
+  L.push('\\fi');
   // a real box first: flips the page builder's internal page_contents
   // flag to box_there (unreachable from Lua); tdom_seed then swaps the
   // list for the marker dummy

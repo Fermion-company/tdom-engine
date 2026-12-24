@@ -21,17 +21,22 @@ const ROOM_RESCUES = 3;
 // (a table split in isolation that fits again goes back to TeX's own box;
 // one whose two states keep moving each other stops after a few changes)
 const CONTEXT_FLIPS = 3;
+// (a long table broken in the chain whose break moves what decides it, a
+// float above it or a footnote in it, is not set again without end)
+const TABLE_TRIES = 6;
 
 /**
  * The indices of the block's tabularray table boxes in TeX's galley, or null
- * when they cannot be told apart. On the \vsize=\maxdimen page tabularray
- * opens each long table as on an empty page: an empty \hbox{} and a kern of
- * -\topskip, then penalties, glue and empty boxes, then the table as one box.
+ * when they cannot be told apart. At the top of a page tabularray opens a
+ * long table with an empty \hbox{} and a kern of -\topskip, then penalties,
+ * glue and empty boxes, then the table as one box; the \vsize=\maxdimen page
+ * is such a page to a tabularray the engine does not tell the room it has
+ * (daemon.lua tdom_table_ready).
  * One such box for each table the block opens, or none is taken: the tallest
  * box of the block was a photograph after the table, and the table that
  * fitted was split in isolation without the body's \sisetup (tex64-internal
  * #148, Astra 23).
- * The engine's own markers (ev, tl) have no size and are looked through, as
+ * The engine's own markers (ev, tl, tb) have no size and are looked through, as
  * the page builder looks through them: under cleveref the caption's \label
  * sets the page counter and puts it back, two `ev` between the mark and the
  * table, and the table of a cell just typed in was never split (816bp in one
@@ -77,7 +82,7 @@ function tableBoxesBehind(items, tables, opening) {
     if (!taken) continue;
     let j = i + taken;
     while (j < items.length && (items[j].k === 'pen' || items[j].k === 'glue' || items[j].k === 'kern' ||
-      items[j].k === 'ev' || items[j].k === 'tl' || noHeight(items[j]))) j++;
+      items[j].k === 'ev' || items[j].k === 'tl' || items[j].k === 'tb' || noHeight(items[j]))) j++;
     if (items[j]?.k !== 'box') return null;
     found.push(j);
     i = j;
@@ -127,8 +132,8 @@ export function tableCrossesPage(items, want, th, topskip, boxes) {
  * the body does, or null when it provably does not (rescue-classifier.js
  * bodyState, tableState, readsTargets, counterRisk): the isolated compile has
  * the preamble, the labels and the values of engine.counters, not what the
- * body before the block defined or set. Such a table keeps TeX's own box, as
- * in ca21f57, even where that box runs past the foot of the page: a \small, a
+ * body before the block defined or set. Such a table stays in the chain, where
+ * TeX breaks it with all of that (owedTableRooms): in isolation a \small, a
  * \sisetup or a \newcommand the rows use was lost (tex64-internal #148, Astra
  * 22–23), and so were a register read through a command's optional default, a
  * note after the table that printed it, and the section in the caption's
@@ -183,6 +188,31 @@ export function keepsContextSplit(engine, c) {
     tabularrayLongTables(block.text, block.structuralSinks, engine.literalEnvs) > 0 && !isolationRisk(engine, c);
 }
 
+/**
+ * The rooms block's tabularray long tables have to be set for, or null while
+ * they break as print breaks them where they now stand. tabularray decides by
+ * what the page has left, so TeX itself breaks the table in the chain, with
+ * everything the body set before it, once it is told that room (daemon.lua
+ * tdom_table_open). `parts` is what the page builder found where each part
+ * begins (pagebuilder.js tableRooms); a part stays as it is between the limits
+ * TeX gave for it, and first of all when it was set for that very room.
+ */
+export function owedTableRooms(block, parts) {
+  const marks = parts && !block.galley.tdomStale && !block.galley.tdomColdPreview
+    ? block.galley.items.filter((it) => it.k === 'tb') : [];
+  let owed = false;
+  const rooms = [];
+  for (const m of marks) {
+    const at = parts.get(`${m.n}:${m.s}`);
+    if (!at) continue;
+    rooms.push({ n: m.n, s: m.s, ...at });
+    if (m.s === 0 && at.top !== !!m.top) owed = true;
+    if (m.r != null && Math.abs(m.r - at.room) <= 0.01) continue;
+    if ((m.lo != null && at.room < m.lo) || (m.hi != null && at.room >= m.hi)) owed = true;
+  }
+  return owed ? rooms : null;
+}
+
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
   if (engine.mode !== 'structured') return;
   const prov = paginateNow();
@@ -191,6 +221,22 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
   const ts = engine.geometry?.topskip;
   const topskip = typeof ts === 'object' ? ts?.w ?? 0 : ts ?? 0;
   let queued = false;
+  // The tables are broken one after the other: the break of one moves the next.
+  let tableOwed = false;
+  const breakTable = (block, c) => {
+    const rooms = tableOwed ? null : owedTableRooms(block, prov.tableRooms?.get(block.id));
+    if (!rooms) return;
+    const sig = fnv1a(block.text);
+    const waiting = block.contextNativeOwed === sig && engine.rescueQueue.has(block.id);
+    const tries = block.tableTries?.sig === sig ? block.tableTries.n : 0;
+    if (!waiting && tries >= TABLE_TRIES) return;
+    if (!waiting) block.tableTries = { sig, n: tries + 1 };
+    block.tableRooms = rooms;
+    block.contextNativeOwed = sig;
+    engine.rescueQueue.set(block.id, rescueCacheKey(block, c));
+    tableOwed = true;
+    queued = true;
+  };
   // (asked for every block with every keystroke: the height comes first,
   // and a block that fits where it stands costs nothing more. 1.3 ms on
   // 2,600 blocks.)
@@ -227,10 +273,14 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
             engine.rescueQueue.delete(block.id);
           }
         }
+        breakTable(block, c);
         continue;
       }
       const table = tables > 0;
-      if (!table && !opensPackageBreakable(block.text, engine._packageBreakableRe)) continue;
+      if (!table && !opensPackageBreakable(block.text, engine._packageBreakableRe)) {
+        breakTable(block, c);
+        continue;
+      }
       const sig = fnv1a(block.text);
       if (block.contextRescue === sig) continue;
       block.contextRescue = sig;

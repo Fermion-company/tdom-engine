@@ -567,7 +567,10 @@ for (const [name, source, markers] of wrapped) {
 
 // tex64-internal #148 (Astra 14): a tabularray long table is split in
 // isolation only where TeX's own box does not fit (rescue-offsets.js). These
-// two fit, and ca21f57 held their page for the exact paper. Split by an
+// two fit. On the \vsize=\maxdimen page \pagegoal less a \pagetotal below zero
+// was too large a dimension, TeX refused the table, and its page was held for
+// the exact paper; told the room it has (daemon.lua tdom_table_open), TeX sets
+// the table there with its caption and the body's settings. Split by an
 // isolated compile, a captioned table at the top of the first page lost its
 // caption (\hbox{}\kern-\topskip after the dropped \topskip raised it above
 // the picture), and the table lost a \SetTblrInner the body set before it
@@ -576,15 +579,15 @@ const tableAt = (lead, rows) => doc('\\usepackage{tabularray}', `${lead}` +
   `\\begin{longtblr}[caption={Survey results}]{colspec={lX},rowhead=1,hlines}\nSite & Location\\\\\n` +
   Array.from({ length: rows }, (_, i) => `Site${i + 1} & East ridge ${i + 1}\\\\`).join('\n') +
   `\n\\end{longtblr}\n\nPARA-C \\filler{c}{14} ENDMARK`);
-const waits = [
+const fitting = [
   ['at the top of the first page, with a caption', tableAt('', 6), null],
   ['after a body-level \\SetTblrInner, once the heading above it grows',
     tableAt('\\section{Inspection report}\nPARA-A \\filler{a}{1} AEND\n\\SetTblrInner[longtblr]{rowsep=6pt}\n\n', 6),
     ['Inspection report', 'Inspection report for the eastern district, including the spring survey']],
 ];
 
-for (const [name, source, edit] of waits) {
-  test(`a tabularray long table waits for the exact paper: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
+for (const [name, source, edit] of fitting) {
+  test(`a tabularray long table that fits is where LuaLaTeX sets it: ${name}`, { skip: !texReady && 'lualatex not installed' }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'tdom-split-tblr-'));
     const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
     engine.canonical.schedule = () => {};
@@ -599,11 +602,9 @@ for (const [name, source, edit] of waits) {
         await drain(engine, 120_000);
       }
       const exact = exactLines(path.join(root, 'exact'), text);
-      const first = exact.find((p) => p.lines.some((l) => /Survey results/.test(l.text)))?.page;
-      assert.ok(first, 'LuaLaTeX prints the caption');
+      const pages = provisionalLines(engine);
+      assert.deepEqual(paperDifferences(pages, exact, ['Surveyresults', 'Site1', 'Site6', 'PARA-C', 'ENDMARK']), [], dumpLines(pages));
       const lists = engine.getDisplayLists();
-      const held = lists.filter((dl) => dl.commands.some((c) => c.op === 'pending-exact' && c.wholePage)).map((dl) => dl.page);
-      assert.ok(held.includes(first), `the table's page ${first} is held for the exact paper (held: ${held.join(',') || 'none'})`);
       const pictures = lists.flatMap((dl) => dl.commands.filter((c) => c.op === 'chunk').map((c) => `p${dl.page}:${c.src}`));
       assert.deepEqual(pictures, [], 'no isolated picture of the table');
     } finally {

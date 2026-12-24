@@ -13,6 +13,17 @@ export function buildLastskipPrimer(block, idx, blocks) {
     `${g.stretchOrder},${g.shrinkOrder})}`;
 }
 
+const SP_PER_BP = 65781.76;
+
+/** The room the page builder gave each part of the block's tabularray long
+ * tables (rescue-offsets.js), for the job to break them there. */
+export function tableRoomsTeX(block) {
+  if (!block.tableRooms?.length) return '';
+  const sp = (bp) => Math.round(bp * SP_PER_BP);
+  const rooms = block.tableRooms.map((r) => `{${r.n},${r.s},${sp(r.room)},${r.top ? 1 : 0},${sp(r.shrink)}}`);
+  return `\\directlua{tdom_table_rooms({${rooms.join(',')}})}`;
+}
+
 export function buildJobBlockBody({
   block,
   idx,
@@ -101,7 +112,7 @@ export function buildJobBlockBody({
     const volatilePre = ck.vstale && idx > 0 ? volatilePrelude(idx) : '';
     // changed preamble declarations first: the checkpoint may predate them
     prelude =
-      defsPrelude + volatilePre + (defs.length ? `\\makeatletter ${defs.join(' ')}\\makeatother\n` : '') + primer;
+      defsPrelude + volatilePre + tableRoomsTeX(block) + (defs.length ? `\\makeatletter ${defs.join(' ')}\\makeatother\n` : '') + primer;
     const edit = instrumentEditRegions(text);
     // Metadata stays on the source block; only the transient resident job
     // receives the zero-width attribute wrappers.

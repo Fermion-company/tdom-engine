@@ -110,16 +110,22 @@ export function buildPages(stream, geo, incr = null) {
     for (const [k, v] of prevRun.blockEntryPage ?? []) {
       if (!builder.blockEntryPage.has(k)) builder.blockEntryPage.set(k, v);
     }
+    // (part by part: a run resumed inside a table sees its later parts only)
+    for (const [k, v] of prevRun.tableRooms ?? []) {
+      builder.tableRooms.set(k, new Map([...v, ...builder.tableRooms.get(k) ?? []]));
+    }
   }
   pages.blockEntry = builder.blockEntry;
   pages.blockEntryPage = builder.blockEntryPage;
   pages.blockShort = builder.blockShort;
+  pages.tableRooms = builder.tableRooms;
   pages.__run = {
     geo,
     pages,
     blockEntry: builder.blockEntry,
     blockEntryPage: builder.blockEntryPage,
     blockShort: builder.blockShort,
+    tableRooms: builder.tableRooms,
     snapshots: builder.snapshots,
     sawParityEvent: builder.sawParityEvent,
   };
@@ -167,6 +173,9 @@ class PageBuilder {
     // much of its entry offset is that page's room taken away for the
     // moment, which a later \LT@start or output routine can give back
     this.blockShort = new Map();
+    // blockId -> '<table>:<part>' -> what tabularray reads where that part of
+    // the block's long table begins (daemon.lua tdom_table_open)
+    this.tableRooms = new Map();
     // break-decision dump for offline referees (tools/compare-breaks.mjs):
     // when the host installs __TDOM_PAGE_DUMP__, every fired page's contents
     // (the pre-output body stream, natural glue values) is recorded
@@ -532,6 +541,16 @@ class PageBuilder {
           // this point (tex64-internal #147, Astra 17)
           this.vsizeOff = 0;
           break;
+        case 'tb': {
+          let parts = this.tableRooms.get(e.bid);
+          if (!parts) this.tableRooms.set(e.bid, (parts = new Map()));
+          parts.set(`${e.n}:${e.s}`, {
+            room: this.goal - this.total - this.depth,
+            top: !this.hasBox && !this.footSeen,
+            shrink: this.shrink,
+          });
+          break;
+        }
         case 'ev':
           // page-style event marker: rides the stream so its PAGE is exact,
           // but is transparent to spacing and break legality (the marker
