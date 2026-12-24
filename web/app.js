@@ -2382,6 +2382,10 @@ function canonicalShowsList(div, dl, rev) {
 // the column foot): sheet 25 lost its eleven when a warm completed its list
 // (tex64-internal #121, round 11, fix 4).
 function canonicalShowsBody(div, dl, rev) {
+  // (a layout that breaks its pages elsewhere is on the paper: canonical's
+  // sheet of this number begins and ends at other lines, unchanged as the
+  // list may be. Beside the edited sheet it left out a heading.)
+  if (committedCanonicalGeneration?.residentStaged) return false;
   const known = div?.listContent;
   if (!known || !dl || known.epoch !== documentReset.adoptedEpoch || known.sig !== listContentSig(dl)) return false;
   return known.sig.hasBody && known.bodyRev <= rev;

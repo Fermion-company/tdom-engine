@@ -744,6 +744,31 @@ test('a keystroke elsewhere stages an owing page again: the canonical page that 
   assert.ok(!fresh.pageDivs.get(2).classes().includes('is-final'), 'a list that changed since the canonical is not shown by it');
 });
 
+test('a sheet whose list did not change leaves canonical\'s with the others when the layouts break their pages differently', () => {
+  for (const differs of [false, true]) {
+    const viewer = viewerOf(2);
+    const page = viewer.pageDivs.get(2);
+    const list = owing(2, ['b1', 'b2', 'b3']);
+    viewer.appliedSrcRev = 2;
+    paint(page, list, 2);
+    viewer.renderPage(list);
+    viewer.canonicalAt(2);
+    viewer.updateCanonState(2);
+    assert.ok(page.classes().includes('is-final'));
+    // an edit on page 1: page 2 is staged as it was, and committed with it
+    viewer.appliedSrcRev = 3;
+    viewer.committedCanonicalGeneration = { id: 2, rev: 2, epoch: viewer.documentReset.adoptedEpoch, pageCount: 2,
+      residentLayoutCompatible: !differs, residentStaged: differs || undefined };
+    viewer.renderPage(list);
+    viewer.updateCanonState(2);
+    assert.ok(page.classes().includes('is-final'), 'until its own sheet is committed');
+    viewer.provisionalStages.delete(2);
+    delete page.dataset.provPending;
+    viewer.updateCanonState(2);
+    assert.equal(page.classes().includes('is-final'), !differs);
+  }
+});
+
 test('a blocked page retires its previous exact image when all its body blocks move', () => {
   const viewer = viewerOf(2);
   const page = viewer.pageDivs.get(2);
