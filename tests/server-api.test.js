@@ -390,6 +390,21 @@ test('a host names an outer paper: its sheets are served, and the revision its c
   assert.equal((await fetch(`${base}/outer/1.svg?k=stale`)).status, 404, 'another paper\'s key');
   assert.equal((await post({ clear: true }))[0], 200);
   assert.equal((await (await fetch(`${base}/status`)).json()).outer, null);
+
+  // Named right after an edit, it names the revision that edit becomes,
+  // whether the edit still waits or is being typeset.
+  const opened = await (await fetch(`${base}/open`, { method: 'POST', body: JSON.stringify({ compactResponse: true,
+    text: String.raw`\documentclass{article}\begin{document}Hello\end{document}` }) })).json();
+  const at = (await (await fetch(`${base}/status`)).json()).srcRev;
+  for (const seq of [1, 2]) {
+    const ack = await fetch(`${base}/edit`, { method: 'POST',
+      body: JSON.stringify({ stream: opened.editStream, seq, edits: [{ start: 44, end: 44, text: 'Oh ' }] }) });
+    assert.equal(ack.status, 200);
+    await post({ pdfPath, pages, before: 1, afterFrom: pages + 1 });
+    assert.equal((await (await fetch(`${base}/status`)).json()).outer.srcRev, at + seq);
+  }
+  await waitForCanonical(base);
+  assert.equal((await (await fetch(`${base}/status`)).json()).srcRev, at + 2);
 });
 
 test('a compact open acknowledges the same document the viewer fetches and replays only that shape',

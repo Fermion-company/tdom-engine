@@ -801,8 +801,9 @@ function setOuterPaper(spec) {
   const dir = path.join(engine.workDir, 'outer-paper', paper);
   mkdirSync(dir, { recursive: true });
   // The chapter between them is in the source from this revision on: the host
-  // names the paper right after the edit that made the chapter live.
-  const srcRev = engine.srcRev + (editStream?.scheduled ? 1 : 0);
+  // names the paper right after the edit that made the chapter live. That
+  // batch may be waiting, or taken up and not yet counted in engine.srcRev.
+  const srcRev = Math.max(engine.srcRev, (editStream?.takenAt ?? -1) + 1) + (editStream?.scheduled ? 1 : 0);
   const chapter = typeof spec.chapter === 'string' ? spec.chapter : null;
   outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
   return outerPaper;
@@ -1523,6 +1524,7 @@ function sealStreamBatch(stream) {
   stream.touched.clear();
   stream.removed.clear();
   if (!root && !overlays.length && !removeOverlays.length) return null;
+  stream.takenAt = engine.srcRev;
   return {
     start: root?.start ?? 0,
     end: root?.end ?? 0,
