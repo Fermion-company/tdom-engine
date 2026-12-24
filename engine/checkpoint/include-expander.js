@@ -237,6 +237,33 @@ function offsetPosition(text, starts, offset) {
 // Every command the scan below looks for; a block naming none of them (nearly
 // all of a book's 3,400) is returned as it is, without the comment strip and
 // the seven sweeps that ran for each one on every keystroke.
+// The TeX files a text reads as a part of a block: `\input{…}` whose name is
+// all there. subfiles' \subfix puts the chapter's folder in front of a name,
+// which is where the names of a block are looked up first anyway.
+const TEX_INPUT = /\\(?:input|include)\s*\{([^}]+)\}/g;
+const plainNames = (text) => text.includes('\\subfix') ? text.replace(/\\subfix\s*\{([^{}]*)\}/g, '$1') : text;
+
+/**
+ * What the TeX files that `block` reads by itself say (def-watch.js
+ * workNameTest): `read(name)` gives { path, text, read } or null when there
+ * is no such file. Only files whose bytes are in the block's hash
+ * (decorateExternalResources) may be answered: the block is asked again when
+ * one of them changes.
+ */
+export function blockInputs(block, { docDir, workDir, overlayDir, sourceDir }) {
+  const root = docDir ?? workDir;
+  const from = (baseDir, depth) => (name) => {
+    if (depth >= 8) return null;
+    const found = resolveProjectInput(plainNames(name), { docDir: root, overlayDir, sourceDir, baseDir, extensions: ['.tex'] });
+    if (!found) return null;
+    try {
+      return { path: found.actualPath, text: readFileSync(found.readPath, 'utf8'), read: from(path.dirname(found.actualPath), depth + 1) };
+    } catch { return null; }
+  };
+  const file = block.file ?? block.sourceParts?.[0]?.file;
+  return from(file ? path.dirname(path.resolve(root, file)) : sourceDir ?? root, 0);
+}
+
 const READS_A_RESOURCE = /\\(?:includegraphics|includepdf|lstinputlisting|verbatiminput|inputminted|addplot|input|include|printindex)/;
 
 function projectGraphicDirs(source, root, sourceDir) {
@@ -281,7 +308,7 @@ function decorateExternalResources(seg, context) {
     }
   };
   const scan = (text, baseDir, depth = 0) => {
-    const visible = stripTexComments(text);
+    const visible = plainNames(stripTexComments(text));
     for (const m of visible.matchAll(/\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{([^}]+)\}/g)) {
       externalGraphics = true;
       add(m[1], ['.pdf', '.png', '.jpg', '.jpeg', '.mps', '.eps'], baseDir, context.graphicDirs?.());
@@ -300,7 +327,7 @@ function decorateExternalResources(seg, context) {
       add(m[1], [], baseDir);
     }
     if (depth >= 8) return;
-    for (const m of visible.matchAll(/\\(?:input|include)\s*\{([^}]+)\}/g)) {
+    for (const m of visible.matchAll(TEX_INPUT)) {
       const resolved = add(m[1], ['.tex'], baseDir);
       if (!resolved || seenTex.has(resolved.actualPath)) continue;
       seenTex.add(resolved.actualPath);

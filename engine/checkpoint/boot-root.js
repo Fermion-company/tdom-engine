@@ -6,6 +6,7 @@ import { fnv1a } from '../hash.js';
 import { scanCounterDefs, texErrorFrom } from './util/tex.js';
 import { namedIn, scanDefNames, workNameTest } from './def-watch.js';
 import { projectPackageText } from './rescue-classifier.js';
+import { blockInputs } from './include-expander.js';
 import { withProjectInputs } from '../project-inputs.js';
 
 export async function bootRoot(
@@ -51,9 +52,10 @@ export async function bootRoot(
   // then a block reads what another block's call of that definition left.
   const defNames = scanDefNames(preamble + '\n' + projectPackageText(preamble, engine));
   const work = [...defNames.scratch, ...defNames.own];
-  // (the blocks hold the body with its included files; a file a block reads
-  // some other way counts as naming them all)
-  const named = namedIn(work, (engine.blocks ?? []).map((block) => block.text), defNames.dynamic);
+  // (the blocks hold the body with its included files; what a block reads
+  // some other way is read too, and counts as naming them all when it cannot be)
+  const blocks = engine.blocks ?? [];
+  const named = namedIn(work, blocks.map((block) => block.text), defNames.dynamic, blocks.map((block) => blockInputs(block, engine)));
   engine.defWatch = [...defNames.watch, ...named].sort();
   // (watched by the daemon when they are defined at \begin{document})
   engine.defMaybe = defNames.scratch.filter((name) => !named.has(name));

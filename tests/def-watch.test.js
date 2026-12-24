@@ -5,6 +5,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { scanDefNames, scanDefWatch, sameDefNames, workNameTest, namedIn, stripTexComments, defsMoved, removalLeavesState, withStateDefs } from '../engine/checkpoint/def-watch.js';
 import { planPreamblePatch } from '../engine/checkpoint/preamble-patch.js';
+import { blockInputs, expandIncludes } from '../engine/checkpoint/include-expander.js';
+import { segmentBody } from '../engine/segmenter.js';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 test('the names a definition assigns when it runs are watched', () => {
   const preamble = String.raw`\documentclass{article}
@@ -236,6 +241,15 @@ test('a text of the body that may read a work name is found', () => {
   assert.equal(test('Read: {\\input{read.tex}}'), true);
   assert.deepEqual([...namedIn(['held', 'workbuffer'], ['plain text', 'so far: \\held{}'])], ['held']);
   assert.deepEqual([...namedIn(['held', 'workbuffer'], ['{\\input{read}}'])], ['held', 'workbuffer']);
+  // ... unless it can be read: then it names what it says, and what the files it reads say
+  const files = { plain: 'text', labels: '\\csname r@#1\\endcsname', deep: '\\input{nested}', nested: '\\held', loop: '\\input{loop}', gone: '\\input{missing}' };
+  const read = (name) => name in files ? { path: name, text: files[name], read } : null;
+  assert.equal(test('{\\input{plain}\\input{labels}\\input{loop}}', read), false);
+  assert.equal(test('{\\input{plain}\\input{deep}}', read), true, 'two files down');
+  assert.equal(test('{\\input{gone}}', read), true);
+  assert.equal(test('\\verb|\\input| and \\input{plain}', read), true, 'no name to look up');
+  assert.equal(test('\\InputIfFileExists{plain}{}{}', read), true);
+  assert.deepEqual([...namedIn(['held', 'workbuffer'], ['{\\input{deep}}', 'x'], false, [read])], ['held']);
   assert.equal(scanDefNames(String.raw`\newcommand{\getfield}[1]{\csname field@#1\endcsname}`).dynamic, true);
   assert.equal(scanDefNames(String.raw`\newcommand{\getfield}{\csname field\endcsname}`).dynamic, false);
 });
@@ -251,4 +265,32 @@ test('a preamble edit that makes a work name another reader reboots', () => {
   assert.deepEqual(scanDefWatch(read), scanDefWatch(boot));
   assert.equal(sameDefNames(scanDefNames(read), scanDefNames(boot)), false);
   assert.deepEqual(plan(read), { ok: false, reason: 'watched-names-changed' });
+});
+
+test('a chapter whose block reads a file of labels or a figure does not name the work names', () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-block-inputs-')));
+  try {
+    for (const folder of ['tex', 'figures', 'overlay/figures']) mkdirSync(path.join(dir, folder), { recursive: true });
+    const put = (name, text) => writeFileSync(path.join(dir, name), text);
+    put('labels.tex', '\\newlabel{sec:one}{{1}{1}}\n');
+    put('figures/one.tex', '\\input{shared}\n');
+    put('figures/shared.tex', 'a figure\n');
+    put('tex/two.tex', `\\documentclass[../all]{subfiles}\n\\begin{document}\n\\begingroup\\input{${dir}/labels.tex}\\endgroup\n\n` +
+      'Text.\n\n\\begin{center}\\input{\\subfix{../figures/one}}\\end{center}\n\\end{document}\n');
+    const where = { docDir: dir, sourceDir: dir, workDir: dir, overlayDir: path.join(dir, 'overlay') };
+    const blocks = () => expandIncludes(segmentBody('\\subfile{tex/two}\n'), 0, { ...where, source: '\\subfile{tex/two}\n', file: path.join(dir, 'all.tex'),
+      includes: new Map(), resources: new Map(), diagnostics: [], watchInclude() {} });
+    const test = workNameTest(['held'], true);
+    const hit = (list) => list.map((block) => test(block.text, blockInputs(block, where)));
+    const first = blocks();
+    assert.deepEqual(hit(first), first.map(() => false));
+    assert.equal(first.filter((block) => test(block.text)).length, 2, 'both would count without being read');
+    // the figure is in the block's hash: a change makes the block dirty, and it is asked again
+    put('overlay/figures/shared.tex', '\\held\n');
+    const then = blocks();
+    assert.deepEqual(then.map((block, i) => block.hash !== first[i].hash), hit(then));
+    assert.equal(hit(then).filter(Boolean).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

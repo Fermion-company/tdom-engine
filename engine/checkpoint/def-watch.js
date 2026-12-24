@@ -164,7 +164,7 @@ const KEEPS_TEXT = /^\\(?:g?def|[gex]?appto|[gex]?preto|(?:(?:re)?new|provide)co
 const HEAD_PREFIX = /\\(?:global|long|protected|relax)(?![A-Za-z@])/y;
 const HEAD_ASSIGN = /\\(g?def|[ex]def|let|renewcommand\*?|setlength|settowidth|settoheight|settodepth)(?![A-Za-z@])\s*(\{\s*)?\\([A-Za-z@]+)(\s*\})?/y;
 // a body that hides text from the scan, or builds a name from text
-const HIDES_TEXT = /\\(?:input|include|subfile|subimport|import|InputIfFileExists|@input|@@input)(?![A-Za-z@])/;
+const HIDES_TEXT = /\\(input|include|subfile|subimport|import|InputIfFileExists|@input|@@input)(?![A-Za-z@])(?:\s*\{((?:[^{}]|\{[^{}]*\})+)\})?/g;
 const BUILDS_NAME = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+|use:c|cs_[a-z_]+:c[A-Za-z]*)(?![A-Za-z@])/;
 // a name built from a parameter: any text handed to the definition can become a name
 const BUILDS_FROM_PARAMETER = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+)(?![A-Za-z@])[^\n]{0,80}#/;
@@ -377,26 +377,38 @@ export function sameDefNames(a, b) {
  * A test for a text of the body that may read one of the work names `names`
  * (null: there is none to read): it names one as a control word; or it
  * builds names from text (always, when the preamble does: `dynamic`) and
- * holds one as a word; or it reads a file whose text is not in the block.
+ * holds one as a word; or it reads a file that does, or one that is not to
+ * be had. `read` gives the files a text reads (include-expander.js
+ * blockInputs); without it every such file counts as naming them all.
  */
 export function workNameTest(names, dynamic = false) {
   if (!names.length) return null;
   const any = names.join('|');
   const word = new RegExp(String.raw`\\(?:${any})(?![A-Za-z])`);
   const bare = new RegExp(String.raw`(?<![A-Za-z])(?:${any})(?![A-Za-z])`);
-  return (text) => {
+  const reads = (text, read, seen) => {
     const clean = stripTexComments(text);
-    return HIDES_TEXT.test(clean) || word.test(clean) || ((dynamic || BUILDS_NAME.test(clean)) && bare.test(clean));
+    if (word.test(clean) || ((dynamic || BUILDS_NAME.test(clean)) && bare.test(clean))) return true;
+    for (const [, command, name] of clean.matchAll(HIDES_TEXT)) {
+      const file = read && name && (command === 'input' || command === 'include') ? read(name) : null;
+      if (!file) return true;
+      if (seen.has(file.path)) continue;
+      seen.add(file.path);
+      if (reads(file.text, file.read, seen)) return true;
+    }
+    return false;
   };
+  return (text, read = null) => reads(text, read, new Set());
 }
 
-/** The names of `names` that `texts` (texts of the body) may read: workNameTest, name by name. */
-export function namedIn(names, texts, dynamic = false) {
+/** The names of `names` that `texts` (texts of the body) may read: workNameTest, name by name.
+ * `reads[i]`: the files text i reads. */
+export function namedIn(names, texts, dynamic = false, reads = []) {
   const found = new Set();
   const clean = texts.map((text) => stripTexComments(text));
   for (const name of names) {
     const test = workNameTest([name], dynamic);
-    if (clean.some((text) => test(text))) found.add(name);
+    if (clean.some((text, i) => test(text, reads[i]))) found.add(name);
   }
   return found;
 }

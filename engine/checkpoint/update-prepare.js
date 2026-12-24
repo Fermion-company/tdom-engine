@@ -13,6 +13,7 @@ import { projectPackageText } from './rescue-classifier.js';
 import { literalFurnitureBlock } from './header-scheduler.js';
 import { loseHeld } from './name-run.js';
 import { removalLeavesState } from './def-watch.js';
+import { blockInputs } from './include-expander.js';
 
 // Asked of every block on every update; the answers belong to the text.
 const layoutMemo = new WeakMap();
@@ -273,7 +274,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     else engine.unsafeBodyBlocks.delete(b.id);
     // a work name of one definition that the body may now read is read
     // across blocks: the root is booted again, to report it (def-watch.js)
-    if (engine.defWorkTest?.(b.text)) workNamed = true;
+    if (engine.defWorkTest?.(b.text, blockInputs(b, engine))) workNamed = true;
   }
   if (engine.unsafeBodyBlocks.size) {
     const reasons = [...new Set(engine.unsafeBodyBlocks.values())].map((r) => `safety gate: ${r}`);
