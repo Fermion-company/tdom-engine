@@ -37,7 +37,7 @@ class Element {
   addEventListener(type, listener) { this[`on${type}`] = listener; }
 }
 
-function viewer() {
+function viewer(extra = {}) {
   const pagesEl = Object.assign(new Element(), { scrollTop: 0, clientHeight: HEIGHT });
   // the sheets top to bottom: a run adds no box, a hidden page takes no room
   const sheets = () => pagesEl.children.flatMap((e) => (e.classes.has('outer-run') ? e.children : [e]))
@@ -51,7 +51,7 @@ function viewer() {
   pagesEl.querySelector = () => [...state.pageDivs.values()][0] ?? null;
   const state = {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
-    provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false,
+    provisionalDisplayLists: new Map(), activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
   };
   vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => syncChapterMove(); this.moving = () => chapterMove !== null;`, state);
   const settle = () => { state.moved(); };
@@ -85,14 +85,15 @@ function viewer() {
       pagesEl.scrollTop = at * HEIGHT;
       pagesEl.onscroll();
     },
+    on: (n) => face(state.pageDivs.get(n)),
     shows: () => face(sheets()[Math.round(pagesEl.scrollTop / HEIGHT)]),
   };
 }
 
 const paper = (chapter, before, afterFrom, srcRev, build = 'k') =>
   ({ key: `${build}-${before}-${afterFrom}`, paper: build, chapter, before, afterFrom, pages: 60, srcRev });
-const open = () => {
-  const v = viewer();
+const open = (extra) => {
+  const v = viewer(extra);
   v.outer(paper('a.tex', 20, 40, 1));
   v.lists(1, 19);
   for (let n = 1; n <= 19; n++) v.page(n, `a${n}`, 1);
@@ -146,4 +147,28 @@ test('a host that names no chapter: another range of the same Build is another c
   v.scrollTo('a7');
   v.outer({ ...paper(null, 4, 7, 2) });
   assert.equal(v.shows(), 'Build 5');
+});
+
+test('the page in view stays until the picture that takes its place is here', () => {
+  const pictures = [];
+  const waits = [];
+  const v = open({ Image: class { constructor() { pictures.push(this); } }, setTimeout: (run) => { waits.push(run); } });
+  v.scrollTo('a7');
+  const b = paper('b.tex', 4, 7, 2);
+  v.outer(b);
+  v.outer(b); // (every status answer names it)
+  assert.deepEqual(pictures.map((picture) => picture.src), ['/outer/5.svg?k=k']);
+  assert.equal(v.shows(), 'a7');
+  // the reader has gone on to a third chapter meanwhile
+  v.outer(paper('c.tex', 44, 60, 3));
+  pictures[0].onload();
+  assert.equal(v.shows(), 'a7');
+  pictures[1].onload();
+  assert.equal(v.shows(), 'Build 45');
+  // a picture that never comes does not hold the move
+  v.outer(b);
+  assert.equal(v.on(1), 'Build 45');
+  waits.at(-1)();
+  assert.equal(v.on(1), 'Build 5');
+  assert.equal(v.shows(), 'Build 45', 'where the reader had come to');
 });

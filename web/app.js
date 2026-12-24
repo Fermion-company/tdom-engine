@@ -39,13 +39,36 @@ function outerSheet(sheet, key) {
   div.dataset.sheet = sheet;
   if (outerAspect) div.style.aspectRatio = outerAspect;
   const img = document.createElement('img');
-  img.loading = 'lazy';
-  img.decoding = 'async';
+  // (the one the reader is on in a move is here already: outerPictureHere)
+  const shown = chapterMove?.place?.sheet === sheet;
+  img.loading = shown ? 'eager' : 'lazy';
+  img.decoding = shown ? 'sync' : 'async';
   img.draggable = false;
   img.alt = '';
-  img.src = `/outer/${sheet}.svg?k=${encodeURIComponent(key)}`;
+  img.src = outerPicture(sheet, key);
   div.appendChild(img);
   return div;
+}
+function outerPicture(sheet, key) {
+  return `/outer/${sheet}.svg?k=${encodeURIComponent(key)}`;
+}
+// A move to another chapter begins when the picture the reader is going to
+// see is here: begun at once, their sheet was white until it was drawn.
+let outerArrival = null; // { key, picture, here }
+function outerPictureHere(next, sheet) {
+  if (typeof Image !== 'function') return true;
+  if (outerArrival?.key !== next.key) {
+    const arrival = outerArrival = { key: next.key, picture: new Image(), here: false };
+    const here = () => {
+      if (arrival.here) return;
+      arrival.here = true;
+      if (outerArrival === arrival) applyOuterPaper(next);
+    };
+    arrival.picture.onload = arrival.picture.onerror = here;
+    setTimeout(here, 1500);
+    arrival.picture.src = outerPicture(sheet, outerImageKey(next));
+  }
+  return outerArrival.here;
 }
 function outerRun(from, to, key, kept) {
   return Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => kept?.get(from + i) ?? outerSheet(from + i, key));
@@ -55,8 +78,10 @@ function applyOuterPaper(next) {
   const aspect = paper.width > 0 && paper.height > 0 ? `${paper.width} / ${paper.height}` : outerAspect;
   const key = next?.key ?? null;
   const sameSheets = (outerPaper?.key ?? null) === key;
+  if (outerArrival && outerArrival.key !== key) outerArrival = null;
   if (sameSheets && aspect === outerAspect) return;
   const place = otherChapter(outerPaper, next) ? sheetInView() ?? { sheet: next.before + 1, dy: 0 } : null;
+  if (place && !outerPictureHere(next, place.sheet)) return;
   // the live page on screen stays where it is while sheets appear above it
   const anchor = pagesEl.querySelector('.page');
   const anchorTop = anchor?.getBoundingClientRect().top;
