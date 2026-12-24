@@ -2023,8 +2023,37 @@ test('a chapter window: an index nobody prints costs no pass, and a chapter come
     const back = await c.ensure(chapter('one', ' Typed again.'), 4);
     assert.equal(back.passes, 1);
     assert.match(back.seedFiles.aux, /sec:one/);
-    c.noteWindow('one.tex', 5); // (every status of the host names it)
-    assert.equal(c.windows.length, 3);
+    c.noteWindow('one.tex', 5); // (named again)
+    assert.deepEqual(c.windows.at(-1), { chapter: 'one.tex', rev: 4 });
+    c.noteWindow('two.tex', 9);
+    c.noteWindow('two.tex', 8); // (the edit before it took no revision)
+    assert.deepEqual(c.windows.at(-1), { chapter: 'two.tex', rev: 8 });
+  } finally {
+    await c.dispose?.();
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('a chapter come back to reads its own package files, not those of the chapter between', opts, async () => {
+  const work = `${WORK}-carried`;
+  rmSync(work, { recursive: true, force: true });
+  // a contents file of its own, as titletoc's .ptc or listings' .lol: read, then written again
+  const chapter = (name, more = '') => ['\\documentclass{article}', '\\newwrite\\partfile', '\\begin{document}',
+    `\\section{${name}}\\label{sec:${name}}`, '\\InputIfFileExists{\\jobname.ptc}{}{\\gdef\\partis{none}}\\typeout{PART \\partis}',
+    '\\immediate\\openout\\partfile=\\jobname.ptc', `\\immediate\\write\\partfile{\\gdef\\string\\partis{${name}}}`,
+    '\\immediate\\closeout\\partfile', `Text${more}`, '\\end{document}', ''].join('\n');
+  const c = new CanonicalRenderer({ workDir: work, debounceMs: 0 });
+  const read = () => /PART (\w+)/.exec(readFileSync(path.join(work, 'canon.log'), 'utf8'))?.[1];
+  try {
+    c.noteWindow('one.tex', 1);
+    await c.ensure(chapter('one'), 1);
+    c.noteWindow('two.tex', 2);
+    await c.ensure(chapter('two'), 2);
+    assert.equal(read(), 'two');
+    c.noteWindow('one.tex', 3);
+    const back = await c.ensure(chapter('one', ' typed'), 3);
+    assert.equal(back.passes, 1);
+    assert.equal(read(), 'one');
   } finally {
     await c.dispose?.();
     rmSync(work, { recursive: true, force: true });

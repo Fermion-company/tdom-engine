@@ -227,6 +227,7 @@ const MAX_PASSES = 3;
 const AUX_FILES = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
 // chapters whose aux family is kept while another one is live (a few KB each)
 const MAX_WINDOW_AUX = 64;
+const MAX_CARRIED_BYTES = 256 * 1024;
 const SVG_CACHE_MAX = 400; // pages kept as SVG strings (LRU)
 // Keep the latest result plus three predecessors. A browser may still be
 // presenting generation N while generation N+1 is compiling/loading; those
@@ -1262,7 +1263,11 @@ export class CanonicalRenderer {
 
   /** From revision `rev` on the source is the long document with only `chapter` in it (server.js setOuterPaper). */
   noteWindow(chapter, rev) {
-    if ((this.windows.at(-1)?.chapter ?? null) === (chapter ?? null)) return;
+    const now = this.windows.at(-1);
+    if ((now?.chapter ?? null) === (chapter ?? null)) {
+      if (now && rev < now.rev) now.rev = rev; // (the edit it was named behind took no revision)
+      return;
+    }
     this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev }];
   }
 
@@ -1285,11 +1290,31 @@ export class CanonicalRenderer {
         if (text === undefined) rmSync(path.join(this.workDir, name), { force: true });
         else writeFileSync(path.join(this.workDir, name), text, 'utf8');
       }
-      for (const [name, text] of Object.entries(kept.included)) writeFileSync(path.join(this.workDir, name), text, 'utf8');
+      for (const [name, text] of Object.entries(kept.included)) writeFileSync(path.join(this.workDir, name), text);
       return true;
     } catch {
       return false; // the compile settles what is there
     }
+  }
+
+  // What else a run leaves for the next one to read: a package's own
+  // contents or listings file (.ptc, .lol, .mtc1). null: too much to keep.
+  #carriedFiles() {
+    const carried = {};
+    let files = null;
+    try { files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir); } catch { /* no recorder */ }
+    if (!files) return null;
+    const inputs = new Set([...files.inputs].map((file) => path.basename(file)));
+    let bytes = 0;
+    for (const file of files.outputs) {
+      const name = path.basename(file);
+      if (!isPathInside(this.workDir, file) || path.dirname(name) !== '.' || !name.startsWith('canon.') || !inputs.has(name) ||
+          AUX_FILES.includes(name) || /\.(?:pdf|log|idx|ind|synctex\.gz)$/.test(name)) continue;
+      try { carried[name] = readFileSync(path.join(this.workDir, name)); } catch { continue; }
+      bytes += carried[name].length;
+      if (bytes > MAX_CARRIED_BYTES) return null;
+    }
+    return carried;
   }
 
   #keepWindowSeed(generation) {
@@ -1297,7 +1322,9 @@ export class CanonicalRenderer {
     this.auxWindow = chapter;
     if (chapter === null) return;
     this.windowAux.delete(chapter);
-    this.windowAux.set(chapter, { files: generation.seedFiles, included: generation.includedAux });
+    const carried = this.#carriedFiles();
+    if (!carried) return;
+    this.windowAux.set(chapter, { files: generation.seedFiles, included: { ...generation.includedAux, ...carried } });
     if (this.windowAux.size > MAX_WINDOW_AUX) this.windowAux.delete(this.windowAux.keys().next().value);
   }
 
