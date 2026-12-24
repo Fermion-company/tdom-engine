@@ -548,6 +548,30 @@ test('a second scroll while a warm is outstanding keeps the nearest owed page fi
   assert.deepEqual(warmed, [3, 2, 3]);
 });
 
+test('a page of the edit whose pictures the engine cannot make at once is asked for', () => {
+  const v = reflow(pairs, { height: 2440 });
+  const warmed = [];
+  Object.assign(v, {
+    window: { setTimeout: v.setTimeout, clearTimeout(t) { if (t) v.clearTimeout(t); } },
+    inFlight: false, composing: false, pendingHeadWarm: null,
+    fetch(url, options) { warmed.push(JSON.parse(options.body).page); return Promise.resolve(); },
+  });
+  v.send(pairs.map(([id, h]) => id === 3 ? [id, h, 'change'] : [id, h]), [2], [2]);
+  v.pageEditGroup.set(2, 1);
+  vm.runInContext('let viewportWarmTimer = null, viewportWarmKey = "", editPagesLateRev = null;\nconst EDIT_PAGES_MS = 450;\n' +
+    span('function scheduleViewportWarm(', 'function flushDirectPresentationUpdates'), v);
+  v.scheduleViewportWarm({ owedOnly: true });
+  v.advance(160);
+  assert.deepEqual(warmed, [], 'the engine has its time');
+  v.advance(450);
+  v.advance(160);
+  assert.deepEqual(warmed, [2]);
+  v.scheduleViewportWarm({ owedOnly: true });
+  v.advance(160);
+  v.advance(450);
+  assert.deepEqual(warmed, [2], 'once per revision');
+});
+
 test('a held provisional sheet cannot locate a source line or start a click lookup', async () => {
   const v = reflow(pairs);
   const edited = pairs.map(([id, h]) => id === 3 ? [id, h, 'change'] : [id, h]);

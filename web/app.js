@@ -342,6 +342,8 @@ let committedCanonicalGeneration = null;
 let lastEngineStatus = null;
 let viewportWarmTimer = null;
 let viewportWarmKey = '';
+let editPagesLateRev = null; // the revision whose own pages have had EDIT_PAGES_MS
+const EDIT_PAGES_MS = 450;
 let liveSearch = { query: '', results: [], current: -1 };
 let editDomCache = null;
 let directEditor = null;
@@ -1406,12 +1408,17 @@ function scheduleViewportWarm({ owedOnly = false } = {}) {
     let nearest = null;
     let distance = Infinity;
     // A page in sight still waiting for exact pixels that the edit in hand
-    // did not touch (the engine renders the edit's own pages itself): a page
-    // left stale while it was out of sight and now scrolled to, or one that
-    // took a block from the page after it. It is warmed before the page at
-    // the centre, and it asks for the canonical compile it did not ask for
-    // while out of sight.
+    // did not touch: a page left stale while it was out of sight and now
+    // scrolled to, or one that took a block from the page after it. It is
+    // warmed before the page at the centre, and it asks for the canonical
+    // compile it did not ask for while out of sight.
+    // The edit's own pages the engine renders itself, as far as its
+    // checkpoints reach. Past the last one a picture waits for the whole
+    // compile to end (a heading added right after a jump: the page below, not
+    // looked at before, held it back 32 s), so such a page is asked for too
+    // once it has had its time.
     let owed = null;
+    let editPageOwes = false;
     let owedDistance = Infinity;
     for (const [page, div] of pageDivs) {
       const bounds = div.getBoundingClientRect();
@@ -1419,10 +1426,22 @@ function scheduleViewportWarm({ owedOnly = false } = {}) {
       const gap = Math.abs((bounds.top + bounds.bottom) / 2 - center);
       if (gap < distance) { nearest = page; distance = gap; }
       const stage = provisionalStages.get(page);
-      if (stage && !stage.ready && !pageEditGroup.has(page) && stage.dl.commands.some(owesExactInk)) {
+      if (stage && !stage.ready && stage.dl.commands.some(owesExactInk)) {
+        if (pageEditGroup.has(page) && editPagesLateRev !== appliedSrcRev) {
+          editPageOwes = true;
+          continue;
+        }
         requestCanonicalDisplay({ residentImpossible: stage.dl.commands.some(cmd => cmd.op === 'canon') });
         if (gap < owedDistance) { owed = page; owedDistance = gap; }
       }
+    }
+    if (editPageOwes) {
+      const rev = appliedSrcRev;
+      viewportWarmTimer = window.setTimeout(() => {
+        viewportWarmTimer = null;
+        editPagesLateRev = rev;
+        scheduleViewportWarm({ owedOnly: true });
+      }, EDIT_PAGES_MS);
     }
     if (owed !== null) nearest = owed;
     else if (owedOnly) return;

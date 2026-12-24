@@ -3828,6 +3828,31 @@ NeighborWitness.
   }
 });
 
+test('warming a page starts at its own first block when the one before it ends there', opts, async () => {
+  await eng?.close();
+  eng = null;
+  const root = mkdtempSync(path.join(tmpdir(), 'tdom-warm-abut-'));
+  const e = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: root });
+  try {
+    await e.open(String.raw`\documentclass{article}
+\begin{document}
+First page.
+
+\clearpage
+\section*{Second page}
+Its text.
+\end{document}`);
+    const first = e.blocks.find(block => block.id === e.pages[1].draw[0].u.blockId);
+    const before = e.blocks[e.blocks.indexOf(first) - 1];
+    assert.equal(before.end, first.start, 'the two abut');
+    const warmed = await e.warmPage(2);
+    assert.equal(e.blocks[warmed.target].id, first.id);
+  } finally {
+    await e.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('input preserves attached paragraph geometry and child editing addresses', opts, async () => {
   await eng?.close();
   eng = null;

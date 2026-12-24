@@ -479,7 +479,7 @@ export class CheckpointEngine {
     const ids = new Set(page?.draw?.map(draw => draw.u?.blockId));
     const block = this.blocks.find(item => ids.has(item.id));
     if (!block) return { status: 'rejected', reason: 'unknown-page' };
-    const result = await this.warmEditOffset(block.start, block.file ?? this.file, { caret: false });
+    const result = await this.warmEditOffset(block.start, block.file ?? this.file, { caret: false, block });
     // A later warm overtook it before its pictures were made: warmed again
     // once nothing else runs (page-warm-queue.js)
     if (!this.opening && result?.status === 'superseded') {
@@ -494,8 +494,9 @@ export class CheckpointEngine {
   }
 
   // `caret`: the offset is where the editor's caret is (the host's focus),
-  // not the top of a page the viewer is showing (warmPage).
-  async warmEditOffset(offset, file = this.file, { caret = true } = {}) {
+  // not the top of a page the viewer is showing (warmPage), which names its
+  // `block`: the offset where one starts is also where the one before it ends.
+  async warmEditOffset(offset, file = this.file, { caret = true, block: named = null } = {}) {
     // A caret move is the earliest sign of editing: it boots a retired chain.
     if (!this.closed) this.#noteShipActivity();
     if (this.tateExact) return { status: 'rejected', reason: 'exact-page-policy' };
@@ -509,7 +510,7 @@ export class CheckpointEngine {
     }
     const request = ++this.warmSeq;
     const sourceRev = this.srcRev;
-    const target = this.blocks.findIndex((block, index) => {
+    const target = named ? this.blocks.indexOf(named) : this.blocks.findIndex((block, index) => {
       if (block.sourceParts) return block.sourceParts.some(part =>
         path.resolve(this.docDir, part.file) === sourceFile && numericOffset >= part.start && numericOffset <= part.end);
       if (path.resolve(this.docDir, block.file ?? this.file) !== sourceFile) return false;
@@ -591,7 +592,7 @@ export class CheckpointEngine {
       if (this.closed || request !== this.warmSeq || sourceRev !== this.srcRev || this.editPending > 0) {
         return { status: 'superseded', sourceRev, target };
       }
-      return this.warmEditOffset(offset, file, { caret });
+      return this.warmEditOffset(offset, file, { caret, block: named });
     }
     // Cursor movement outranks background rescue/settle work, but never an
     // edit. Reuse the established abort path so a deep LuaTeX-ja job cannot
