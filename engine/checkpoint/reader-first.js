@@ -112,6 +112,22 @@ export function readerFirst(engine, { lastDirty, retire = () => {} }) {
   };
 }
 
+/** How long the rest of a chapter waits for the pictures of the reader's page. */
+const DRAW_FIRST_MS = 2500;
+
+/** Whether the reader's page still waits for a picture while blocks are left.
+ * The pictures are made between updates, and the rest is one long update: the
+ * page was laid out and stood without them until the chapter was (2.3 s of a
+ * 19-page one). The rest starts when they are in. */
+export function readerPageOwed(engine) {
+  const hold = engine.readerHold;
+  if (!hold || !(Date.now() - (engine.readerHoldAt ?? 0) < DRAW_FIRST_MS) || !anyUnset(engine)) return false;
+  return hold.some((k) => {
+    const block = engine.blocks[k];
+    return !unset(block) && (engine.renderWant.has(block.id) || engine.renderBusy?.has(block.id));
+  });
+}
+
 /** The state a block that sets nothing leaves: that of the block before it. */
 export function passthroughState(engine, idx) {
   const prevVec = idx > 0 ? JSON.parse(engine.blocks[idx - 1].stateVec ?? '[]') : [];

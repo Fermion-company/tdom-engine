@@ -1,6 +1,7 @@
 import { physicalReplayReady } from './ship-pacing.js';
 import { performance } from 'node:perf_hooks';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
+import { readerPageOwed } from './reader-first.js';
 
 const CHAIN_MAX_STALE_MS = Number(process.env.TDOM_CHAIN_MAX_STALE ?? 2000);
 
@@ -66,7 +67,7 @@ export function scheduleBackground(engine, dirtyBlocks, callbacks, { interactive
       // that update (and any caret warm) to leave before deciding anything.
       while (
         !engine.bgAbort && !engine.editPending &&
-        (engine.updating || engine.warming ||
+        (engine.updating || engine.warming || readerPageOwed(engine) ||
           // the cold resume is owed to the keystroke: it does not wait out
           // the shipping priority window like deferred settle work does
           (Date.now() - (engine.lastEditAt ?? 0) < quietMs() &&

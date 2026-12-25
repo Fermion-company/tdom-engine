@@ -123,6 +123,25 @@ test('the first key does not replay the chapter for the pictures of the reader\'
   });
 });
 
+test('the rest of the chapter waits for the pictures of the reader\'s page', needsTeX, async () => {
+  const formulas = doc(chapter('A', 60, Object.fromEntries([9, 20, 24, 26, 28, 30].map((i) => [i, '\\[ \\int_0^1 x^2\\,dx = \\frac13 \\] ']))));
+  await withEngine(async (engine) => {
+    await engine.open(formulas, 'main.tex', { reader: at(formulas, 'AP28X') });
+    const left = () => engine.blocks.filter((block) => block.galley?.tdomUnset === true).length;
+    const before = left();
+    assert.ok(before > 0);
+    const held = engine.readerHold.map((k) => engine.blocks[k]).filter((block) => block.needsRender && !block.galley.tdomUnset);
+    assert.ok(held.length >= 1, 'the page has pictures to draw');
+    const drawn = (block) => [...engine.chunks.values()].some((chunk) => chunk.forGalley === block.galleyHash);
+    const deadline = Date.now() + 20_000;
+    while (left() === before && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+    assert.ok(left() < before, 'the rest is typeset');
+    assert.deepEqual(held.map(drawn), held.map(() => true), 'after the pictures');
+    await drain(engine, 60_000);
+    assert.ok(settled(engine));
+  });
+});
+
 test('a key in the part that is left lays out its own page', needsTeX, async () => {
   await withEngine(async (engine) => {
     await engine.open(source, 'main.tex', { reader: at(source, 'AP2X') });

@@ -507,7 +507,10 @@ export async function runUpdateTypesetPhase(engine, {
   if (preview && !preview.adopted) preview.cancel();
   engine.coldPreviewActive = null;
   // (where the next keystroke replays from, until the rest is laid out)
-  if (!coldResume) engine.readerHold = reader?.held() ?? null;
+  if (!coldResume) {
+    engine.readerHold = reader?.held() ?? null;
+    engine.readerHoldAt = Date.now();
+  }
   if (left) {
     for (let k = fgStop; k < engine.blocks.length; k++) {
       if (!engine.blocks[k].galley) adoptGalley(engine.blocks[k], unsetGalley(engine, k));
