@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import { previewBudget, currentPreview, typedOnly } from './reopen-preview.js';
@@ -22,9 +22,11 @@ const SOURCE_READS = String.raw`\\(?:input|include|includeonly|subfile|subfilein
 // on the engine queue, the edit stream, the lease or the open response.
 export class ReopenSession {
   // `overlaid`: the files whose text at the open is not the saved one.
-  constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead,
+  // `book`: { sheets, stand } when the host shows a book's last Build and one
+  // chapter of it opens (early-block.js); the record is of another document then.
+  constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead, book = null,
     overlaid = [], load = reopenPaper, read = readKept }) {
-    Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, load, read });
+    Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, book, load, read });
     this.overlaid = new Set([...overlaid].flatMap(name => both(path.resolve(name))));
     // The files the root reads that the editor holds a text of: path to
     // { open, now }, the text at the open and the text now.
@@ -47,7 +49,7 @@ export class ReopenSession {
     const patch = patches?.[0];
     const size = patch && this.paper?.papers[patch.page - 1];
     // (`pdf`: the paper the rows were made for; the host paints on no other)
-    return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0,
+    return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0, made: this.made,
       pdf: this.paper?.saved?.paper.pdf };
   }
 
@@ -63,6 +65,7 @@ export class ReopenSession {
   // what was typed, in the last session after the paper or in this one.
   async prepare(proof) {
     const { signal } = this.controller;
+    if (this.book) return proof?.pdf ? this.book.sheets.open(proof.pdf, this.book.stand) : null;
     const saved = await this.read(this.kept, this.cwd, this.file, signal);
     if (!saved || signal.aborted || saved.env?.tool !== TOOL || proof?.pdf !== saved.paper.pdf) return null;
     const at = name => path.resolve(this.cwd, name);
@@ -93,6 +96,15 @@ export class ReopenSession {
   // the texts share.
   lead() {
     const paper = this.paper;
+    if (this.book && paper && !this.closed) {
+      const { caret, caretFile } = this;
+      this.caret = this.caretFile = null;
+      const text = caretFile && (this.typed.get(caretFile)?.open ?? this.saved(caretFile));
+      if (Number.isSafeInteger(caret) && typeof text === 'string') {
+        void paper.lead(this.request(() => this.paper === paper), caretFile, text, caret).catch(() => { /* the keystroke makes its own way */ });
+      }
+      return;
+    }
     if (this.closed || !paper?.replay || !this.ahead || !Number.isSafeInteger(this.caret)) return;
     // (a file the root reads, not typed in yet, is taken to read as the paper has it)
     const file = this.caretFile ? this.fileOf(this.caretFile) : 0;
@@ -112,6 +124,15 @@ export class ReopenSession {
     const { signal } = this.controller;
     Promise.resolve().then(() => this.ahead({ replay: paper.replay, offset, file, signal, rev: this.rev,
       current: () => !this.closed && this.paper === paper })).catch(() => { /* the keystroke makes its own way */ });
+  }
+
+  // A file's text as it is saved: what the engine opens it with when the editor holds none.
+  saved(file) {
+    try { return readFileSync(file, 'utf8'); } catch { return null; }
+  }
+
+  request(current) {
+    return { signal: this.controller.signal, rev: this.rev, current: () => !this.closed && current() };
   }
 
   expand(value, base = this.base) {
@@ -262,7 +283,12 @@ export class ReopenSession {
       // All that differs from the paper, when one paragraph holds it; else
       // what was typed in this session, on the paper as it is.
       let tried = null;
-      for (const typed of [false, true]) {
+      if (this.book) {
+        const changed = this.source === this.base ? [] : [{ file: this.file, open: this.base, now: this.source }];
+        for (const [file, { open, now }] of this.typed) if (open !== now) changed.push({ file, open, now });
+        // (each takes half a second and more: one is shown when it is made, though more was typed)
+        ({ patches = null, reason } = await this.paper.rows(this.request(() => true), changed));
+      } else for (const typed of [false, true]) {
         const want = this.wanted(typed);
         trace?.('want', { typed, files: want?.map(w => w.file) ?? null });
         if (!want || want.length > 1 || tried && want[0]?.file === tried.file && want[0]?.text === tried.text) continue;
@@ -279,8 +305,17 @@ export class ReopenSession {
     this.busy = false;
     trace?.('painted', { seq: request.seq, now: this.seq, ms: Math.round(performance.now() - began), rows: patches?.[0]?.rows?.length ?? null, reason });
     if (this.closed) return;
-    if (!currentPreview(this, request)) return void this.paint();
+    if (!currentPreview(this, request)) {
+      if (this.book && patches) {
+        this.patches = patches;
+        this.made = (this.made ?? 0) + 1;
+        this.updateViewer();
+        this.patches = null;
+      }
+      return void this.paint();
+    }
     this.pending = false;
+    this.made = (this.made ?? 0) + 1;
     this.outcome = { seq: request.seq, result: patches ? (patches.length ? 'placed' : 'unchanged') : reason ?? 'unsupported' };
     this.patches = patches;
     this.updateViewer();
@@ -343,6 +378,7 @@ export class ReopenSession {
     clearTimeout(this.deadline);
     this.controller.abort();
     this.typeset = this.source = this.base = this.initialProof = this.patches = null;
+    this.book?.sheets.close();
     this.typed.clear();
     if (this.paper) this.paper.close();
     else this.loading?.then(paper => paper?.close()).catch(() => {});

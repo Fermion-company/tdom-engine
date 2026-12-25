@@ -197,6 +197,7 @@ function syncUnfinishedLayout(unfinished) {
 }
 function endChapterMove() {
   if (!chapterMove) return;
+  dropChapterPatch();
   chapterMove = null;
   chapterMoveObserver?.disconnect();
   chapterMoveObserver?.observe(pagesEl, { childList: true });
@@ -270,7 +271,63 @@ function syncChapterMove() {
   if (listed && !missing && !owed) {
     endChapterMove();
     noteOuterPlace();
+  } else dressChapterSheet();
+}
+// What was typed in the chapter that is on its way, on the Build's sheet
+// (engine/early-block.js): the rows of the page that change, as the picture
+// of the paragraph set by itself, and the lines below them where they go.
+let chapterPatch = null; // { key, page, rows, size, src }
+function takeChapterPatch(patch) {
+  dropChapterPatch();
+  if (!chapterMove || patch.key !== outerPaper?.key) return;
+  chapterPatch = patch;
+  dressChapterSheet();
+}
+function dropChapterPatch() {
+  chapterPatch?.el?.remove();
+  if (chapterPatch?.src) URL.revokeObjectURL(chapterPatch.src);
+  chapterPatch = null;
+}
+function dressChapterSheet() {
+  const patch = chapterPatch;
+  if (!patch) return;
+  const own = pageDivs.get(patch.page - outerPaper.before);
+  const sheet = own ? own.chapterCover : [...outerTailEl.children].find((div) => Number(div.dataset.sheet) === patch.page);
+  if (Number(sheet?.dataset.sheet) !== patch.page) return void patch.el?.remove();
+  if (patch.el?.parentNode === sheet) return;
+  patch.el ??= chapterPatchElement(patch);
+  if (patch.el) sheet.append(patch.el);
+}
+// A window on the page at (x, y), w by h, and in it a picture laid at (px, py), pw by ph (points of the page).
+function sheetWindow({ w: W, h: H }, [x, y, w, h], src = null, [px, py, pw, ph] = []) {
+  const view = document.createElement('div');
+  view.style.cssText = `position:absolute;overflow:hidden;background:#fff;left:${x / W * 100}%;top:${y / H * 100}%;width:${w / W * 100}%;height:${h / H * 100}%`;
+  if (src && h > 0) {
+    const img = document.createElement('img');
+    img.decoding = 'sync';
+    img.draggable = false;
+    img.alt = '';
+    img.style.cssText = `position:absolute;max-width:none;left:${(px - x) / w * 100}%;top:${(py - y) / h * 100}%;width:${pw / w * 100}%;height:${ph / h * 100}%`;
+    img.src = src;
+    view.append(img);
   }
+  return view;
+}
+function chapterPatchElement(patch) {
+  const { size, rows: [row] } = patch;
+  if (!row?.image?.svg) return null;
+  patch.src = URL.createObjectURL(new Blob([row.image.svg], { type: 'image/svg+xml' }));
+  const el = document.createElement('div');
+  el.className = 'chapter-patch';
+  el.style.cssText = 'position:absolute;inset:0;pointer-events:none';
+  const { x, y, width: w, height, delta, bottom, cut, foot, image } = row, below = y + height;
+  el.append(sheetWindow(size, [x, y, w, (delta ? bottom : below) - y]));
+  if (delta && cut > below) {
+    const sheet = outerPicture(patch.page, outerImageKey(outerPaper));
+    el.append(sheetWindow(size, [x, below + delta, w, cut - below], sheet, [0, delta, size.w, size.h]));
+  }
+  if (foot > y) el.append(sheetWindow(size, [x, y, w, foot - y], patch.src, [image.x, image.y, image.width, image.height]));
+  return el;
 }
 pagesEl.addEventListener('scroll', () => {
   if (chapterMove?.place) chapterMove.place = sheetInView({ own: true }) ?? chapterMove.place;
@@ -13724,6 +13781,7 @@ function openEventStream() {
       if (tracing) traceStage('event', null, { bytes: ev.data.length });
       const msg = JSON.parse(ev.data);
       if (msg.kind === 'opening-patch') return forwardOpening(msg.surface);
+      if (msg.kind === 'chapter-patch') return takeChapterPatch(msg);
       if (!resolveStreamLists(msg)) {
         // Not reachable while both ends keep to the stream's order. If it
         // ever is, nothing built on this event can be trusted: take a new

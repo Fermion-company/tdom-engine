@@ -64,12 +64,12 @@ async function draw(workerData, signal) {
 // The checkpoint the opening document's blocks are typeset from, once the
 // new root stands. Everything made for the open is made while `owned()`:
 // this open, this root.
-async function openingRoot(engine, previous, { signal, current, rev, importLease }) {
+async function openingRoot(engine, previous, { signal, current, rev, importLease, within = 15000 }) {
   const started = performance.now();
   const live = () => !engine.closed && !signal.aborted && current() &&
     (!engine.canonical.buildLease || engine.canonical.buildLease === importLease);
   let root;
-  while (live() && performance.now() - started < 15000) {
+  while (live() && performance.now() - started < within) {
     const ck = engine.checkpoints.get(0);
     if (ck && ck !== previous && engine.opening?.rev === rev && engine.geometry) {
       root = ck;
@@ -96,6 +96,21 @@ async function claimed(engine, run) {
   } finally {
     engine.buildLeasePreviewJobs.delete(claim);
   }
+}
+
+// How long a book's root may take to stand, and after it the root its boxes
+// that break are set from (iso-context.js fork-real).
+const BOOK_ROOT_MS = 60000;
+const REAL_ROOT_MS = 2000;
+
+// Work of a book's own (../early-block.js) from the roots of the document
+// being opened: `run` gets whether they are this open's still. Null without them.
+export async function bookReopen(engine, previous, request, run) {
+  const opening = await openingRoot(engine, previous, { within: BOOK_ROOT_MS, ...request }).catch(() => null);
+  if (!opening) return null;
+  const until = performance.now() + REAL_ROOT_MS;
+  while (process.env.TDOM_ISO_REAL_FORK === '1' && !engine.realRoot && opening.stands() && performance.now() < until) await delay(20);
+  return opening.stands() ? claimed(engine, () => run(opening.owned)) : null;
 }
 
 // Before a keystroke: a child led in front of the caret's block.

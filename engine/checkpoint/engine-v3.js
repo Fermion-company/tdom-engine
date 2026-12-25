@@ -94,7 +94,7 @@ import { queueIsolatedRender, renderIsolatedBlock } from './isolated-render.js';
 import { preemptResidentRenders, queueRender as queueRenderHelper } from './render-pump.js';
 import { startResidentRender, supersededLanding } from './resident-render.js';
 import { prepareOpeningFonts } from './font-outlines.js';
-import { skimReopen, typesetReopen } from './reopen-job.js';
+import { bookReopen, skimReopen, typesetReopen } from './reopen-job.js';
 import { reopenSnapshot } from './reopen-record.js';
 import { withReplaceablePreviewJob } from './build-lease-preview.js';
 import { shippingPriorityQuietMs } from './interactive-priority.js';
@@ -959,6 +959,37 @@ export class CheckpointEngine {
 
   skimReopen(request, previousRoot) {
     return skimReopen(this, previousRoot, request);
+  }
+
+  /** The text the blocks of a file (its whole path) were cut from. */
+  sourceText(file) {
+    return file === path.resolve(this.docDir, this.file) ? this.getSource() : this.includes.get(file)?.text;
+  }
+
+  bookReopen(request, previousRoot, run) {
+    return bookReopen(this, previousRoot, request, run);
+  }
+
+  /** A text in the place of block `idx`, set by itself from the resident roots
+   * beside whatever walk runs (../early-block.js): a compile as a rescue's is,
+   * of which the engine keeps nothing. Null when it cannot be made so. */
+  setApart(idx, text, timeout) {
+    // (at the head of a page of its own: a box that may break stays whole)
+    const block = { ...this.blocks[idx], id: `apart-${this.nApart = (this.nApart ?? 0) + 1}`, text, galley: null,
+      pageOffset: 0, pageRooms: null, pageShort: null, pageTop: false };
+    const aside = Object.create(this, Object.fromEntries(Object.entries({
+      isoFailCache: new Map(), isoForkBroken: new Set(), isoModeOf: new Map(), isoPageCache: null, diagnostics: [],
+    }).map(([name, value]) => [name, { value, writable: true }])));
+    return isoCompileHelper(aside, {
+      block,
+      idx,
+      why: 'set apart',
+      rescueCacheKey: () => block.id,
+      needsRescue: (blockText, structuralSinks) => this.#needsRescue(blockText, structuralSinks),
+      awaitRender: (key, most) => this.#await(key, Math.min(most, timeout)),
+      isoCompileCold: () => Promise.resolve(null),
+      noCold: true,
+    });
   }
 
   /** What a save keeps for the next session, or null while work is owed (reopen-record.js). */

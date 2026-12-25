@@ -67,6 +67,7 @@ import {
 import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
+import { EarlyBlocks, MovedChapter, aroundText } from './engine/early-block.js';
 import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
@@ -808,6 +809,37 @@ function setOuterPaper(spec) {
   outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
   engine.canonical.noteWindow(chapter, srcRev, before);
   return outerPaper;
+}
+// The chapter's own sheets of it, for what is typed before the chapter is
+// laid out (engine/early-block.js). `spec`: { pdfPath, before, afterFrom }.
+function openingBook(spec, stand, file) {
+  const from = Number(spec?.before) + 1, to = Number(spec?.afterFrom) - 1;
+  if (typeof spec?.pdfPath !== 'string' || !path.isAbsolute(spec.pdfPath) || !(from >= 1 && to >= from)) return null;
+  return { stand, sheets: new EarlyBlocks({ engine, pdf: path.resolve(spec.pdfPath), from, to, work: engine.workDir, file }) };
+}
+// The same for a chapter Live moves to: the paper of the last Build is named
+// behind the edit that brings its text, and the viewer shows its sheets until
+// the chapter's pages are there.
+let movedChapter = null;
+function chapterMoved(was, paper) {
+  if (paper && was?.key === paper.key) return;
+  movedChapter?.close();
+  movedChapter = null;
+  const stream = editStream;
+  if (!paper?.chapter || !was?.chapter || was.chapter === paper.chapter || !stream) return;
+  const texts = new Map([...stream.files].map(([file, text]) => [file, text.current()]));
+  const file = path.resolve(activeProject.sourceDir, paper.chapter), now = texts.get(file);
+  try {
+    // (a file not saved since the Build is the text its sheets are of)
+    if (now === undefined || statSync(file).mtimeMs <= statSync(paper.pdf).mtimeMs) texts.set(file, readFileSync(file, 'utf8'));
+  } catch { return; }
+  const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from: paper.before + 1, to: paper.afterFrom - 1, work: engine.workDir, file });
+  const moved = movedChapter = new MovedChapter({ sheets, texts,
+    publish: (made) => { if (movedChapter === moved) broadcast({ kind: 'chapter-patch', key: paper.key, ...made }); } });
+  const place = stream.reader ?? engine.reader;
+  if (now !== undefined) moved.typed(file, now);
+  if (place) void moved.lead(place.file, place.offset).catch(() => { /* the keystroke makes its own way */ });
+  if (!stream.scheduled && !engine.updating) moved.settle();
 }
 // The edit the paper was named behind changed nothing (the host went to
 // another chapter and back before its turn): no revision is to come for it.
@@ -1576,6 +1608,7 @@ function scheduleStreamBatch(stream) {
   stream.scheduled = true;
   runEdit({ slim: true, seal: () => sealStreamBatch(stream) }).then((out) => {
     if (out.status !== 200) throw new Error(out.json?.error || `edit answered ${out.status}`);
+    if (!stream.scheduled && !(outerPaper?.srcRev > engine.srcRev)) movedChapter?.settle();
   }).catch((error) => {
     // The engine's source is no longer known to match the accepted text.
     console.warn('[tdom] edit stream batch failed:', error?.message || error);
@@ -1627,6 +1660,12 @@ function acceptStreamEdit(body, res) {
   if (stream.openedOnBuild != null) {
     if (body.heldForOpen !== true) stream.openedOnBuild = null;
     else if (pending) engine.canonical.grantOpeningCatchup(stream.openedOnBuild);
+  }
+  if (movedChapter && body.resync !== true) {
+    for (const file of new Set((body.edits ?? []).map((edit) => (edit?.file ? path.resolve(edit.file) : null)))) {
+      const text = file && stream.files.get(file);
+      if (text) movedChapter.typed(file, text.current());
+    }
   }
   if (pending) scheduleStreamBatch(stream);
   else if (stream.opening?.resident && !stream.scheduled) {
@@ -4455,7 +4494,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/outer') {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {
+        const was = outerPaper;
         const paper = setOuterPaper(body.clear === true ? null : body);
+        chapterMoved(was, paper);
         return json(res, { ok: true, key: paper?.key ?? null });
       } catch (error) {
         return json(res, { error: error.message }, 400);
@@ -4757,6 +4798,7 @@ const server = http.createServer(async (req, res) => {
             owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
               overlaid: context.overlays.keys(),
+              book: openingBook(body.book, (request, run) => engine.bookReopen({ ...request, importLease }, previousRoot, run), openingReader?.file),
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),
               ahead: request => engine.skimReopen({ ...request, importLease }, previousRoot) });
           }

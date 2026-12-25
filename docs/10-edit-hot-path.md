@@ -458,6 +458,19 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 - **checkpoint**: 場所の block の境とその次を pin する（`readerHold`・`holdLocus`）。残りの walk が pin を使い切ると、次の打鍵が章の頭からの再生になる。同じページで絵を待つ block の境も、場所に近い順に 5 つまで pin する（`enters`・`leaves`）。最初の打鍵はページの絵がそろうまで紙面にならず、境が無いとその絵を描くために章の頭へ戻る（19 ページの章で 5.4 s、残すと 0.17 s）。
 - **報告**: 残りがある間だけ report と `/doc` に `layoutUnfinished: true` が付く。viewer（`syncUnfinishedLayout`）は、まだ無いページを章の移動と同じ仕組みで Build の絵にして見せ、残りが届いたところで外す。
 
+## 10.4v 章が組み上がる前の打鍵（early block）
+
+長い本の章を開くとき、章を移るとき、最初のページが出るまでには preamble と読者の場所までの walk がかかる（§10.4u を入れても、block の重い本では十秒前後）。その間は、打った段落だけを単独で組み、最後の Build の紙面の上に出す。実装は `engine/early-block.js`、画素と語の照合は `engine/early-ink.js`。
+
+- **組むもの**: 打鍵が触れた block（3 つまで）の、紙面にあるときの文と今の文。どちらも `engine.setApart()` が文書の root から分岐した子で組む。章の walk を待たず、resident の状態にも触れない。
+- **場所**: 紙面にあるときの文を組んだ結果の語を、章のシートの語（`pdftotext -bbox`）と合わせて候補を選び、行の画素がシートの画素と一致するところだけを採る（`bandOf`）。同じ block が章に 2 つあれば、どちらを打ったかは分からないので出さない。
+- **出すもの**: 変わった行だけ。block の高さが変われば、下の本文を同じだけずらす（脚注の罫まで。入りきらない行は次のページのものとして隠す）。
+- **紙面の文が Build より新しいとき**（保存した後で Build していない）: 前後の block と一緒に組み、上下の同じ行に挟まれた部分を差し替える（`frameOf`）。打ったばかりの行がその中に無いとき、番号が変わるとき、上下の行がほかの場所にもあるときは出さない。
+- **出さないとき**: 章の数え上げに依る block（見出し、番号付きの式、`\item` など）を前後の補いに使う場合、浮動体、2 つ以上のファイルへの打鍵、紙面と画素が合わない場合。何も出さず、章のページを待つ。
+- **開くとき**は、`/open` の `book: { pdfPath, before, afterFrom, … }`（章の Build のシート）から `server.js` の `openingBook` が作り、`reopen-session.js` に渡す。ふつうの再開と同じ形の `rows` を返し、1 行は字形の一覧ではなく絵（`image: { svg, x, y, width, height }`）を持つ。
+- **章を移るとき**は `MovedChapter` が打鍵ごとに作り直し、stream の `chapter-patch` で viewer へ送る。viewer（`takeChapterPatch`）は Build のシートの上に重ね、そのページが組み上がったら外す。
+- **章を移っている間の読者の場所**: ページが組み上がるたびに `syncChapterMove` が同じシートを同じ高さへ戻す。読者が動かした分は、scroll の event が届く前でも `scrollTop` の差で分かるので、戻す高さに足す（以前は、その間にページが 1 枚届くと元の場所へ引き戻していた）。
+
 ## 10.5 definition edit
 
 body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironment`、`\newcounter`、`\setlength`、`\catcode`、`\pagestyle` などは、下流 block の意味を state vector だけでは追えない可能性がある。

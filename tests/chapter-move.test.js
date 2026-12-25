@@ -51,15 +51,19 @@ function viewer(extra = {}) {
   pagesEl.querySelector = () => [...state.pageDivs.values()][0] ?? null;
   pagesEl.querySelectorAll = () => sheets().filter((e) => e.classes.has('outer-page'));
   const state = {
+    URL: { createObjectURL: () => 'blob:typed', revokeObjectURL() {} }, Blob: class {},
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
     provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
   };
-  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout;`, state);
+  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout; this.typed = takeChapterPatch;`, state);
   const settle = () => { state.moved(); };
   // what the reader sees: a page's own text, or the Build's sheet
   const face = (div) => (div.classes.has('outer-page') ? `Build ${div.dataset.sheet}`
     : div.chapterCover ? `Build ${div.chapterCover.dataset.sheet}` : div.text);
   return {
+    // the sheets with something typed on them
+    typed: (patch) => state.typed(patch),
+    dressed: () => sheets().map((e) => (e.classes.has('outer-page') ? e : e.chapterCover)).filter((e) => e?.children.some((c) => c.classes.has('chapter-patch'))).map((e) => Number(e.dataset.sheet)),
     pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving, unfinished: (left) => state.unfinished(left),
     sheets: () => sheets().map(face),
     // the layout of `total` pages, the lists of the first `count` of them
@@ -318,4 +322,38 @@ test('the same when the host\'s paper comes after the unfinished chapter, and wh
   for (let n = 1; n <= 15; n++) v.page(n, `c${n}`, 2);
   assert.equal(v.moving(), false);
   assert.equal(v.shows(), 'c6');
+});
+
+test('what is typed in the chapter that is on its way stands on its sheet until the page is there', () => {
+  const v = open();
+  const row = { x: 70, y: 200, width: 400, height: 24, delta: 12, bottom: 700, cut: 690, foot: 236, image: { svg: '<svg/>', x: 72, y: 190, width: 390, height: 50 } };
+  const patch = (key, page, rows = [row]) => ({ key, page, rows, size: { w: 600, h: 800 } });
+  v.typed(patch('k-20-40', 25));
+  assert.deepEqual(v.dressed(), [], 'no chapter is on its way');
+  v.scrollTo('Build 50');
+  v.outer(paper('c.tex', 44, 60, 2)); // sheets 45-59 on the 19 pages of the old chapter
+  v.typed(patch('k-20-40', 50));
+  assert.deepEqual(v.dressed(), [], 'the patch of another chapter');
+  v.typed(patch('k-44-60', 50));
+  assert.deepEqual(v.dressed(), [50]);
+  v.typed(patch('k-44-60', null, []));
+  assert.deepEqual(v.dressed(), [], 'undone');
+  v.typed(patch('k-44-60', 50));
+  v.lists(2, 15);
+  assert.deepEqual(v.dressed(), [50], 'the page is laid out and not there yet');
+  v.page(6, 'c6', 2);
+  assert.deepEqual([v.shows(), v.dressed()], ['c6', []]);
+});
+
+test('typed on a sheet that has no page of the old chapter under it', () => {
+  const v = open();
+  v.scrollTo('Build 5');
+  v.outer(paper('b.tex', 0, 30, 2)); // 29 sheets, 19 pages
+  const row = { x: 70, y: 200, width: 400, height: 24, delta: 0, bottom: 224, cut: 224, foot: 224, image: { svg: '<svg/>', x: 72, y: 190, width: 390, height: 50 } };
+  v.typed({ key: 'k-0-30', page: 25, rows: [row], size: { w: 600, h: 800 } });
+  assert.deepEqual(v.dressed(), [25]);
+  v.lists(2, 29);
+  assert.deepEqual(v.dressed(), [25]);
+  for (let n = 1; n <= 29; n++) v.page(n, `b${n}`, 2);
+  assert.deepEqual([v.moving(), v.dressed()], [false, []]);
 });

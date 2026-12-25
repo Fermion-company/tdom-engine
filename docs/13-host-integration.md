@@ -101,6 +101,8 @@ Electron ホストは `execPath: process.execPath` と `extraEnv: { ELECTRON_RUN
 
 長い章を開く `/open` と、章を移す `resync: true` の `/edit` には、`reader: { filePath, offset }`（caret、無ければ前にあるファイルの先頭）を付けられる。エンジンはその場所のあるページまでを先に組んで公開し、残りを裏で組む（第10章 §10.4u）。その間 report と `/doc` には `layoutUnfinished: true` が付き、`pages` は文書の全ページではない。開いている間に caret が動いたら `POST /reader { filePath, offset }` で知らせる。付けなければ全部を組んでから公開する。
 
+長い本の 1 章だけを開く `/open` には、`POST /outer` と同じ中身の `book: { pdfPath, pages, before, afterFrom, chapter }` を付けられる。`reopen` と一緒に渡すと、章が組み上がるまでの間に打った段落を、Build の紙面に重ねる絵として返す（第10章 §10.4v）。章の canonical の始め方も変わる（§10.7b）。絵の行は `image: { svg, x, y, width, height }` を持ち、`cut` より下の行はそのページに入りきらない。
+
 `focus({ offset })` は `POST /warm` を叩き、カーソル位置周辺の常駐チェーンを投機的に温める。文書が開かれる前は意味がないので `ok: false` を返す。
 
 ## 13.5 ライブドライバ

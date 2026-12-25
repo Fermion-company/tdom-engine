@@ -1,0 +1,200 @@
+// What is typed in a chapter of a long book before the chapter is laid out
+// (docs/10 §10.4v): the one block is set by itself, as the Build's paper has
+// it and as it is now, and is shown there only where the first is that ink.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
+import { aroundText, EarlyBlocks, MovedChapter, touched } from '../engine/early-block.js';
+import { inkUntil, pageWords } from '../engine/early-ink.js';
+import { texReady } from './helpers/paper-compare.js';
+
+const needsTeX = { skip: !texReady && 'lualatex not installed' };
+
+const NOUNS = 'river mountain letter garden window station harbour violin orchard lantern bridge market winter engine paper forest island mirror compass blanket'.split(' ');
+const para = (tag, n) => `${tag} begins here. ${Array.from({ length: 45 }, (_, i) => `${NOUNS[(i * 7 + n * 3 + i * i * n) % NOUNS.length]}${i % 9 === 8 ? '.' : ''}`).join(' ')}.`;
+const chapter = (name, count) => `\\section{Chapter ${name}}\n\n${Array.from({ length: count }, (_, i) => para(`${name}${i + 1}`, i + name.charCodeAt(0))).join('\n\n')}\n`;
+const doc = (body) => `\\documentclass{article}\n\\begin{document}\n${body}\\end{document}\n`;
+const again = 'Exactly the same words stand twice in this chapter of the book.';
+const two = `${chapter('B', 6)}\n${again}\n\n${chapter('C', 6)}\n${again}\n\n${chapter('D', 3)}`;
+
+let root, pdf, sheets;
+// The Build has three chapters; the engine is opened on the second alone.
+function build() {
+  if (pdf) return;
+  root = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-')));
+  writeFileSync(path.join(root, 'book.tex'), doc(`${chapter('A', 14)}\\clearpage\n${two}\\clearpage\n${chapter('E', 5)}`));
+  execFileSync('lualatex', ['-interaction=batchmode', 'book.tex'], { cwd: root, stdio: 'ignore' });
+  pdf = path.join(root, 'book.pdf');
+  const pages = pageWords(execFileSync('pdftotext', ['-bbox', pdf, '-'], { encoding: 'utf8' }));
+  sheets = { pages, from: pages.findIndex((page) => page.some((w) => w.text === 'B1')) + 1, to: pages.findIndex((page) => page.some((w) => w.text === 'E1')) };
+}
+test.after(() => { if (root) rmSync(root, { recursive: true, force: true }); });
+
+async function withChapter(run, { text = doc(two), saved = 0 } = {}) {
+  build();
+  const file = path.join(root, 'main.tex');
+  writeFileSync(file, text);
+  const at = Date.now() / 1000 + saved;
+  utimesSync(file, at, at);
+  const engine = new CheckpointEngine({ workDir: path.join(root, 'work'), docDir: root });
+  engine.canonical.schedule = () => {};
+  const early = new EarlyBlocks({ engine, pdf, from: sheets.from, to: sheets.to, work: engine.workDir });
+  try {
+    await engine.open(text, 'main.tex');
+    const type = (after, add) => {
+      const i = text.indexOf(after) + after.length;
+      return text.slice(0, i) + add + text.slice(i);
+    };
+    let why = null;
+    return await run({ engine, early, file, text, type, why: () => why,
+      patch: (now, from = text) => early.patchFor(file, from, now, { why: (r) => { why = r; } }) });
+  } finally {
+    early.close();
+    await engine.close();
+  }
+}
+// a row has the line a word stands in, and not the one above it
+const hasLine = (row, at) => {
+  const middle = (at.y + at.b) / 2;
+  assert.ok(row.y < middle && row.y + row.height > middle && row.y > middle - 12, `${row.y}..${row.y + row.height}, the line at ${middle}`);
+};
+const placeOf = (word) => {
+  const k = sheets.pages.findIndex((page) => page.some((w) => w.text === word));
+  return { sheet: k + 1, ...sheets.pages[k].find((w) => w.text === word) };
+};
+
+test('typed words stand on the Build\'s sheet where their paragraph is', needsTeX, async () => {
+  await withChapter(async ({ patch, type }) => {
+    const at = placeOf('B3');
+    const made = await patch(type('B3 begins', ' xi'));
+    assert.equal(made?.page, at.sheet);
+    const [row] = made.rows;
+    hasLine(row, at);
+    assert.match(row.image.svg, /<svg/);
+    // one more line in the paragraph: what stands below moves by a line
+    const long = await patch(type('B3 begins', ' with a good many more words than the line it stands in has any room for at all'));
+    assert.equal(long.page, at.sheet);
+    assert.ok(Math.abs(long.rows[0].delta - 12) < 0.6, `${long.rows[0].delta}`);
+    assert.ok(long.rows[0].cut > long.rows[0].y + long.rows[0].height, 'the lines below go with it');
+  });
+});
+
+test('the same text set twice at the same time is there both times', needsTeX, async () => {
+  await withChapter(async ({ engine }) => {
+    const idx = engine.blocks.findIndex((b) => b.text.includes('B3 begins'));
+    const both = await Promise.all([0, 1].map(() => engine.setApart(idx, engine.blocks[idx].text, 8000)));
+    assert.deepEqual(both.map(Boolean), [true, true]);
+  });
+});
+
+test('nothing is shown where the sheet has other ink, or the same paragraph twice', needsTeX, async () => {
+  await withChapter(async ({ patch, type, why, text }) => {
+    assert.equal(await patch(type(again.slice(0, 20), 'xx')), null);
+    assert.equal(why(), 'twice');
+    // (set by itself a heading counts from one: the Build's has another number)
+    assert.equal(await patch(type('\\section{Chapter C', ' now')), null);
+    assert.equal(why(), 'ink');
+    const other = text.replace('C2 begins', 'C2 starts');
+    assert.equal(await patch(other.replace('C2 starts', 'C2 starts off'), other), null, 'not the text of the Build');
+  });
+});
+
+test('a paragraph saved after the Build is placed by the paragraphs around it', needsTeX, async () => {
+  const text = doc(two).replace('C5 begins here.', 'C5 begins here, which the Build does not have.');
+  for (const saved of [60, -86400]) {
+    await withChapter(async ({ patch, type }) => {
+      const made = await patch(type('which the Build', ' typed now'));
+      if (saved < 0) return assert.equal(made, null, 'a file older than the Build has its text');
+      const at = placeOf('C5');
+      assert.equal(made?.page, at.sheet);
+      const [row] = made.rows;
+      hasLine(row, at);
+    }, { text, saved });
+  }
+});
+
+test('the blocks of an edit are the same whether the engine has the text before it or after it', needsTeX, async () => {
+  await withChapter(async ({ engine, file, text, type }) => {
+    const now = type('C4 begins', ' so');
+    const was = touched(engine, file, text, now);
+    assert.match(was.was, /^C4 begins here/);
+    assert.match(was.now, /^C4 begins so here/);
+    assert.match(was.around.was, /^C3[^]*C4[^]*C5/);
+    const i = text.indexOf('C4 begins') + 9;
+    await engine.edit(i, i, ' so');
+    const { idx, was: before, now: after } = touched(engine, file, text, now);
+    assert.deepEqual([idx, before.trim(), after.trim()], [was.idx, was.was.trim(), was.now.trim()]);
+    assert.equal(touched(engine, file, now, now), null);
+    assert.equal(touched(engine, path.join(root, 'other.tex'), text, now), null);
+  });
+});
+
+test('ink two pixels away is other ink, the weight of a stroke is not', () => {
+  const pic = (paint) => {
+    const p = { w: 60, h: 40, px: new Uint8Array(60 * 40 * 3).fill(255) };
+    for (const [x, y, v] of paint) for (let k = 0; k < 3; k++) p.px[(y * p.w + x) * 3 + k] = v;
+    return p;
+  };
+  const stroke = (x0, v) => Array.from({ length: 20 }, (_, i) => [[x0, 10 + i, v], [x0 + 1, 10 + i, v]]).flat();
+  const span = { top: 0, foot: 40, from: 0, to: 60, dx: 0, dy: 0 };
+  assert.equal(inkUntil(pic(stroke(30, 0)), pic(stroke(30, 60)), span), 40);
+  assert.ok(inkUntil(pic(stroke(30, 0)), pic(stroke(33, 0)), span) < 12);
+  assert.ok(inkUntil(pic(stroke(30, 0)), pic([]), span) < 12);
+});
+
+test('a chapter moved to shows the last text typed, once its blocks are known, and one file only', async () => {
+  const text = 'One.\n\nTwo words.\n\nThree.\n', shown = [], calls = [];
+  const engine = { docDir: '/book', file: 'main.tex', blocks: [], sourceText: () => text };
+  const cut = () => [[0, 5], [6, 17], [18, 25]].map(([start, end]) => ({ start, end, file: 'two.tex', text: text.slice(start, end) }));
+  const open = () => {
+    const moved = new MovedChapter({ texts: new Map([['/book/two.tex', text], ['/book/one.tex', 'x']]), publish: (made) => shown.push(made),
+      sheets: { engine, words: async () => [], lead: async () => {}, close() { calls.push('closed'); },
+        patchFor: async (file, before, now) => { calls.push(now); return { page: 3, rows: [{}], size: {} }; } } });
+    return moved;
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const moved = open(), typed = text.replace('Two', 'Two more');
+  moved.typed('/book/two.tex', text);
+  moved.typed('/book/two.tex', text.replace('Two', 'Two m'));
+  await wait(80);
+  assert.deepEqual([calls, shown], [[], []], 'the chapter\'s blocks are not cut yet');
+  moved.typed('/book/two.tex', typed);
+  engine.blocks = cut();
+  await wait(120);
+  assert.deepEqual([calls, shown.length], [[typed], 1]);
+  moved.typed('/book/two.tex', text);
+  await wait(60);
+  assert.deepEqual(shown.at(-1), { page: null, rows: [], size: null }, 'undone: the sheet as it was');
+  moved.typed('/book/one.tex', 'xy');
+  assert.deepEqual(calls, [typed, 'closed']);
+  moved.typed('/book/two.tex', typed);
+  await wait(60);
+  assert.equal(calls.length, 2);
+});
+
+test('tabs beside the text are those of every sheet, a note in the margin is not', needsTeX, async () => {
+  build();
+  const tabs = String.raw`\AddToHook{shipout/foreground}{\put(20,-300){ONE}\put(20,-400){TWO}\ifodd\value{page}\put(580,-300){ONE}\fi}`;
+  writeFileSync(path.join(root, 'tabs.tex'), String.raw`\documentclass{article}${tabs}\begin{document}` +
+    ['a', 'b', String.raw`c\marginpar{Aside}`, 'd', 'e', String.raw`f\marginpar{Aside}`, 'g'].map((word) => `Sheet ${word}.`).join('\\clearpage ') + '\\end{document}\n');
+  execFileSync('lualatex', ['-interaction=batchmode', 'tabs.tex'], { cwd: root, stdio: 'ignore' });
+  const column = { left: 130, right: 480, top: 100, bottom: 660 };
+  const around = (from, to, at = column) => aroundText(path.join(root, 'tabs.pdf'), { from, to, pages: 7 }, at);
+  const { said, ...rest } = await around(2, 5);
+  assert.deepEqual(rest, { sheets: [2, 4, 5], over: {}, offset: 0 });
+  assert.deepEqual(Object.keys(said), ['2', '3', '4', '5']);
+  assert.equal(said[4].f, '4');
+  assert.deepEqual((await around(1, 7)).sheets, [1, 2, 4, 5, 7]);
+  assert.deepEqual((await aroundText(pdf, { from: 1, to: 1, pages: sheets.pages.length }, column)).sheets, [1], 'nothing there');
+  // the one line of a sheet, where the text is said to end in the middle of it
+  const [line] = pageWords(execFileSync('pdftotext', ['-bbox', '-f', '2', '-l', '2', path.join(root, 'tabs.pdf'), '-'], { encoding: 'utf8' }))[0]
+    .filter((w) => w.text === 'Sheet');
+  const { over } = await around(2, 2, { ...column, bottom: (line.y + line.b) / 2 });
+  assert.equal(over[2].length, 2, 'both its words');
+  const [x, y, w, h] = over[2][0];
+  assert.ok(x < line.x && y < line.y && x + w > line.r && y + h > line.b);
+});
