@@ -2798,7 +2798,7 @@ export class CheckpointEngine {
     // made from before it, the baseline of #noteFurnitureInputs)
     if (editLabel !== 'open' && !coldResume && this.mode === 'structured' && this.pages.length && !this.hfInputs) {
       const { specs, keys, lps } = this.#furnitureInputKeys(this.pages);
-      this.hfInputs = new Map(keys.map((key, i) => [i + 1, { key, lp: lps[i], since: 0 }]));
+      this.hfInputs = new Map(keys.map((key, i) => [i + 1, { key, lp: lps[i], since: 0, lpSince: 0 }]));
       this.hfInputsSpecs = specs;
     }
     const prepared = await prepareUpdate(this, {
@@ -3373,8 +3373,16 @@ export class CheckpointEngine {
    * is unchanged, as a display-list stamp ('' while nothing has changed
    * since the source the engine began comparing with: #noteFurnitureInputs). */
   #furnitureStamp(n) {
-    const since = this.hfInputs?.get(n)?.since;
+    const since = this.#furnitureSince(n);
     return since ? `@${since}` : '';
+  }
+
+  // (a page count that changes changes LastPage on every page: a change only
+  // where the head or foot prints it)
+  #furnitureSince(n) {
+    const inputs = this.hfInputs?.get(n);
+    if (!inputs) return 0;
+    return inputs.lpSince > inputs.since && this.#readsLastPage(n) ? inputs.lpSince : inputs.since;
   }
 
   /** What each page's head and foot are made from, as far as the layout
@@ -3423,10 +3431,8 @@ export class CheckpointEngine {
     for (const [i, key] of keys.entries()) {
       const n = i + 1, lp = lps[i];
       const was = inputs.get(n);
-      // (a page count that changes changes LastPage on every page: a change
-      // only where the head or foot prints it)
-      const changed = !was || was.key !== key || n >= from || (was.lp !== lp && this.#readsLastPage(n));
-      inputs.set(n, { key, lp, since: changed ? rev : was.since });
+      const changed = !was || was.key !== key || n >= from;
+      inputs.set(n, { key, lp, since: changed ? rev : was.since, lpSince: changed || was.lp !== lp ? rev : was.lpSince });
     }
     for (const n of inputs.keys()) if (n > keys.length) inputs.delete(n);
   }
@@ -4554,7 +4560,7 @@ export class CheckpointEngine {
       opening: !!this.opening,
       furniture: choice,
       hfSig: sig,
-      hfSince: this.hfInputs?.get(page.number)?.since ?? 0,
+      hfSince: this.#furnitureSince(page.number),
       hfUnknown: unknown('h') + unknown('f'),
       fonts: this.fonts,
       twinMetrics: this.twinMetrics,

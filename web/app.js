@@ -108,6 +108,7 @@ function applyOuterPaper(next) {
     outerAfterEl.replaceChildren(...(next ? outerRun(next.afterFrom, next.pages, image, kept) : []));
     if (!next) endChapterMove();
   }
+  for (const div of pageDivs.values()) showBuildFrame(div);
   if (place) return beginChapterMove(place);
   if (layoutUnfinished && !chapterMove && next && pageDivs.size) beginChapterMove(null);
   if (anchor?.isConnected && Number.isFinite(anchorTop)) {
@@ -2958,11 +2959,108 @@ function showRetainedFurniture(div) {
   } else div.style?.removeProperty?.('--retained-slot-clip');
 }
 
+// A chapter of a long book has no exact page for tens of seconds after it is
+// opened or moved to, and what its class draws at shipout (thumb tabs, a rule
+// and a title at the head, the number's own dress) only an exact page has.
+// Until then a page takes it from the Build's sheet of the same number, the
+// one that stood there before: the paper above and below the text, unless an
+// exact page's own band is there, or the page has a head or foot of other
+// words than the sheet, or none any more, where that may have changed since:
+// what it is made from did (hfSince), or the chapter was saved after the Build
+// (`stale`: a moment after anything is typed; that the page knows of no head
+// says nothing then, its class may draw one at shipout). Beside the text it
+// takes what is the same on other sheets too (/outer/sides). A page with
+// another number than the sheet is not that sheet (front matter set before
+// the chapter): it takes nothing.
+let buildSides = null; // { key, since, here, sheets, over, said, offset, stale, left, right }
+function askBuildSides(key) {
+  if (buildSides?.key === key || typeof fetch !== 'function') return;
+  const asked = buildSides = { key, since: performance.now(), here: false, sheets: [], over: {} };
+  // (the server has no answer while the document opens or the paper changes)
+  const ask = (left) => fetch(`/outer/sides?k=${encodeURIComponent(key)}`).then((res) => (res.ok ? res.json() : null), () => null)
+    .then((answer) => {
+      if (buildSides !== asked) return;
+      if (!answer && left > 0) return void setTimeout(() => { if (buildSides === asked) void ask(left - 1); }, 500);
+      Object.assign(asked, answer, { here: true });
+      for (const div of pageDivs.values()) showBuildFrame(div);
+    });
+  void ask(240);
+}
+function buildFrameOf(div) {
+  const n = Number(div.dataset.page), dl = div.provisionalDl;
+  const W = Number(geometry?.paperwidth), H = Number(geometry?.paperheight);
+  if (!outerPaper || !dl || !(W > 0 && H > 0) || !(n < outerPaper.afterFrom - outerPaper.before)) return null;
+  const top = 72 + (geometry.topmargin ?? 0) + (geometry.headheight ?? 0) + (geometry.headsep ?? 0);
+  const bottom = top + (geometry.textheight ?? 0);
+  askBuildSides(outerPaper.key);
+  if (buildSides?.key !== outerPaper.key || !buildSides.here) return null;
+  const sheet = outerPaper.before + n, { offset, stale, said } = buildSides;
+  const listed = listFurniture(dl, geometry), since = Number(dl.hfSince) > outerPaper.srcRev;
+  // (a number put there while the header job runs is not what the page has)
+  const known = (which) => !String(dl.hfUnknown ?? '').includes(which) || listed[which]?.commands.some((cmd) => cmd.op !== 'folio');
+  // (the number it prints: the engine counts a chapter's pages from one)
+  const numbers = ['h', 'f'].filter((which) => !String(dl.hfUnknown ?? '').includes(which))
+    .flatMap((which) => listed[which]?.commands ?? []).map((cmd) => String(cmd.text ?? '').trim()).filter((text) => /^\d+$/.test(text));
+  if (Number.isInteger(offset) && numbers.length && !numbers.includes(String(offset + sheet))) return null;
+  const plain = (text) => String(text ?? '').normalize('NFKC').replace(/\s/g, '');
+  const sheetHas = (cmd, which) => plain(said?.[sheet]?.[which]).includes(plain(cmd.text));
+  const gone = (which) => {
+    const own = (listed[which]?.commands ?? []).filter((cmd) => cmd.op !== 'folio' && plain(cmd.text));
+    return !own.every((cmd) => sheetHas(cmd, which)) || since && !own.length;
+  };
+  const slots = ['h', 'f'].filter((which) => listed[which]?.generation == null && !((since || stale) && known(which) && gone(which)));
+  const over = { bodyOverhang: buildSides.over?.[sheet] };
+  const rects = slots.map((which) => (which === 'h' ? [0, 0, W, top] : [0, bottom, W, H]))
+    .filter((rect) => rect[3] > rect[1]).flatMap((rect) => subtractBodyInk(rect, dl)).flatMap((rect) => subtractBodyInk(rect, over));
+  if (buildSides.sheets.includes(sheet)) {
+    rects.push([0, top, Math.max(0, buildSides.left - 2), bottom], [Math.min(W, buildSides.right + 2), top, W, bottom]);
+  }
+  return rects.length ? { sheet, slots, clip: furnitureClipPath(rects, [0, 0, W, H]) } : null;
+}
+function showBuildFrame(div) {
+  const frame = div && buildFrameOf(div);
+  const src = frame && outerPicture(frame.sheet, outerImageKey(outerPaper));
+  if (div?.buildFrame && (div.buildFrame.parentNode !== div || div.buildFrame.dataset.src !== src)) {
+    div.buildFrame.remove();
+    div.buildFrame = null;
+  }
+  if (src && !div.buildFrame) {
+    const img = div.buildFrame = document.createElement('img');
+    img.className = 'build-frame';
+    img.dataset.src = src;
+    img.decoding = 'sync';
+    img.draggable = false;
+    img.alt = '';
+    img.since = performance.now();
+    img.onload = img.onerror = () => {
+      if (div.buildFrame === img) dressBuildFrame(div);
+    };
+    img.src = src;
+    div.append(img);
+  }
+  if (frame) {
+    div.buildFrame.style.clipPath = frame.clip;
+    div.buildFrame.slots = frame.slots;
+  }
+  if (div) dressBuildFrame(div);
+}
+// (the page's own number goes when the picture is there, not before)
+function dressBuildFrame(div) {
+  const img = div.buildFrame, there = img?.complete && img.naturalWidth > 0;
+  for (const which of ['h', 'f']) div.classList.toggle(`frame-slot-${which}`, Boolean(there && img.slots.includes(which)));
+}
+function awaitsBuildFrame(div) {
+  const img = div?.buildFrame;
+  const asked = outerPaper && div?.provisionalDl && buildSides?.key === outerPaper.key && !buildSides.here;
+  return Boolean(asked || img && !img.complete) && performance.now() - (asked ? buildSides : img).since < 1500;
+}
+
 // The exact page that is to show those bands is still decoding (the current
-// generation's: updateCanonState stages it on a sheet without one): the
-// host's cover stays until it is up, or the folio blinks out at the switch.
+// generation's: updateCanonState stages it on a sheet without one), or the
+// Build's sheet is: the host's cover stays until it is up, or the folio
+// blinks out at the switch.
 function awaitsRetainedFurniture(div) {
-  return Boolean(div?.dataset.canonPending) && !div.querySelector(':scope > img.canon') &&
+  return awaitsBuildFrame(div) || Boolean(div?.dataset.canonPending) && !div.querySelector(':scope > img.canon') &&
     retainedFurnitureRects(div, Number(canonical?.rev)).length > 0;
 }
 
@@ -6434,6 +6532,7 @@ function updateCanonState(n) {
   // barrier removes surplus pages only after its surviving pages commit.
   div.classList.remove('phantom');
   showRetainedFurniture(div);
+  showBuildFrame(div);
 }
 
 function updateBadge() {
@@ -12795,7 +12894,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       outer.every(outerSheetDecoded) && required.every(([, page]) => page.chapterCover ? outerSheetDecoded(page.chapterCover)
         : !page.classList.contains('awaiting-canonical') &&
         (Boolean(page.querySelector('svg')) ||
-          [...page.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0)));
+          [...page.querySelectorAll('img')].some((img) => img !== page.buildFrame && img.complete && img.naturalWidth > 0)));
     const postEmbedSnapshot = () => {
       try {
         if (editorSlides?.active()) editorSlides.render();

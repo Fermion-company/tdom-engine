@@ -18,7 +18,7 @@ const fn = (name) => {
 };
 const CODE = ['retainedFurnitureRects', 'showRetainedFurniture', 'awaitsRetainedFurniture', 'listFurniture', 'furnitureSlotOf', 'furnitureBandOf',
   'intersectPaperRects', 'subtractBodyInk', 'furnitureClipPath', 'commandDrawsInk'].map(fn).join('\n') +
-  '\nconst furnitureLists = new WeakMap(); function chunkInkOpenings() { return [{}]; }' +
+  '\nconst furnitureLists = new WeakMap(); function chunkInkOpenings() { return [{}]; } function awaitsBuildFrame() { return false; }' +
   '\nthis.showRetainedFurniture = showRetainedFurniture; this.awaitsRetainedFurniture = awaitsRetainedFurniture;';
 
 const geometry = { paperwidth: 595, paperheight: 842, topmargin: 0, headheight: 12, headsep: 18, textheight: 640, footskip: 30 };

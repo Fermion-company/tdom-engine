@@ -4511,6 +4511,20 @@ const server = http.createServer(async (req, res) => {
         return json(res, { error: error.message }, 400);
       }
     }
+    if (req.method === 'GET' && url.pathname === '/outer/sides') {
+      // (what app.js showBuildFrame may take from beside the text column)
+      const paper = outerPaper, geo = engine.geometry;
+      if (!paper || !geo || url.searchParams.get('k') !== paper.key) return json(res, { sheets: [] }, 404);
+      const margins = [geo.oddsidemargin ?? 0, geo.twoside ? geo.evensidemargin ?? geo.oddsidemargin ?? 0 : geo.oddsidemargin ?? 0];
+      const left = 72 + Math.min(...margins), right = 72 + Math.max(...margins) + geo.textwidth;
+      const top = 72 + (geo.topmargin ?? 0) + (geo.headheight ?? 0) + (geo.headsep ?? 0);
+      paper.around ??= aroundText(paper.pdf, { from: paper.before + 1, to: paper.afterFrom - 1, pages: paper.pages },
+        { left, right, top, bottom: top + geo.textheight }).catch(() => ({ sheets: [], over: {}, said: {}, offset: null }));
+      // (`stale`: the chapter was saved after that Build)
+      let stale = false;
+      try { stale = statSync(path.resolve(activeProject.sourceDir, paper.chapter)).mtimeMs > statSync(paper.pdf).mtimeMs; } catch { /* no such chapter here */ }
+      return json(res, { ...await paper.around, left, right, stale });
+    }
     if (req.method === 'GET' && url.pathname.startsWith('/outer/')) {
       const sheet = Number(url.pathname.slice('/outer/'.length).replace(/\.svg$/, ''));
       const file = [outerPaper?.key, outerPaper?.paper].includes(url.searchParams.get('k')) ? await outerPageSvg(sheet).catch(() => null) : null;

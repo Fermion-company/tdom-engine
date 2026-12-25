@@ -53,7 +53,7 @@ function viewer(extra = {}) {
   const state = {
     URL: { createObjectURL: () => 'blob:typed', revokeObjectURL() {} }, Blob: class {},
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
-    provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, ...extra,
+    provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, showBuildFrame() {}, ...extra,
   };
   vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout; this.typed = takeChapterPatch;`, state);
   const settle = () => { state.moved(); };

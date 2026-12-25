@@ -623,6 +623,30 @@ mark と LastPage の probe の値（空、番兵）は代わりの値で、変�
 | 画素を選ぶ | F4（帯と entry）。表示は v0.1.32 の見え方 | — | — |
 | 作り直し・転送・退役 | display list は `furnitureSig` が変わったページだけ作り直す。帯は chunk `__hf-<page>-<h/f>` で、command の `cv` が版 | ページ数が減っても、使っている generation の帯は持つ。ほかの generation の帯は無いページの分を捨てる | 帯は、次の generation が切り直すか置き換えるまで（隠れても捨てない） |
 
+### 途中の紙面の柱とタブ（長い本の章）
+
+長い本の章は、開いてから、または移ってからの数十秒、canonical のページを持たない。クラスが shipout で描くもの（小口のタブ、柱の罫、ノンブルの飾り）は canonical のページにしか無いので、その間は最後の Build の同じ番号のシートから借りる（`web/app.js` の `showBuildFrame`）。
+
+- 本文より上と下の帯は借りる。例外は 2 つ。canonical の帯がある slot は借りない。ページが自分の柱・脚を知っていて（`hfUnknown` でない）、そこに Build のシートに無い語があり、元が変わったかもしれない（display list の `hfSince` が Build を置いた後か、章が Build の後に保存されている `stale`）slot も借りない。`stale` は打った直後の自動保存で必ず立つので、それだけのときは、自分の柱が空でも借りる（クラスが shipout で描く柱は engine には空に見える）。元が変わって空になったとき（`hfSince`）は借りない。Build の本文が帯へはみ出した所は切り抜く（`/outer/sides` の `over`）。
+- 番号の違うシートからは何も借りない。root に表題や目次があって章の前にページが入ると、n ページ目は Build の n 枚目ではない。シートに刷られた番号は `/outer/sides` の `offset`（番号 − 紙の中の位置。過半のシートで同じ値のときだけ）で分かり、ページが自分の柱・脚に刷る番号（header job が答えた後のもの）と比べる。engine の `page.folio` は使えない。章だけを組むと 1 から数えるので、印刷される番号とはいつも違う。
+- 開いている最中と紙が替わる途中は `/outer/sides` が答えられないので、答えが来るまで聞き直す。
+- `hfSince` は、総ページ数だけが変わったときは、柱か脚が LastPage を印字するページでだけ動く。印字するかは header job が答えて初めて分かるので、答えが来たときに読み直す（`#furnitureSince`）。
+- 本文の左右は、章のほかの同じ偶奇のシートにも同じ場所に同じ語があるシートだけで借りる（`GET /outer/sides`、`early-block.js` の `aroundText`）。傍注は打鍵で動くので借りない。
+- 借りた絵が届くまで、ページ自身のノンブルは消さない。canonical のページが出たら全部外す。
+
+## 10.7b 長い本の章の canonical を早める（compile ahead）
+
+章の打鍵は、root も preamble が読むものも変えない。一方、本の preamble は章の本文と同じくらいかかる（435 ページの本で 10 s と 16 s）。長い本の 1 章を Live にしている間だけ（`canonical.js` の `#oneChapter()`）、次の canonical の lualatex を、組む文が決まる前に始める。実装は `engine/checkpoint/compile-ahead.js` と `compile-gate.lua`。
+
+- **止まる場所**: `begindocument/before` のフックで `TDOMGATE` を書き、stdin の `go` を待つ。aux、本文、本文が読むファイルは、どれもその後で開かれる。engine が先に無くなれば stdin が閉じて終わる。フックの無い古い形式では止まらず、普通の compile と同じに終わる。
+- **数**: 先に始めるのは次の 1 回そのもので、余分な 1 本ではない。canonical の lualatex はいつも 1 本だけ。始めるのは、タイマーの時刻から preamble の時間だけ前。60 秒使われなければ終わらせる。
+- **使う条件**（`#takeAhead`）: root の文が同じで、preamble が読んだファイル（recorder の一覧）が 1 つも変わっていないこと。違えば捨てて初めから組む。
+- **文を待つ**: 開く途中に打たれた文がまだ engine に届いていないか、届いた編集を engine が組んでいる最中のとき（`textToCome`）は、15 秒まで止まったまま待つ。打つ前の版の紙面を 1 回分余計に組まないため。
+- **最初の紙面を新しい文に譲る**: 開いて最初の compile でも、1 pass 目を終えた時に新しい文が待っていれば、古い文の 2 pass 目は組まない（1 回だけ）。終えた pass の aux はその章のものとして残し、新しい文の compile はそこから始める。
+- **章の aux**（`#keepWindowSeed`）: 章ごとに、最後の compile の aux 一式（`\include` の子の .aux も）を `aux-seeds/windows/` に残す（256 章まで、preamble の文が同じときだけ使う）。次にその章を開くか訪れたときは 1 pass で済む。`\include` の子の .aux は canon.aux が動かなくても変わるので、長い本の章では pass の収束の判定に子の中身も入れる。初めて見る章は 2 pass かかる。`remember picture` の位置のように、aux が無くても TeX が何も警告しないものがあるので、1 pass 目の紙面を先に見せることはしない。
+- **章を移ったとき**（`noteWindow`）: 前の章の compile はそこで終わらせ、新しい章の preamble を読み始める。新しい章の最初の compile は、idle と cooldown を待たない（`#entersChapter`）。開くときの章の名前は `/open` の `book` が持つので、開いた後に同じ章を名乗る `/outer` が来ても、始めた compile は止めない。
+- **切るとき**: `TDOM_CANON_AHEAD=0`。
+
 ## 10.8 page-context rescue
 
 非同期 rescue の採択で後続の galley が変わった場合、その block の exact render も再予約する。旧 galley の描画が先に完了していても、修正された段落・数式・脚注の chunk を現在の galley 世代で作り直す。

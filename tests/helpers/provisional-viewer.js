@@ -43,7 +43,7 @@ export function provisionalViewer(pages, canonicalCount = pages.length, select =
     openingDirectInput: null,
     deferredDirectPresentationEvents: [], canonicalAnchorPreview: null, canonicalAnchorPendingPatch: null,
     directPresentationBlocked: () => false, ensureOpaqueBatchEditorTargetPage: () => true,
-    outerSheetDecoded: () => true, // (no outer paper here)
+    outerSheetDecoded: () => true, outerPaper: null, // (no outer paper here)
     captureDirectEditorPageScroll() {}, applyStagedDirectEditor() {}, scheduleViewportWarm() {},
     scheduleChunkPrefetch() {}, // (pictures are not fetched here)
     patchProvisionalSvg: () => false, spliceSvgChildren() {}, // (these shells hold no SVG: a page is put in whole)

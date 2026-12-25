@@ -388,6 +388,11 @@ test('a host names an outer paper: its sheets are served, and the revision its c
   assert.equal((await fetch(`${base}/outer/2.svg?k=${encodeURIComponent(outer.paper)}`)).status, 200, 'the chapter\'s own sheet, until its page is ready');
   assert.equal((await fetch(`${base}/outer/${pages + 1}.svg?k=${encodeURIComponent(outer.paper)}`)).status, 404);
   assert.equal((await fetch(`${base}/outer/1.svg?k=stale`)).status, 404, 'another paper\'s key');
+  const sides = await fetch(`${base}/outer/sides?k=${encodeURIComponent(outer.key)}`);
+  assert.equal(sides.status, 200);
+  const { sheets, left, right } = await sides.json();
+  assert.ok(sheets.length && sheets.every((sheet) => sheet > 1 && sheet <= pages) && left > 0 && right > left, 'the chapter\'s sheets with nothing of the text beside it');
+  assert.equal((await fetch(`${base}/outer/sides?k=stale`)).status, 404);
   assert.equal((await post({ clear: true }))[0], 200);
   assert.equal((await (await fetch(`${base}/status`)).json()).outer, null);
 
