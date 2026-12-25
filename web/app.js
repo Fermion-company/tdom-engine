@@ -12047,6 +12047,65 @@ function scheduleLiveSearchRefresh() {
   });
 }
 
+// A sheet far from the viewport has no picture yet (canonicalStageObserver
+// stages the near ones, a Build sheet's image is lazy): a move straight to it
+// stood on white paper until the picture came (0.2-0.4 s, a 19-page chapter).
+// The sheets a move brings into view are asked for first, and the move waits
+// for them, no longer than ARRIVAL_MS. The place itself is worked out when it
+// moves. A newer move takes its place; the reader's own hand on the paper
+// (settleArrival) makes it at once.
+const ARRIVAL_MS = 1500;
+let arrival = null; // { move }
+const pictureOwed = (sheet) => {
+  if (!sheet.classList?.contains('page')) return sheet.querySelector('img')?.complete === false;
+  // (a page nothing exact was made of yet is owed by a compile: not waited for)
+  return sheet.classList.contains('awaiting-canonical') && Boolean(sheet.dataset.canonWanted);
+};
+// The sheets in view once `paperY` of `page` stands at the top of the
+// viewport, or at its centre.
+function sheetsAround(page, paperY = 0, center = true) {
+  const box = page.getBoundingClientRect();
+  if (!(box.height > 0)) return [];
+  const ratio = Math.max(0, Math.min(1, Number(paperY) / Math.max(1, Number(activePaperGeometry(page).height))));
+  const top = box.top + ratio * box.height - (center ? pagesEl.clientHeight / 2 : 0);
+  return [...(outerPaper ? outerBeforeEl.children : []), ...pageDivs.values(),
+    ...(outerPaper ? [...outerTailEl.children, ...outerAfterEl.children] : [])].filter((sheet) => {
+    const rect = sheet.getBoundingClientRect();
+    return rect.height > 0 && rect.top < top + pagesEl.clientHeight && rect.top + rect.height > top;
+  });
+}
+function askForSheets(sheets) {
+  for (const sheet of sheets) {
+    if (!pictureOwed(sheet)) continue;
+    const img = sheet.classList?.contains('page') ? null : sheet.querySelector('img');
+    if (img) img.loading = 'eager';
+    else if (sheet.canonDeferred) {
+      sheet.dataset.canonStage = sheet.dataset.canonWanted;
+      updateCanonState(Number(sheet.dataset.page));
+    }
+  }
+}
+function arrive(page, paperY, center, move) {
+  arrival = null;
+  const sheets = sheetsAround(page, paperY, center);
+  askForSheets(sheets);
+  const owed = sheets.filter(pictureOwed);
+  if (!owed.length) return void move();
+  const coming = arrival = { move };
+  const until = performance.now() + ARRIVAL_MS;
+  const look = () => {
+    if (arrival !== coming) return;
+    if (performance.now() < until && owed.some((sheet) => sheet.isConnected !== false && pictureOwed(sheet))) setTimeout(look, 30);
+    else settleArrival();
+  };
+  setTimeout(look, 30);
+}
+function settleArrival() {
+  const coming = arrival;
+  arrival = null;
+  coming?.move();
+}
+
 async function runLiveSearch(rawQuery, findPrevious = false, preserveIndex = false) {
   const epoch = ++liveSearchEpoch;
   const query = String(rawQuery ?? '').trim();
@@ -12143,7 +12202,8 @@ async function runLiveSearch(rawQuery, findPrevious = false, preserveIndex = fal
     marker.style.height = `${((box.bottom - box.y) / height) * 100}%`;
     result.page.appendChild(marker);
   });
-  results[current]?.page.scrollIntoView({ block: 'center' });
+  const found = results[current]?.page;
+  if (found) arrive(found, Number(activePaperGeometry(found).height) / 2, true, () => found.scrollIntoView({ block: 'center' }));
 }
 
 function lineColToOffset(text, line, col) {
@@ -12939,6 +12999,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       const job = { host, data, wantsMarker, active, current, firstY: null, signal: controller?.signal };
       jumpRefining = job;
+      // (the host's place is where it goes when nothing better is found in time)
+      if (host?.page?.isConnected) askForSheets(sheetsAround(host.page, host.y));
       const fallback = setTimeout(() => jumpFallback(job), JUMP_FIRST_MOVE_MS);
       let refinementTimer;
       const expired = new Promise(resolve => {
@@ -12985,14 +13047,19 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       dismissSyncMarker();
       if (outerPaper) {
         const element = paperPageElement(Number(n));
-        if (element) scrollPageToViewport(element);
+        if (element) {
+          arrive(element, 0, false, () => {
+            const now = element.isConnected === false ? paperPageElement(Number(n)) : element;
+            if (now) scrollPageToViewport(now);
+          });
+        }
         return;
       }
       // (beamer: a page asked for by its number becomes the step its slide shows)
       if (typeof showSlideStepOfPage === 'function') showSlideStepOfPage(Math.round(Number(n)));
       const entry = pageEntryFor(Number(n));
       if (!entry) return;
-      scrollPageToViewport(entry[1]);
+      arrive(entry[1], 0, false, () => scrollPageToViewport((pageEntryFor(Number(n)) ?? entry)[1]));
     };
     returnToSlide = scrollToPage;
     updateSlideToolbar = scheduleEmbedSnapshot;
@@ -13121,6 +13188,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
             if (opening) scrollPageToViewport(page, y, true);
             page.dataset.canonStage = `/canonical/${hit.page}.svg?c=${hit.id}`;
             updateCanonState(Number(hit.page));
+            askForSheets(sheetsAround(page, y).filter((sheet) => sheet !== page));
           }
           // A new mapping must not be painted on old canonical pixels or on
           // a resident pagination that the authority has yet to replace.
@@ -13186,9 +13254,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (syncMarkerTimer !== null) clearSyncMarker();
     };
     for (const type of ['wheel', 'pointerdown', 'touchstart']) {
-      pagesEl.addEventListener(type, () => dismissSyncMarker(), { passive: true, capture: true });
+      pagesEl.addEventListener(type, () => { settleArrival(); dismissSyncMarker(); }, { passive: true, capture: true });
     }
-    document.addEventListener('keydown', () => dismissSyncMarker(), true);
+    document.addEventListener('keydown', () => { settleArrival(); dismissSyncMarker(); }, true);
     window.addEventListener('resize', () => dismissSyncMarker());
     // SyncTeX's block (paper points from the top) on this page, in page pixels.
     const syncBlockBox = (page, data) => {
@@ -13262,7 +13330,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         if (outside) {
           const y = syncPointY(outside, data);
           alignViewport(outside, data);
-          scrollPageToViewport(outside, y, true);
+          // (a handoff is made under the host's paper: nothing to wait for)
+          if (handoff) scrollPageToViewport(outside, y, true);
+          else arrive(outside, y, true, () => scrollPageToViewport(outside, y, true));
           embedViewportToken = handoff ? data.viewportToken : null;
           embedViewportSheet = handoff ? outside : null;
           embedViewportPointY = handoff ? y : null;
@@ -13317,6 +13387,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // move, its box once the page shows that generation. Otherwise (the
       // last Build's SyncTeX) it is a first approximation for a source line:
       // the frame gives the exact lookup up to 1.2 s before landing there.
+      arrival = null; // (this place takes that of a move still waiting)
       const live = data.liveRevision;
       const liveExact = !handoff && Boolean(live) && Number(live.documentEpoch) === documentReset.adoptedEpoch &&
         Number(live.srcRev) === Number(appliedSrcRev);
@@ -13324,7 +13395,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         Number.isInteger(Number(data.sourceLine)) && Number(data.sourceLine) >= 1;
       if (openingPreview && refine) scrollPageToViewport(page, y, true);
       else if (refine || liveExact && wantsMarker) syncScrollTop = pagesEl.scrollTop;
-      else if (wantsMarker) jumpScroll(page, y);
+      else if (wantsMarker) arrive(page, y, true, () => jumpScroll(page, y));
       else scrollPageToViewport(page, y, true);
       if (!handoff) handoffHoldUntil = 0;
       else if (embedViewportToken !== data.viewportToken) handoffHoldUntil = viewClock() + 10_000;
@@ -13389,6 +13460,7 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       // (the host revealed the paper its handoff placed: the reader's place is kept again)
       else if (d.action === 'handoff-done') handoffHoldUntil = 0;
       else if (d.action === 'page-prev' || d.action === 'page-next') {
+        settleArrival(); // (counted from the page the last press asked for)
         const page = toolbarPage(outerPaper ? paperTopPage() : currentTopPage(), sortedPages());
         scrollToPage(page + (d.action === 'page-prev' ? -1 : 1));
       }

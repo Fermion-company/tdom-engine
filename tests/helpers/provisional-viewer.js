@@ -156,6 +156,7 @@ export function jumpViewer({ fetch, pages = 2, events = false } = {}) {
     outerPaper: null,
     sameSourceFile: (a, b) => a === b, scheduleEmbedSnapshot() {},
     requestAnimationFrame(fn) { fn(); },
+    performance: { now: () => state.clock ?? 0 },
     canonicalIdFromSrc: src => Number(/\?c=(\d+)/.exec(src)?.[1]),
     presentedShippingPageState: page => page?.dataset.canonPresentedSrc?.startsWith('/ship/'),
     activePaperGeometry: () => ({ width: 600, height: 800 }),
@@ -181,8 +182,9 @@ export function jumpViewer({ fetch, pages = 2, events = false } = {}) {
     page.getBoundingClientRect = () => ({ top: (number - 1) * 820 - state.pagesEl.scrollTop, left: 0, width: 600, height: 800 });
     page.appendChild = marker => { marker.parent = page; page.markers.push(marker); };
   }
-  vm.runInContext(span('    const pageEntryFor =', "    window.addEventListener('message',") +
-    '\nthis.jump = scrollToSync; this.refine = refineSyncToSource;', state);
+  vm.runInContext(span('const ARRIVAL_MS =', 'async function runLiveSearch') +
+    span('    const pageEntryFor =', "    window.addEventListener('message',") +
+    '\nthis.jump = scrollToSync; this.refine = refineSyncToSource; this.goTo = scrollToPage;', state);
   state.flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
   state.tick = async () => {
     for (const [id, timer] of [...timers]) if (timer.ms === 250) { timers.delete(id); timer.fn(); }
