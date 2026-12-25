@@ -63,6 +63,7 @@ import {
   verticalRowAtPoint, locateVerticalSource,
 } from './jump-sync.js';
 import { drawPagePicture } from './page-picture.js';
+import { CompileAhead } from './compile-ahead.js';
 
 const execFileP = promisify(execFile);
 // A pass's SyncTeX is read a line at a time, keeping only what a lookup
@@ -230,6 +231,8 @@ const AUX_FILES = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.ou
 // chapters whose aux family is kept while another one is live (a few KB each)
 const MAX_WINDOW_AUX = 64;
 const MAX_CARRIED_BYTES = 256 * 1024;
+// how long a compile whose preamble is read waits for text the host has announced
+const TEXT_TO_COME_MS = 15_000;
 const SVG_CACHE_MAX = 400; // pages kept as SVG strings (LRU)
 // Keep the latest result plus three predecessors. A browser may still be
 // presenting generation N while generation N+1 is compiling/loading; those
@@ -245,6 +248,22 @@ const PROJECT_SEED_DIR = 'aux-seeds';
 const PROJECT_SEED_VERSION = 1;
 const PROJECT_SEED_MAX_FILES = 64;
 const PROJECT_SEED_MAX_BYTES = 32 * 1024 * 1024;
+// the same of each chapter of a long document (#keepWindowSeed), in a folder of its own
+const WINDOW_SEED_DIR = 'windows';
+const WINDOW_SEED_MAX_FILES = 256;
+
+// the newest `most` of a folder's seed files
+function pruneSeeds(dir, most) {
+  const names = readdirSync(dir).filter((name) => name.endsWith('.json'));
+  if (names.length <= most) return;
+  const byAge = names
+    .map((name) => {
+      try { return { name, mtime: statSync(path.join(dir, name)).mtimeMs }; } catch { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.mtime - b.mtime);
+  for (const { name } of byAge.slice(0, byAge.length - most)) rmSync(path.join(dir, name), { force: true });
+}
 
 function preambleHash(source) {
   const text = String(source ?? '').replace(/\r\n?/g, '\n');
@@ -414,6 +433,14 @@ export class CanonicalRenderer {
     this.windows = []; // the chapter the host keeps live, from a revision on: { chapter, rev, before } (noteWindow)
     this.windowAux = new Map(); // chapter -> the aux family its last compile ended with
     this.auxWindow = null; // the chapter whose aux family is in the work directory
+    this.partOfBook = false; // the open document is one chapter of a long one (server.js)
+    this.baselineGaveWay = false; // its first compile was left for a newer text between two passes
+    this.ahead = null; // the next compile, its preamble read before its text is settled (compile-ahead.js)
+    this.aheadTimer = null;
+    this.preambleMs = 0; // what the last one's preamble took
+    this.rootSource = null; // the source last scheduled
+    this.leftLatex = null; // the run ended because its chapter was left
+    this.textToCome = null; // (rev) => whether text typed after `rev` is on its way (server.js)
     this.disposed = false;
     this.resetting = false;
     this._texts = null;
@@ -754,6 +781,7 @@ export class CanonicalRenderer {
     this.timerDueAt = 0;
     const job = this.pendingJob;
     this.pendingJob = null;
+    void this.#dropAhead();
     this.lastError = null;
     // (a good generation is current again: a later failure starts a new run
     // of failures, with its own waiver of the cost cooldown)
@@ -988,18 +1016,7 @@ export class CanonicalRenderer {
         seeds: childAux ? undefined : seeds };
       writeFileSync(tmp, JSON.stringify(stored), 'utf8');
       renameSync(tmp, file);
-      const names = readdirSync(dir).filter((name) => name.endsWith('.json'));
-      if (names.length > PROJECT_SEED_MAX_FILES) {
-        const byAge = names
-          .map((name) => {
-            try { return { name, mtime: statSync(path.join(dir, name)).mtimeMs }; } catch { return null; }
-          })
-          .filter(Boolean)
-          .sort((a, b) => a.mtime - b.mtime);
-        for (const { name } of byAge.slice(0, byAge.length - PROJECT_SEED_MAX_FILES)) {
-          rmSync(path.join(dir, name), { force: true });
-        }
-      }
+      pruneSeeds(dir, PROJECT_SEED_MAX_FILES);
     } catch {
       // Seeds are an optimisation: a failed write leaves the next open to
       // run its fixpoint from nothing.
@@ -1069,6 +1086,7 @@ export class CanonicalRenderer {
   }
 
   #removeMutableCompileArtifacts() {
+    this.auxWindow = undefined; // (no chapter's aux family is left)
     const pending = [this.workDir];
     while (pending.length) {
       const dir = pending.pop();
@@ -1156,6 +1174,16 @@ export class CanonicalRenderer {
         /* the compile may have finished between spawn/tracking and the lease */
       }
     }
+  }
+
+  // A run begun in the background that a viewer now waits for.
+  #releaseToDisplay(child) {
+    if (!this.authorityChildren.delete(child)) return;
+    this.buildHeavyChildren.add(child);
+    const asGroup = this.authorityPausedPids.get(child.pid);
+    if (asGroup === undefined) return;
+    try { process.kill(asGroup ? -child.pid : child.pid, 'SIGCONT'); } catch { /* already gone */ }
+    this.authorityPausedPids.delete(child.pid);
   }
 
   #resumeAuthority() {
@@ -1273,20 +1301,46 @@ export class CanonicalRenderer {
       return;
     }
     this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev, before }];
+    // (named late: what compiles is this very chapter's)
+    if (!(this.runningJob?.rev >= rev)) this.#leaveChapter();
+  }
+
+  // Another chapter is in front. What compiles is a chapter nobody sees any
+  // more: it ends here, and the preamble of the next one is read while the
+  // host's text of it is on its way.
+  #leaveChapter() {
+    const { running, runningJob } = this;
+    if (running) {
+      if (!runningJob?.superseding || !runningJob.latex || this.buildLease) return;
+      this.leftLatex = runningJob.latex;
+      this.#killLatex(runningJob.latex);
+    }
+    void Promise.resolve(running).then(() => {
+      if (typeof this.rootSource === 'string') this.compileAhead(this.rootSource);
+    });
   }
 
   #windowOf(rev) {
     return this.windows.findLast((window) => window.rev <= rev)?.chapter ?? null;
   }
 
+  // The first compile of a chapter the reader went to: there is no exact page
+  // of it, as of a document just opened, and nothing it would repeat.
+  #entersChapter(job) {
+    const chapter = job && this.last ? this.#windowOf(job.rev) : null;
+    return chapter !== null && chapter !== this.#windowOf(this.last.rev) &&
+      !(this.lastError && this.#windowOf(this.lastError.rev) === chapter);
+  }
+
   // Another chapter has another aux family: started from the one of the
   // chapter before it, its compile runs twice at least. A chapter the reader
-  // comes back to starts from its own.
+  // comes back to starts from its own, also in a later session.
   #placeWindowSeed(job) {
     const chapter = this.#windowOf(job.rev);
     if (chapter === this.auxWindow) return false;
     this.auxWindow = chapter;
-    const kept = chapter !== null ? this.windowAux.get(chapter) : null;
+    if (chapter === null) return false;
+    const kept = this.windowAux.get(chapter) ?? this.#storedWindowSeed(chapter, job.source);
     if (!kept) return false;
     try {
       for (const name of AUX_FILES) {
@@ -1294,7 +1348,13 @@ export class CanonicalRenderer {
         if (text === undefined) rmSync(path.join(this.workDir, name), { force: true });
         else writeFileSync(path.join(this.workDir, name), text, 'utf8');
       }
-      for (const [name, text] of Object.entries(kept.included)) writeFileSync(path.join(this.workDir, name), text);
+      // (its index too: one that was not there yet asks for another pass, #runIndexTools)
+      if (kept.files.ind !== undefined) writeFileSync(path.join(this.workDir, 'canon.ind'), kept.files.ind, 'utf8');
+      for (const [name, text] of Object.entries(kept.included)) {
+        const file = path.join(this.workDir, name);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, text);
+      }
       return true;
     } catch {
       return false; // the compile settles what is there
@@ -1321,14 +1381,79 @@ export class CanonicalRenderer {
     return carried;
   }
 
-  #keepWindowSeed(generation) {
+  #ownFile(name) {
+    return isPathInside(this.workDir, path.resolve(this.workDir, name));
+  }
+
+  #windowSeedFile(chapter) {
+    if (!this.projectSeedKey || process.env.TDOM_CANON_PROJECT_SEEDS === '0') return null;
+    const key = createHash('sha256').update(`${this.projectSeedKey}\0${chapter}`).digest('hex').slice(0, 32);
+    return path.join(this.workDir, PROJECT_SEED_DIR, WINDOW_SEED_DIR, `${key}.json`);
+  }
+
+  /** What an engine before this one kept of a chapter, made by the same preamble. */
+  #storedWindowSeed(chapter, source) {
+    const file = this.#windowSeedFile(chapter);
+    if (!file) return null;
+    try {
+      const stored = JSON.parse(readFileSync(file, 'utf8'));
+      if (stored.version !== PROJECT_SEED_VERSION || stored.preamble !== preambleHash(source) ||
+          typeof stored.files?.aux !== 'string' || Object.values(stored.files).some((text) => typeof text !== 'string') ||
+          Object.keys(stored.included).some((name) => !this.#ownFile(name))) return null;
+      const included = Object.fromEntries(Object.entries(stored.included).map(([name, bytes]) => [name, Buffer.from(bytes, 'base64')]));
+      return { files: stored.files, included };
+    } catch {
+      return null;
+    }
+  }
+
+  #storeWindowSeed(chapter, { files, included }, source) {
+    const file = this.#windowSeedFile(chapter);
+    if (!file) return;
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      const text = JSON.stringify({ version: PROJECT_SEED_VERSION, preamble: preambleHash(source), files,
+        included: Object.fromEntries(Object.entries(included).map(([name, bytes]) => [name, Buffer.from(bytes).toString('base64')])) });
+      if (text.length > PROJECT_SEED_MAX_BYTES) return;
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(tmp, text, 'utf8');
+      renameSync(tmp, file);
+      pruneSeeds(path.dirname(file), WINDOW_SEED_MAX_FILES);
+    } catch {
+      try { rmSync(tmp, { force: true }); } catch { /* the chapter's next first compile starts from none */ }
+    }
+  }
+
+  // (a run started from it failed)
+  #dropWindowSeed(job) {
+    const chapter = this.#windowOf(job.rev);
+    if (chapter === null) return;
+    this.windowAux.delete(chapter);
+    const file = this.#windowSeedFile(chapter);
+    if (file) try { rmSync(file, { force: true }); } catch { /* best effort */ }
+  }
+
+  // the aux family the last run left, and its index
+  #seedFiles() {
+    const files = {};
+    for (const name of [...AUX_FILES, 'canon.ind']) {
+      const file = path.join(this.workDir, name);
+      if (existsSync(file)) files[path.extname(name).slice(1)] = readFileSync(file, 'utf8');
+    }
+    return files;
+  }
+
+  // (of a compile that landed, or of one left between two passes)
+  #keepWindowSeed(generation, source) {
     const chapter = this.#windowOf(generation.rev);
     this.auxWindow = chapter;
     if (chapter === null) return;
     this.windowAux.delete(chapter);
     const carried = this.#carriedFiles();
     if (!carried) return;
-    this.windowAux.set(chapter, { files: generation.seedFiles, included: { ...generation.includedAux, ...carried } });
+    const kept = { files: generation.seedFiles, included: { ...generation.includedAux, ...carried } };
+    this.windowAux.set(chapter, kept);
+    this.#storeWindowSeed(chapter, kept, source);
     if (this.windowAux.size > MAX_WINDOW_AUX) this.windowAux.delete(this.windowAux.keys().next().value);
   }
 
@@ -1385,6 +1510,7 @@ export class CanonicalRenderer {
     const timer = setTimeout(() => this.#releaseBuildLease(requestId, token, 'expired'), duration);
     timer.unref?.();
     this.buildLease = { requestId, token, expiresAt, timer };
+    void this.#dropAhead();
     clearTimeout(this.timer);
     this.timer = null;
     this.timerDueAt = 0;
@@ -1727,6 +1853,7 @@ export class CanonicalRenderer {
     // audit runs (fuzz on CI) compare provisional state only — a full
     // lualatex per engine would OOM a 7GB hosted runner for nothing
     if (process.env.TDOM_NO_CANONICAL === '1') return;
+    this.rootSource = source;
     // The edits round-tripped back to compiled content (a root undo, or a
     // child file restored to its compiled bytes): the last generation is the
     // exact compile of this revision and is rebound to it right here, so the
@@ -1935,6 +2062,120 @@ export class CanonicalRenderer {
       this.timerDueAt = 0;
       this.#drain({ waitForResident: true });
     }, wait);
+    this.#armAhead();
+  }
+
+  // ------------------------------------------- the preamble ahead of the text
+
+  #oneChapter() {
+    return (this.partOfBook || (this.windows.at(-1)?.chapter ?? null) !== null) && process.env.TDOM_CANON_AHEAD !== '0';
+  }
+
+  /** canon.tex for a source. */
+  #rootText(source) {
+    const { preamble } = documentBounds(source);
+    return (preambleFromFolder(source.slice(0, preamble.end), source, this) + source.slice(preamble.end)).replace(/\r\n?/g, '\n');
+  }
+
+  // The compile the timer waits for is begun so much earlier that its
+  // preamble is read when it is due.
+  #armAhead() {
+    clearTimeout(this.aheadTimer);
+    this.aheadTimer = null;
+    if (!this.timer || !this.pendingJob || !(this.preambleMs > 0) || !this.#oneChapter()) return;
+    this.aheadTimer = setTimeout(() => {
+      this.aheadTimer = null;
+      if (this.pendingJob && !this.running) this.compileAhead(this.pendingJob.source, { background: !this.#hasDisplayDemand(this.pendingJob) });
+    }, Math.max(0, this.timerDueAt - Date.now() - this.preambleMs));
+    this.aheadTimer.unref?.();
+  }
+
+  /** Begin the next compile of a chapter with the preamble of `source`. */
+  compileAhead(source, { background = true } = {}) {
+    if (this.disposed || this.resetting || this.buildLease || this.running || this.aheadLeaving || !this.#oneChapter()) return null;
+    const text = this.#rootText(source);
+    if (this.ahead) {
+      if (this.ahead.text === text && this.ahead.state !== 'ended') {
+        // (begun in the background, waited for now: typing holds it no more)
+        if (!background) this.#releaseToDisplay(this.ahead.child);
+        return this.ahead;
+      }
+      void this.#dropAhead();
+      return null;
+    }
+    const furnitureWatch = this.furnitureWatch ?? '';
+    let run;
+    try {
+      const tex = path.join(this.workDir, 'canon.tex');
+      writeFileSync(tex, text, 'utf8');
+      run = this.#launchLatex(tex, background, this.#placeFurnitureWatch(furnitureWatch), true, true);
+    } catch {
+      return null; // (the compile itself says what is wrong)
+    }
+    run.catch(() => { /* whoever takes it reports it */ });
+    this.ahead = new CompileAhead({ text, run, furnitureWatch, inputEpoch: this.inputEpoch, now: () => this.awakeNow(),
+      kill: (child) => this.#killLatex(child) });
+    const { ahead } = this;
+    // (begun for a text that did not come: it holds a preamble's memory)
+    void ahead.arrival.then(() => {
+      setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, 60_000).unref?.();
+    });
+    return ahead;
+  }
+
+  // (it writes the same canon.* files: nothing else may start before it is gone)
+  #dropAhead() {
+    clearTimeout(this.aheadTimer);
+    this.aheadTimer = null;
+    const ahead = this.ahead;
+    if (!ahead) return this.aheadLeaving ?? Promise.resolve();
+    this.ahead = null;
+    const leaving = this.aheadLeaving = ahead.stop().finally(() => {
+      if (this.aheadLeaving === leaving) this.aheadLeaving = null;
+    });
+    return leaving;
+  }
+
+  /** The run begun for this very root, waiting at the end of its preamble,
+   * when nothing it has read is another text now; otherwise none is left. */
+  async #takeAhead(text) {
+    const ahead = this.ahead;
+    if (ahead?.text === text && await ahead.arrival && ahead === this.ahead && this.#aheadCurrent(ahead)) {
+      this.ahead = null;
+      this.preambleMs = ahead.ms;
+      return ahead;
+    }
+    await this.#dropAhead();
+    return null;
+  }
+
+  #aheadCurrent(ahead) {
+    const read = this.#recordedProjectInputs();
+    if (!read) return false;
+    const changed = new Set();
+    for (let epoch = ahead.inputEpoch + 1; epoch <= this.inputEpoch; epoch++) {
+      const paths = this.inputInvalidations.get(epoch);
+      if (!paths) return false;
+      for (const file of paths) changed.add(file);
+    }
+    return read.every(([logical, recorded]) => {
+      if (changed.has(logical) || !this.#readsEffective(logical, recorded)) return false;
+      try { return statSync(recorded).mtimeMs < ahead.startedAt; } catch { return false; }
+    });
+  }
+
+  // (a text the editor came to hold after TeX had listed the folders may
+  // have been read from its saved file)
+  #readsEffective(logical, recorded) {
+    try { return realpathSync(this.#effectiveInputPath(logical)) === realpathSync(recorded); } catch { return false; }
+  }
+
+  #killLatex(child) {
+    if (!child?.pid) return;
+    try {
+      if (this.authorityChildren.has(child)) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
   }
 
   // A paragraph in a short article should not wait out the idle window of
@@ -1962,6 +2203,7 @@ export class CanonicalRenderer {
    * use a short debounce plus a half-duty cost cooldown. Public for tests.
    */
   delayFor(job = this.pendingJob, { preserveIdleStart = false } = {}) {
+    if (this.#entersChapter(job)) return 0;
     const now = Date.now();
     const since = now - this.lastEndAt;
     const demanded = this.#hasDisplayDemand(job);
@@ -2145,6 +2387,26 @@ export class CanonicalRenderer {
         return;
       }
     }
+    if (this.#oneChapter() && !this.#generationCurrent(this.last, job.source)) {
+      // The job stays pending while the preamble is read, and while what was
+      // typed since is on its way here: the compile is of the newest text.
+      if (this.aheadLeaving) await this.aheadLeaving;
+      const ahead = this.pendingJob && this.compileAhead(this.pendingJob.source, { background: !this.#hasDisplayDemand(this.pendingJob) });
+      if (ahead?.state === 'preamble') {
+        await ahead.arrival;
+        return this.#drain({ waitForResident });
+      }
+      if (ahead?.state === 'gate' && this.textToCome?.(job.rev) && this.awakeNow() - ahead.awakeAtStart - ahead.ms < TEXT_TO_COME_MS) {
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        return this.#drain({ waitForResident });
+      }
+      if (this.running) {
+        await this.running;
+        if (this.pendingJob && !this.timer && !this.disposed) this.#armPending(this.delayFor(this.pendingJob));
+        return;
+      }
+      if (this.pendingJob !== job || this.buildLease) return this.#drain({ waitForResident });
+    }
     if (this.#hasColdBaselineCatchup(job)) this.coldBaselineCatchup = null;
     if (this.openingCatchup) {
       this.openingCatchupSpent = this.openingCatchup.baselineId;
@@ -2169,6 +2431,7 @@ export class CanonicalRenderer {
       inputEpoch: job.inputEpoch,
       fallbackReason: job.fallbackReason,
       srcHash: this.#sourceHash(job.source, job.inputEpoch),
+      superseding: true,
     };
     this.running = this.#compile({
       ...job,
@@ -2182,6 +2445,8 @@ export class CanonicalRenderer {
       superseding: true,
     })
       .catch((err) => {
+        // (its chapter was left before the one in front has a text: that may yet not come)
+        if (err?.tdomLeft && compileEpoch === this.compileEpoch && !this.disposed) this.pendingJob ??= job;
         if (compileEpoch !== this.compileEpoch || err?.tdomSuperseded) return;
         this.lastError = {
           rev: job.rev,
@@ -2271,7 +2536,8 @@ export class CanonicalRenderer {
     // once more from nothing, which is exactly the unseeded behaviour. The
     // failed run already removed its mutable aux files.
     const projectSeeded = this.projectSeedsPlaced === true;
-    const seeded = this.#placeWindowSeed(job) || this.#placePaginationSeed(job) || this.#placeOutputSeed(job) || projectSeeded;
+    const windowSeeded = this.#placeWindowSeed(job);
+    const seeded = windowSeeded || this.#placePaginationSeed(job) || this.#placeOutputSeed(job) || projectSeeded;
     this.projectSeedsPlaced = false;
     try {
       return await this.#compileOnce(job);
@@ -2279,6 +2545,7 @@ export class CanonicalRenderer {
       const epoch = job.compileEpoch ?? this.compileEpoch;
       if (!seeded || error?.tdomSuperseded || this.disposed || epoch !== this.compileEpoch) throw error;
       if (projectSeeded) this.#dropProjectSeeds();
+      if (windowSeeded) this.#dropWindowSeed(job);
       return this.#compileOnce(job);
     }
   }
@@ -2290,19 +2557,30 @@ export class CanonicalRenderer {
       err.tdomSuperseded = true;
       return err;
     };
-    const compileStartedAt = performance.timeOrigin + performance.now();
-    const awakeAtStart = this.awakeNow();
+    // (between two passes)
+    const leave = () => {
+      const seedFiles = this.#seedFiles();
+      this.#keepWindowSeed({ rev, seedFiles, includedAux: includedAuxOf(seedFiles.aux, this.workDir) }, source);
+      throw superseded();
+    };
     const srcHash = this.#sourceHash(source, inputEpoch);
     const tex = path.join(this.workDir, 'canon.tex');
-    const { preamble } = documentBounds(source);
-    const head = source.slice(0, preamble.end);
-    writeFileSync(tex, (preambleFromFolder(head, source, this) + source.slice(preamble.end)).replace(/\r\n?/g, '\n'), 'utf8');
-    const auxFiles = AUX_FILES;
+    const text = this.#rootText(source);
+    let ahead = this.ahead || this.aheadLeaving ? await this.#takeAhead(text) : null;
+    if (ahead && !background) this.#releaseToDisplay(ahead.child);
+    const compileStartedAt = performance.timeOrigin + performance.now();
+    // (its cost is the preamble's too)
+    const awakeAtStart = this.awakeNow() - (ahead?.ms ?? 0);
+    if (!ahead) writeFileSync(tex, text, 'utf8');
+    // (a chapter starts from the aux of every \include as well, #placeWindowSeed:
+    // there canon.aux stands still while a label in one of them moves)
+    const children = this.#oneChapter();
     const auxState = () =>
-      auxFiles
+      AUX_FILES
         .map((f) => {
           try {
-            return fnv1a(readFileSync(path.join(this.workDir, f), 'utf8'));
+            const text = readFileSync(path.join(this.workDir, f), 'utf8');
+            return fnv1a(children && f === 'canon.aux' ? text + JSON.stringify(includedAuxOf(text, this.workDir)) : text);
           } catch {
             return 0;
           }
@@ -2315,17 +2593,18 @@ export class CanonicalRenderer {
     let furnitureMs = 0;
     // (whether this compile says which pages carried paint added at shipout: ship-paint.lua)
     const shipPaintWatch = !!this.shipPaintWatch;
-    const furnitureWatch = this.furnitureWatch ?? '';
-    const furnitureWatchFile = furnitureWatch ? path.join(this.workDir, 'canon.furniture-watch') : null;
-    if (furnitureWatchFile) writeFileSync(furnitureWatchFile, furnitureWatch);
+    const furnitureWatch = ahead ? ahead.furnitureWatch : this.furnitureWatch ?? '';
+    const furnitureWatchFile = this.#placeFurnitureWatch(furnitureWatch);
     let before = auxState();
     try {
     // aux fixpoint, the honest way latexmk does it: rerun while the aux
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
-      awakeAtLastPass = this.awakeNow();
-      log = await this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch);
+      awakeAtLastPass = passes === 1 ? awakeAtStart : this.awakeNow();
+      const begun = ahead;
+      ahead = null;
+      log = await this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch, begun);
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
@@ -2333,13 +2612,21 @@ export class CanonicalRenderer {
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
       const after = auxState();
-      const changed = after !== before || indexChanged;
+      const changed = after !== before || indexChanged ||
+        !!begun && !this.#recordedProjectInputs()?.every(([logical, recorded]) => this.#readsEffective(logical, recorded));
       before = after;
       if (!changed) break;
+      // A chapter's first page can be of the newer text as well: the compile
+      // of that one goes on from here (once: the page must come while typing
+      // goes on).
+      if (superseding && !this.last && !this.baselineGaveWay && this.pendingJob?.rev > rev && this.#oneChapter()) {
+        this.baselineGaveWay = true;
+        leave();
+      }
       // Another pass of an obsolete snapshot only delays the revision the
       // viewer is waiting for. The first baseline is exempt (#compileObsolete).
       if (superseding && this.#compileObsolete(rev, { pending: true }) && !this.#displayStarved() &&
-          !(background && this.#authorityStaleIn() <= 0)) throw superseded();
+          !(background && this.#authorityStaleIn() <= 0)) leave();
     }
     // A rebind made a newer revision current while this snapshot compiled:
     // publishing it would move canonical backwards. Scheduled work stops
@@ -2368,11 +2655,7 @@ export class CanonicalRenderer {
       (cmd, args, opts) => this.#exec(cmd, args, opts)
     );
     const firstPaper = papers[0] ?? null;
-    const seedFiles = {};
-    for (const name of [...auxFiles, 'canon.ind']) {
-      const file = path.join(this.workDir, name);
-      if (existsSync(file)) seedFiles[path.extname(name).slice(1)] = readFileSync(file, 'utf8');
-    }
+    const seedFiles = this.#seedFiles();
     // Only a compile no input change interrupted can vouch for the bytes it
     // read; otherwise the generation keeps epoch-only identity.
     const syncInputAliases = new Map();
@@ -2427,7 +2710,7 @@ export class CanonicalRenderer {
     this.#registerGeneration(generation, { promote: !obsolete });
     this.#captureSyncSources(generation, source, compileStartedAt);
     if (!obsolete) this.#persistProjectSeeds(generation, source);
-    this.#keepWindowSeed(generation);
+    this.#keepWindowSeed(generation, source);
     // Keep PDF import/open off the typing path. This intentionally does not
     // await: canonical pixels are already committed and the index is merely
     // an optional fast-proof accelerator.
@@ -2504,67 +2787,89 @@ export class CanonicalRenderer {
     return changed;
   }
 
-  async #runLatex(tex, background, furnitureWatchFile, shipPaintWatch = false) {
+  #placeFurnitureWatch(names) {
+    if (!names) return null;
+    const file = path.join(this.workDir, 'canon.furniture-watch');
+    writeFileSync(file, names);
+    return file;
+  }
+
+  // `ahead`: this pass, begun already (compile-ahead.js).
+  async #runLatex(tex, background, furnitureWatchFile, shipPaintWatch = false, ahead = null) {
     let out = '';
+    const run = ahead ? ahead.go() : this.#launchLatex(tex, background, furnitureWatchFile, shipPaintWatch);
+    if (this.runningJob) this.runningJob.latex = run.child;
     try {
-      // The recorders are installed before the document's first line, and the
-      // document is then read as it is.
-      const recorders =
-        (furnitureWatchFile ? String.raw`local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; ` : '') +
-        (shipPaintWatch ? String.raw`local okp,p=pcall(dofile,os.getenv('TDOM_SHIP_PAINT_MODULE')); if okp then p.canonical() end; ` : '');
-      const latexArgs = [
-        '-synctex=1',
-        '-recorder',
-        '-interaction=nonstopmode',
-        '-halt-on-error',
-        '-jobname=canon',
-        '-output-directory',
-        this.workDir,
-        recorders
-          ? String.raw`\directlua{` + recorders + String.raw`tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
-          : texMainFile(tex, this.workDir),
-      ];
-      const command = background ? 'nice' : 'lualatex';
-      const requestedNice = Number(process.env.TDOM_CANON_NICE ?? 10);
-      const niceLevel = Number.isFinite(requestedNice) ? requestedNice : 10;
-      const args = background
-        ? ['-n', String(niceLevel), 'lualatex', ...latexArgs]
-        : latexArgs;
-      const r = await this.#exec(
-        command,
-        args,
-        {
-          cwd: this.docDir,
-          // One pass of a 389-page book takes about three minutes alone and
-          // longer at background priority beside the resident boot; at five
-          // minutes it was killed every time and the document never got a
-          // canonical page (Live stayed off for the whole session).
-          timeout: Number(process.env.TDOM_CANON_TIMEOUT || 900_000),
-          maxBuffer: 64 * 1024 * 1024,
-          env: withProjectInputs({
-            ...process.env,
-            TDOM_FURNITURE_MODULE: fileURLToPath(new URL('./furniture-state.lua', import.meta.url)),
-            TDOM_SHIP_PAINT_MODULE: fileURLToPath(new URL('./ship-paint.lua', import.meta.url)),
-            // (the bare name, found in the output directory: texMainFile)
-            TDOM_FURNITURE_INPUT: texMainFile(tex, this.workDir),
-            TDOM_FURNITURE_WATCH: furnitureWatchFile ?? '',
-          }, {
-            docDir: this.docDir,
-            sourceDir: this.sourceDir,
-            overlayDir: this.overlayDir,
-            recursive: true,
-          }),
-        },
-        { authority: background, buildHeavy: !background }
-      );
+      const r = await run;
       out = (r.stdout || '') + (r.stderr || '');
     } catch (err) {
+      if (run.child && this.leftLatex === run.child) {
+        const left = new Error('canonical compile superseded');
+        left.tdomSuperseded = left.tdomLeft = true;
+        throw left;
+      }
       out = (err.stdout || '') + (err.stderr || '') || String(err.message || err);
       // TeX can ship pages before failing. Those partial bytes must never
       // replace the last successful generation or hide its error report.
       throw new Error(texErrorFrom(out) || String(err.message || err));
     }
     return out;
+  }
+
+  // `gate`: the run stops where its preamble ends (compile-gate.lua).
+  #launchLatex(tex, background, furnitureWatchFile, shipPaintWatch, gate = false) {
+    // The recorders are installed before the document's first line, and the
+    // document is then read as it is.
+    const recorders =
+      (furnitureWatchFile ? String.raw`local ok,m=pcall(dofile,os.getenv('TDOM_FURNITURE_MODULE')); if ok then m.canonical() end; ` : '') +
+      (shipPaintWatch ? String.raw`local okp,p=pcall(dofile,os.getenv('TDOM_SHIP_PAINT_MODULE')); if okp then p.canonical() end; ` : '') +
+      (gate ? String.raw`dofile(os.getenv('TDOM_GATE_MODULE')).canonical(); ` : '');
+    const latexArgs = [
+      '-synctex=1',
+      '-recorder',
+      '-interaction=nonstopmode',
+      '-halt-on-error',
+      '-jobname=canon',
+      '-output-directory',
+      this.workDir,
+      recorders
+        ? String.raw`\directlua{` + recorders + String.raw`tex.sprint(string.char(92)..'input{'); tex.sprint(-2,os.getenv('TDOM_FURNITURE_INPUT')); tex.sprint('}')}`
+        : texMainFile(tex, this.workDir),
+    ];
+    const command = background ? 'nice' : 'lualatex';
+    const requestedNice = Number(process.env.TDOM_CANON_NICE ?? 10);
+    const niceLevel = Number.isFinite(requestedNice) ? requestedNice : 10;
+    const args = background
+      ? ['-n', String(niceLevel), 'lualatex', ...latexArgs]
+      : latexArgs;
+    return this.#exec(
+      command,
+      args,
+      {
+        cwd: this.docDir,
+        // One pass of a 389-page book takes about three minutes alone and
+        // longer at background priority beside the resident boot; at five
+        // minutes it was killed every time and the document never got a
+        // canonical page (Live stayed off for the whole session).
+        timeout: Number(process.env.TDOM_CANON_TIMEOUT || 900_000),
+        maxBuffer: 64 * 1024 * 1024,
+        env: withProjectInputs({
+          ...process.env,
+          TDOM_FURNITURE_MODULE: fileURLToPath(new URL('./furniture-state.lua', import.meta.url)),
+          TDOM_SHIP_PAINT_MODULE: fileURLToPath(new URL('./ship-paint.lua', import.meta.url)),
+          TDOM_GATE_MODULE: fileURLToPath(new URL('./compile-gate.lua', import.meta.url)),
+          // (the bare name, found in the output directory: texMainFile)
+          TDOM_FURNITURE_INPUT: texMainFile(tex, this.workDir),
+          TDOM_FURNITURE_WATCH: furnitureWatchFile ?? '',
+        }, {
+          docDir: this.docDir,
+          sourceDir: this.sourceDir,
+          overlayDir: this.overlayDir,
+          recursive: true,
+        }),
+      },
+      { authority: background, buildHeavy: !background }
+    );
   }
 
   // Passes that only settled the aux family are not what the next edit costs:
@@ -3770,6 +4075,10 @@ export class CanonicalRenderer {
     }
     try {
       if (this.running) await this.running.catch(() => {});
+      await this.#dropAhead();
+      this.partOfBook = false;
+      this.baselineGaveWay = false;
+      this.rootSource = null;
       await this.#settleReadJobs();
       this.children.clear();
       this.authorityChildren.clear();
@@ -3803,6 +4112,7 @@ export class CanonicalRenderer {
 
   dispose() {
     this.disposed = true;
+    clearTimeout(this.aheadTimer);
     void this.pdfReader?.close();
     forgetSyncTeXBatchHelper(this.workDir);
     this.compileEpoch++;

@@ -2450,6 +2450,15 @@ engine.onDeferredUpdate = (report) => {
 // fell back (tex64-internal #66: PDF_PAINT_INDEX_UNAVAILABLE).
 let anchorFocus = null;
 
+// What is typed while a book opens, or while the chapter Live went to is laid
+// out, is in the hands of this server before the engine has taken it up: the
+// compile of the chapter waits for it where its preamble ends (compile-ahead.js).
+engine.canonical.textToCome = (rev) => {
+  if (reopening && !reopening.closed && rev <= reopening.rev &&
+      [...reopening.typed.values()].some(({ open, now }) => open !== now)) return true;
+  return !!editStream && (editStream.scheduled || engine.updating && editStream.takenAt >= rev);
+};
+
 engine.canonical.onFailedInputs = (inputs, rev, startedAt) => {
   if (rev === engine.srcRev || (pendingDocumentReset && rev === engine.srcRev + 1)) {
     activeProject.preambleInputs?.acceptFailedInputs(inputs, startedAt);
@@ -4808,6 +4817,9 @@ const server = http.createServer(async (req, res) => {
             overlayDir: context.overlayDir,
             force: true,
           });
+          engine.canonical.partOfBook = !!body.book;
+          // (its chapter by name: what /outer says after the open is no news)
+          if (typeof body.book?.chapter === 'string') engine.canonical.noteWindow(body.book.chapter, engine.srcRev + 1, Number(body.book.before) || 0);
           // another document's Build paper is not this one's; the host names it again
           if (context.filePath !== activeProject.filePath || context.docDir !== activeProject.docDir) {
             setOuterPaper(null);

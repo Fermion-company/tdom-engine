@@ -1,0 +1,290 @@
+// A chapter's canonical compile reads its preamble before its text is settled
+// (compile-ahead.js, compile-gate.lua; docs/10 §10.7b).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { CanonicalRenderer } from '../engine/checkpoint/canonical.js';
+
+const tex = spawnSync('which', ['lualatex'], { encoding: 'utf8' }).stdout?.trim();
+const opts = tex && process.platform !== 'win32' ? {} : { skip: 'lualatex not installed' };
+const root = ['\\documentclass{article}', '\\input{style}', '\\begin{document}', '\\input{one}', '\\input{two}', '\\end{document}', ''].join('\n');
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const until = async (what, ms = 20_000) => {
+  for (const end = Date.now() + ms; !what();) {
+    assert.ok(Date.now() < end, `waited in vain for ${what}`);
+    await pause(20);
+  }
+};
+
+async function book(t, { one = 'The first chapter.', two = 'The second chapter.' } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-ahead-'));
+  const at = (...names) => path.join(dir, ...names);
+  for (const name of ['doc', 'over', 'work', 'bin']) mkdirSync(at(name));
+  // (every TeX run leaves a line)
+  writeFileSync(at('bin', 'lualatex'), `#!/bin/sh\necho run >> "${at('runs')}"\nexec "${tex}" "$@"\n`);
+  chmodSync(at('bin', 'lualatex'), 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${at('bin')}:${before}`;
+  writeFileSync(at('doc', 'style.tex'), '\\def\\mark{plain}\n');
+  writeFileSync(at('doc', 'one.tex'), `${one}\n`);
+  writeFileSync(at('doc', 'two.tex'), `${two}\n`);
+  await pause(20);
+  const c = new CanonicalRenderer({ workDir: at('work'), debounceMs: 0 });
+  await c.resetDocument(at('doc'), at('over'));
+  c.partOfBook = true;
+  t.after(() => {
+    c.dispose();
+    process.env.PATH = before;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { c, at,
+    runs: () => existsSync(at('runs')) ? readFileSync(at('runs'), 'utf8').trim().split('\n').length : 0,
+    type(rev, name, text, source = root) {
+      writeFileSync(at('over', name), `${text}\n`);
+      c.invalidateInputs({ changed: [at('doc', name)] });
+      c.schedule(source, rev);
+    },
+    says: () => execFileSync('pdftotext', [c.last.pdf, '-'], { encoding: 'utf8' }),
+    lands: (rev) => until(() => c.last?.rev === rev && !c.running) };
+}
+
+test('what is typed while the preamble is read is in the first compile', opts, async (t) => {
+  const { c, runs, type, says, lands } = await book(t);
+  c.shipPaintWatch = true; // (of the document before it; none is found in this one while it is read)
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead);
+  assert.equal(c.running, null, 'the job is still the pending one');
+  type(2, 'one.tex', 'The first chapter, typed in.');
+  await lands(2);
+  assert.match(says(), /typed in/);
+  assert.equal(runs(), c.last.passes);
+  assert.equal(c.info().error, null);
+  assert.ok(c.last.inputManifest?.size, 'the bytes it read are vouched for');
+  assert.ok(c.preambleMs > 0 && c.last.ms > c.preambleMs, 'its cost is the preamble\'s and the body\'s');
+  await c.last.syncSourcesReady;
+  assert.ok([...c.last.syncSources.values()].some((text) => /typed in/.test(text)), 'and SyncTeX has the text it printed');
+});
+
+test('text the host has announced is waited for, and not for ever', opts, async (t) => {
+  const { c, runs, type, says, lands } = await book(t);
+  c.textToCome = (rev) => rev < 2;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead?.state === 'gate');
+  await pause(300);
+  assert.equal(c.last, null);
+  type(2, 'two.tex', 'The second chapter, late.');
+  await lands(2);
+  assert.match(says(), /late/);
+  assert.equal(runs(), c.last.passes);
+  // announced, and it never comes
+  let asked = 0;
+  c.textToCome = () => ++asked < 5;
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  type(3, 'two.tex', 'The second chapter, again.');
+  await c.settle();
+  assert.equal(c.last.rev, 3);
+});
+
+test('a file the preamble read is another now: the run is not gone on with', opts, async (t) => {
+  const { c, runs, type, says, lands } = await book(t, { one: 'Set \\mark.' });
+  c.textToCome = (rev) => rev < 2;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead?.state === 'gate');
+  type(2, 'style.tex', '\\def\\mark{changed}');
+  await lands(2);
+  assert.match(says(), /Set changed/);
+  assert.equal(runs(), c.last.passes + 1);
+});
+
+test('a root of other words is compiled from its first line', opts, async (t) => {
+  const { c, runs, says, lands } = await book(t);
+  c.textToCome = (rev) => rev < 2;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead?.state === 'gate');
+  c.schedule(root.replace('\\input{two}', 'Written in the root.'), 2);
+  await lands(2);
+  assert.match(says(), /Written in the root/);
+  assert.equal(runs(), c.last.passes + 1);
+});
+
+test('the compile of a chapter ends when another is in front, whose own waits for nothing', opts, async (t) => {
+  const { c, type, says, lands } = await book(t);
+  c.noteWindow('one.tex', 1);
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  type(2, 'one.tex', '\\directlua{local e = os.clock() + 60; while os.clock() < e do end}Slow.');
+  await until(() => c.runningJob?.latex && !c.ahead, 20_000);
+  c.idleMs = 60_000;
+  c.cooldownFactor = 100;
+  writeFileSync(path.join(c.overlayDir, 'one.tex'), '\n');
+  c.noteWindow('two.tex', 3);
+  await until(() => c.ahead?.state === 'gate');
+  assert.equal(c.last.rev, 1);
+  assert.equal(c.pendingJob?.rev, 2, 'the chapter that was left is still owed its page');
+  c.invalidateInputs({ changed: [path.join(c.docDir, 'one.tex')] });
+  type(3, 'two.tex', 'The second chapter, in front.');
+  assert.equal(c.delayFor(), 0);
+  await lands(3);
+  assert.match(says(), /in front/);
+  assert.doesNotMatch(says(), /Slow/);
+  type(4, 'two.tex', 'The second chapter, typed in.');
+  assert.ok(c.delayFor() > 1000, 'the next one is paced as ever');
+});
+
+test('an export takes the run that waits, a Build ends it', opts, async (t) => {
+  const { c, runs, says } = await book(t);
+  c.textToCome = () => true;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead?.state === 'gate');
+  assert.equal((await c.ensure(root, 1)).rev, 1);
+  assert.match(says(), /The first chapter/);
+  assert.equal(runs(), c.last.passes);
+  assert.equal(c.ahead, null);
+  c.preambleMs = 60_000;
+  c.textToCome = null;
+  writeFileSync(path.join(c.overlayDir, 'one.tex'), 'Later.\n');
+  c.invalidateInputs({ changed: [path.join(c.docDir, 'one.tex')] });
+  c.idleMs = 60_000;
+  c.schedule(root, 2);
+  await until(() => c.ahead?.state === 'gate');
+  assert.equal(c.running, null, 'read ahead of the time the compile is due');
+  const { child } = c.ahead;
+  const lease = c.acquireBuildLease('build-1');
+  await until(() => child.exitCode !== null || child.signalCode !== null);
+  assert.equal(c.ahead, null);
+  c.releaseBuildLease('build-1', lease.token);
+  await c.settle();
+  assert.equal(c.last.rev, 2);
+  assert.match(says(), /Later/);
+});
+
+test('edits that cancel out leave no run behind', opts, async (t) => {
+  const { c, type, lands } = await book(t);
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  c.preambleMs = 60_000;
+  c.idleMs = 60_000;
+  type(2, 'one.tex', 'Something else.');
+  await until(() => c.ahead?.state === 'gate');
+  const { child } = c.ahead;
+  type(3, 'one.tex', 'The first chapter.');
+  assert.equal(c.last.rev, 3);
+  await until(() => child.signalCode !== null);
+  assert.equal(c.ahead, null);
+});
+
+test('a first compile gives way to newer text between two passes', opts, async (t) => {
+  const slow = '\\directlua{local e = os.clock() + 1.5; while os.clock() < e do end}';
+  const { c, runs, type, says, lands } = await book(t, { one: `${slow}\\label{here}On page \\pageref{here}.` });
+  c.noteWindow('one.tex', 1);
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.runningJob?.latex && !c.ahead);
+  assert.equal(runs(), 1);
+  type(2, 'one.tex', '\\label{here}Typed on page \\pageref{here}.');
+  await lands(2);
+  assert.match(says(), /Typed on page 1/);
+  assert.equal(c.last.passes, 1, 'it goes on from the pass that was made');
+  assert.equal(runs(), 2);
+});
+
+test('a chapter of an earlier session settles in one pass', opts, async (t) => {
+  const one = '\\label{here}On page \\pageref{here}.';
+  const { c, at, says, lands } = await book(t, { one, two: 'Nothing to look up.' });
+  const open = async (renderer, chapter) => {
+    await renderer.resetDocument(at('doc'), at('over'));
+    renderer.partOfBook = true;
+    renderer.idleMs = 0;
+    renderer.cooldownFactor = 0;
+    renderer.restoreProjectSeeds(at('doc', 'main.tex'), root);
+    renderer.noteWindow(chapter, 1);
+    renderer.schedule(root, 1, { firstPaper: true });
+    await until(() => renderer.last?.rev === 1 && !renderer.running);
+    return renderer.last;
+  };
+  assert.equal((await open(c, 'one.tex')).passes, 2);
+  c.noteWindow('two.tex', 2);
+  c.schedule(`${root}%\n`, 2);
+  await lands(2);
+  c.dispose();
+  const again = async (chapter) => {
+    const next = new CanonicalRenderer({ workDir: at('work'), debounceMs: 0 });
+    t.after(() => next.dispose());
+    return { next, last: await open(next, chapter) };
+  };
+  const { next, last } = await again('one.tex');
+  assert.equal(last.passes, 1);
+  assert.match(execFileSync('pdftotext', [last.pdf, '-'], { encoding: 'utf8' }), /On page 1/);
+  next.dispose();
+  // what was kept stops the run: it is made from nothing, and kept anew
+  const dir = at('work', 'aux-seeds', 'windows');
+  const broken = '\\relax\n\\nothingofthisname\n';
+  for (const name of readdirSync(dir)) {
+    const file = path.join(dir, name);
+    const stored = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...stored, files: { ...stored.files, aux: broken } }));
+  }
+  const third = await again('one.tex');
+  assert.equal(third.last.passes, 2);
+  assert.ok(readdirSync(dir).some((name) => /newlabel/.test(readFileSync(path.join(dir, name), 'utf8'))));
+});
+
+test('the chapter it compiles is only named late: the compile goes on', opts, async (t) => {
+  const { c, runs, lands } = await book(t, { one: '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}Slow.' });
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.runningJob?.latex && !c.ahead);
+  c.noteWindow('one.tex', 1);
+  await lands(1);
+  assert.equal(runs(), c.last.passes);
+});
+
+test('a chapter that \\include reads: a label moved since the last session is looked up again', opts, async (t) => {
+  const source = ['\\documentclass{article}', '\\begin{document}', '\\include{one}', '\\end{document}', ''].join('\n');
+  const { c, at } = await book(t, { one: 'See \\ref{here}.\n\\section*{Same}\n\\stepcounter{equation}\\begin{equation}\\label{here}x\\end{equation}' });
+  const open = async (renderer) => {
+    await renderer.resetDocument(at('doc'), at('over'));
+    renderer.partOfBook = true;
+    renderer.restoreProjectSeeds(at('doc', 'main.tex'), source);
+    renderer.noteWindow('one.tex', 1);
+    renderer.schedule(source, 1, { firstPaper: true });
+    await until(() => renderer.last?.rev === 1 && !renderer.running);
+    return execFileSync('pdftotext', [renderer.last.pdf, '-'], { encoding: 'utf8' });
+  };
+  assert.match(await open(c), /See 2\./);
+  c.dispose();
+  writeFileSync(at('doc', 'one.tex'), readFileSync(at('doc', 'one.tex'), 'utf8').replace('\\stepcounter{equation}', ''));
+  const next = new CanonicalRenderer({ workDir: at('work'), debounceMs: 0 });
+  t.after(() => next.dispose());
+  assert.match(await open(next), /See 1\./);
+});
+
+test('a run typing holds goes on once a viewer waits for its page', opts, async (t) => {
+  const { c, type } = await book(t);
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.last?.rev === 1 && !c.running);
+  Object.assign(c, { pressure: 'authority', preambleMs: 60_000, idleMs: 60_000 });
+  c.deferAuthority(60_000);
+  type(2, 'one.tex', 'The first chapter, waited for.');
+  await until(() => c.ahead);
+  assert.equal(c.authorityPausedPids.size, 1);
+  assert.equal(c.compileAhead(root), c.ahead);
+  assert.equal(c.authorityPausedPids.size, 1);
+  c.compileAhead(root, { background: false });
+  assert.equal(c.authorityPausedPids.size, 0);
+  await until(() => c.ahead?.state === 'gate');
+});
+
+test('a work directory that takes no file: the compile says so, nothing is thrown', opts, async (t) => {
+  const { c, at } = await book(t);
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.last?.rev === 1 && !c.running);
+  rmSync(at('work', 'canon.tex'), { force: true });
+  mkdirSync(at('work', 'canon.tex'));
+  assert.equal(c.compileAhead(`${root}%\n`), null);
+  rmSync(at('work', 'canon.tex'), { recursive: true });
+});
