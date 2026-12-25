@@ -124,7 +124,7 @@ function applyOuterPaper(next) {
 // has in view stays there (from inside the old chapter: the new one's first).
 // The same while a chapter is laid out no further than the reader's page
 // (`layoutUnfinished`): the sheets after it are the Build's until the rest is in.
-let chapterMove = null; // { rev, sheets, place: { sheet, dy } | null, done }
+let chapterMove = null; // { rev, sheets, place: { sheet, dy } | null, top: scrollTop that place was seen at, done }
 let layoutUnfinished = false;
 let outerUnplaced = true; // no outer paper was put around this document's pages yet
 const outerTailEl = document.createElement('div');
@@ -235,6 +235,12 @@ function syncChapterMove() {
   const move = chapterMove;
   if (!move || !outerPaper) return;
   const { before } = outerPaper;
+  // (the reader moved on since, and the event that says so comes with the next
+  // frame. A paper grown shorter moves the view by itself.)
+  const by = pagesEl.scrollTop - move.top;
+  if (move.place && by && !(by < 0 && pagesEl.scrollTop + pagesEl.clientHeight >= pagesEl.scrollHeight - 1)) {
+    move.place = { ...move.place, dy: move.place.dy - by };
+  }
   // (the pages the new chapter has: the Build's count until its layout is in.
   // The report names the count and brings the lists of a few pages; the
   // others come in slices, page-patches.js EAGER_PAGES)
@@ -269,6 +275,7 @@ function syncChapterMove() {
     // sheet of another chapter has none: the page count settles above it.)
     if (listed && !missing && move.done.has(move.place.sheet - before)) move.place = null;
   }
+  move.top = pagesEl.scrollTop;
   if (listed && !missing && !owed) {
     endChapterMove();
     noteOuterPlace();
@@ -331,7 +338,7 @@ function chapterPatchElement(patch) {
   return el;
 }
 pagesEl.addEventListener('scroll', () => {
-  if (chapterMove?.place) chapterMove.place = sheetInView({ own: true }) ?? chapterMove.place;
+  if (chapterMove?.place) Object.assign(chapterMove, { place: sheetInView({ own: true }) ?? chapterMove.place, top: pagesEl.scrollTop });
   if (!chapterMove) noteOuterPlace();
 }, { passive: true });
 const statusEl = document.getElementById('status');

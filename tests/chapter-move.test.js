@@ -142,6 +142,19 @@ test('the reader may scroll on while the new chapter is on its way', () => {
   assert.equal(v.shows(), 'Build 55');
 });
 
+test('a move of the reader a page of the chapter comes on top of is not taken back', () => {
+  const v = open();
+  v.scrollTo('a6');
+  v.outer(paper('c.tex', 44, 60, 2));
+  assert.equal(v.shows(), 'Build 45');
+  // (its scroll event is told a frame later)
+  v.pagesEl.scrollTop += 8 * HEIGHT;
+  v.lists(2, 15);
+  assert.equal(v.shows(), 'Build 53');
+  v.page(9, 'c9', 2);
+  assert.equal(v.shows(), 'c9');
+});
+
 test('a new Build of the same chapter moves nothing and covers nothing', () => {
   const v = open();
   v.scrollTo('a7');
