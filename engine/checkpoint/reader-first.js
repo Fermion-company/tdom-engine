@@ -53,6 +53,8 @@ export function readerFirst(engine, { lastDirty, retire = () => {} }) {
   const named = at >= 0 && unset(engine.blocks[at]);
   // (an edit made while blocks are still left: the reader is where it is)
   if (!named) at = anyUnset(engine) ? lastDirty : -1;
+  // (a chapter the reader has left already: its first block)
+  if (at < 0 && place?.gone) at = 0;
   if (at < 0) return null;
   // The boundaries before the blocks of the reader's page that wait for a
   // picture: without them the first keystroke replays the chapter from its
@@ -92,6 +94,8 @@ export function readerFirst(engine, { lastDirty, retire = () => {} }) {
     /** Whether the walk that stands at the boundary before block `i` may leave the rest. */
     stopsAt(i, blockMs) {
       const { blocks } = engine;
+      // (another chapter is in front: nobody waits for a page of this one)
+      if (engine.reader?.gone && i < blocks.length && unset(blocks[i])) return true;
       if (named && engine.reader !== place) {
         // (the caret moved, or the reader typed, while the walk was under way)
         place = engine.reader;

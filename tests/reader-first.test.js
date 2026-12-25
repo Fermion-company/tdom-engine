@@ -142,6 +142,22 @@ test('the rest of the chapter waits for the pictures of the reader\'s page', nee
   });
 });
 
+test('a chapter the reader leaves while it is laid out is not laid out as far as their page', needsTeX, async () => {
+  await withEngine(async (engine) => {
+    const opening = engine.open(source, 'main.tex', { reader: at(source, 'AP40X') });
+    const deadline = Date.now() + 60_000;
+    while (!(engine.progress?.phase === 'typeset') && Date.now() < deadline) await new Promise((r) => setTimeout(r, 1));
+    engine.noteReader({ ...engine.reader, gone: true });
+    const report = await opening;
+    assert.equal(report.layoutUnfinished, true);
+    assert.ok(report.stats.blocksTypeset < 30, `${report.stats.blocksTypeset} blocks`);
+    // (nothing took its place: what is left is typeset behind it, as ever)
+    await drain(engine, 60_000);
+    assert.ok(settled(engine));
+    assert.deepEqual(linesOf(engine), whole);
+  });
+});
+
 test('a key in the part that is left lays out its own page', needsTeX, async () => {
   await withEngine(async (engine) => {
     await engine.open(source, 'main.tex', { reader: at(source, 'AP2X') });

@@ -1434,9 +1434,17 @@ function readerPlace(place) {
     ? { file: path.resolve(place.filePath), offset: Number(place.offset) } : null;
 }
 function moveReader(place) {
-  if (openingReader) openingReader = place;
-  if (editStream?.reader) editStream.reader = place;
-  if (engine.reader) engine.noteReader(place);
+  // (a chapter that was left stays left: what moves now is in the next one)
+  const to = (was) => (was.gone ? was : place);
+  if (openingReader) openingReader = to(openingReader);
+  if (editStream?.reader) editStream.reader = to(editStream.reader);
+  if (engine.reader) engine.noteReader(to(engine.reader));
+}
+// Another chapter came to the front while this one is being laid out: the
+// walk stops at the next block, and the text that is on its way is next.
+function leaveChapter() {
+  if (openingReader) openingReader = { ...openingReader, gone: true };
+  if (engine.reader) engine.noteReader({ ...engine.reader, gone: true });
 }
 
 function openEditStream(source, overlays) {
@@ -1611,6 +1619,8 @@ function acceptStreamEdit(body, res) {
     if (typed) moveReader({ file: path.resolve(typed.file ?? activeProject.filePath), offset: typed.start });
   }
   const pending = stream.root.pending || stream.touched.size || stream.removed.size;
+  // (the texts of another chapter: the walk of the one it replaces is nobody's)
+  if (pending && body.reader && stream.reader && engine.reader && stream.reader.file !== engine.reader.file) leaveChapter();
   // What the host held back while this stream's open took over the last
   // Build has waited through that open already (canonical.openingCatchup).
   // The first request typed after the open ends the run of held ones.
@@ -3850,7 +3860,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, { ok: true });
     }
     if (req.method === 'POST' && url.pathname === '/reader') {
-      const place = readerPlace(JSON.parse(await readBody(req)));
+      const named = JSON.parse(await readBody(req));
+      if (named.leave === true) {
+        leaveChapter();
+        return json(res, { ok: true });
+      }
+      const place = readerPlace(named);
       if (!place) return json(res, { error: 'reader requires {filePath, offset}' }, 400);
       moveReader(place);
       return json(res, { ok: true });

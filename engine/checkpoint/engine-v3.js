@@ -249,10 +249,11 @@ export class CheckpointEngine {
   }
 
   /** Where the reader is, for the walk that opens the document or moves Live
-   * to another chapter (reader-first.js): `offset` in the source file. */
+   * to another chapter (reader-first.js): `offset` in the source file.
+   * `gone`: another chapter is in front, and this walk is nobody's. */
   noteReader(place) {
     if (typeof place?.file !== 'string' || !(Number(place.offset) >= 0)) return false;
-    this.reader = { file: place.file, offset: Number(place.offset) };
+    this.reader = { file: place.file, offset: Number(place.offset), ...(place.gone ? { gone: true } : {}) };
     return true;
   }
 

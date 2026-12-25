@@ -438,6 +438,7 @@ test('a host that names the reader\'s place gets that page first, and the rest a
   const filePath = path.join(dir, 'long.tex');
   writeFileSync(filePath, source);
   assert.equal((await post('/reader', { offset: 3 })).status, 400);
+  assert.equal((await post('/reader', { leave: true })).status, 200);
   const opened = await post('/open', { text: source, filePath, reader: { filePath, offset: source.indexOf('P12X') } });
   assert.equal(opened.status, 200);
   const doc = () => fetch(`${base}/doc`).then((res) => res.json());
