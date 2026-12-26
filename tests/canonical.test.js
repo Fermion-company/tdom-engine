@@ -308,8 +308,14 @@ test('authority idle follows measured compile cost but continuous typing keeps i
     assert.equal(c.idleMs, 4000);
     c.last.ms = 90_000;
     assert.equal(c.idleMs, 5000);
-    c.partOfBook = false;
     c.lastEndAt = Date.now();
+    Object.assign(c.last, { ms: 21_000, passes: 2, settledPassMs: 8000 });
+    assert.equal(c.delayFor(), 8000, 'the paper of what was typed on the way into a chapter waits one pass, not what the move took');
+    c.displayDemand = { rev: c.pendingJob.rev, inputEpoch: c.inputEpoch };
+    assert.equal(c.delayFor(), 8000, 'nor when the viewer asks for that paper');
+    c.displayDemand = null;
+    Object.assign(c.last, { ms: 90_000, passes: 1 });
+    c.partOfBook = false;
     assert.equal(c.idleMs, 30_000);
     assert.equal(c.delayFor(), 180_000, 'an expensive compile retains its cost cooldown');
   } finally {

@@ -2262,7 +2262,8 @@ export class CanonicalRenderer {
       // canonical is needed for display — stay responsive on small
       // documents, but never let a long document compile back-to-back
       if (!this.last?.ms || failedBehind) return displayWait;
-      const cool = Math.min(this.typesetEstimateMs() * this.displayCooldownFactor, this.displayCooldownCapMs);
+      const cost = this.#chapterOfBook() ? this.#authorityCooldownMs() : this.typesetEstimateMs();
+      const cool = Math.min(cost * this.displayCooldownFactor, this.displayCooldownCapMs);
       const wait = Math.max(displayWait, cool - since);
       // (a viewer asking for the paper of what was typed during the open
       // must not get it later than one that asks for nothing)
@@ -2908,10 +2909,13 @@ export class CanonicalRenderer {
   // a chapter opened without kept aux took three (37 s), its next keystroke
   // needs one, and the paper of what was typed meanwhile came 80 s after the
   // first. Whatever the passes were, the pause is never shorter than the
-  // compile before it: half duty at most, as for a display compile.
+  // compile before it: half duty at most, as for a display compile. For a
+  // chapter of a long book it is one pass: what is typed as soon as Live is
+  // there waited 21 s for a second compile of 2 (typing holds that as ever).
   #authorityCooldownMs() {
     const cost = this.typesetEstimateMs();
     const pass = this.last?.passes > 1 ? Math.min(cost, this.last.settledPassMs ?? cost) : cost;
+    if (this.#chapterOfBook()) return pass;
     return Math.max(pass * this.cooldownFactor, Math.min(cost, cost * this.cooldownFactor));
   }
 
