@@ -16,6 +16,7 @@ import { execFile } from './proc.js';
 import { documentBounds, segmentBody } from './segmenter.js';
 import { documentBodyRange } from './checkpoint/subfile.js';
 import { trace } from './checkpoint/reopen-trace.js';
+import { countsBefore, numbered, theoremsOf } from './early-counts.js';
 import { textSplice } from './text-splice.js';
 import { blankRow, changedRows, decodePng, inkColumns, inkUntil, pageWords, placesOf } from './early-ink.js';
 
@@ -70,8 +71,9 @@ export async function aroundText(pdf, { from, to, pages }, { left, right, top, b
 }
 
 /** The blocks an edit of one file touches, as one text before and after:
- * { idx, was, now, around }, null when they cannot be told (`around`: the
- * same with the blocks beside them, null where one of those counts). The
+ * { idx, was, now, above, around }, null when they cannot be told (`above`: the
+ * text before them, `around`: the same with the blocks beside them, null where
+ * one of those counts, `headed`: with the heading right above them, if any). The
  * engine may have either text cut in blocks, or one typed in between. */
 export function touched(engine, file, before, after) {
   const real = path.resolve(file), { blocks } = engine, cut = engine.sourceText(real);
@@ -97,7 +99,9 @@ export function touched(engine, file, before, after) {
     now: after.slice(blocks[from].start, blocks[to].end + after.length - cut.length) });
   const at = both(first, last);
   const counted = COUNTED.test(at.now) || !own(last + 1) || COUNTED.test(blocks[last + 1].text);
-  return { ...at, around: counted ? null : both(own(first - 1) && !COUNTED.test(blocks[first - 1].text) ? first - 1 : first, last + 1) };
+  const above = (k) => before.slice(0, blocks[k].start);
+  const headed = own(first - 1) && HEADING.test(blocks[first - 1].text) ? { ...both(first - 1, last), above: above(first - 1) } : null;
+  return { ...at, above: above(first), headed, around: counted ? null : both(own(first - 1) && !COUNTED.test(blocks[first - 1].text) ? first - 1 : first, last + 1) };
 }
 
 const cutText = (engine, text) => {
@@ -105,11 +109,14 @@ const cutText = (engine, text) => {
   return segmentBody(text.slice(start, end), start, { literalEnvs: documentBounds(engine.getSource()).literalEnvs });
 };
 
+/** A block that is a heading: the first paragraph after one may have no indent. */
+const HEADING = /^\s*\\(?:part|chapter|(?:sub)*section)(?![A-Za-z])/;
+
 /** Blocks a place may take in, between two the Build's text has as well. */
 const MOST_CHANGED = 6;
 
 /** The place [start, end) of a file's text `now`, where the file was changed
- * since the Build that read `built`: { was, now }, all that lies between the
+ * since the Build that read `built`: { was, now, above, headed }, all that lies between the
  * nearest blocks on either side that stand once in both texts. Null when they
  * are too far, or in another order. */
 export function sincePaper(engine, built, now, start, end) {
@@ -134,7 +141,9 @@ export function sincePaper(engine, built, now, start, end) {
     else if (j < cut.length && !COUNTED.test(cut[j].text)) j++, b++;
   }
   if (b < a + 2 || j < i + 2 || b - a - 1 > MOST_CHANGED || j - i - 1 > MOST_CHANGED) return null;
-  return { was: built.slice(old[a + 1].start, old[b - 1].end), now: now.slice(cut[i + 1].start, cut[j - 1].end) };
+  const from = (o, c) => ({ was: built.slice(old[o].start, old[b - 1].end), now: now.slice(cut[c].start, cut[j - 1].end),
+    above: built.slice(0, old[o].start) });
+  return { ...from(a + 1, i + 1), headed: a >= 0 && i >= 0 && HEADING.test(old[a].text) ? from(a, i) : null };
 }
 
 /** A chapter the engine is not opening, for EarlyBlocks to ask as it asks the
@@ -327,8 +336,10 @@ function noteRule(p, top, foot, a, b, geo) {
 export class EarlyBlocks {
   // `chapters`: the sheets of the book's other chapters, file to { from, to }.
   // `textOf(file)`: its text as the Build read it, null when that is not known.
-  constructor({ engine, pdf, from, to, work, file = null, chapters = null, textOf = async () => null }) {
-    Object.assign(this, { engine, pdf, from, to, work, chapters, textOf });
+  // `counts`: { file, counters } what the Build had counted where the chapter's
+  // own file begins (early-counts.js).
+  constructor({ engine, pdf, from, to, work, file = null, chapters = null, counts = null, textOf = async () => null }) {
+    Object.assign(this, { engine, pdf, from, to, work, chapters, counts, textOf });
     this.asked = new Map();
     if (file) void this.newer(file);
     this.controller = new AbortController();
@@ -400,6 +411,17 @@ export class EarlyBlocks {
     return job;
   }
 
+  // A text of `file` that prints numbers, behind what counts them: `above`, the
+  // chapter's text up to there, as the Build read it.
+  numbered(file, above, ...texts) {
+    if (this.counts?.file !== path.resolve(file)) return texts;
+    const source = this.engine.getSource();
+    const theorems = this.theorems ??= theoremsOf(source.slice(0, documentBounds(source).preamble.end));
+    if (!texts.some((text) => numbered(text, theorems))) return texts;
+    const counted = countsBefore(above, this.counts.counters, theorems);
+    return texts.map((text) => counted + text);
+  }
+
   // The caret's block as the paper has it, before anything is typed there.
   async lead(file, text, offset) {
     const { engine } = this;
@@ -409,7 +431,8 @@ export class EarlyBlocks {
     if (!block || text.slice(block.start, block.end).trim() !== block.text.trim()) return;
     const built = await this.textOf(real);
     const since = typeof built === 'string' && built !== text ? sincePaper(engine, built, text, offset, offset) : null;
-    const [was, pages] = await Promise.all([this.set(idx, since?.was ?? text.slice(block.start, block.end), true), this.words()]);
+    const [was, pages] = await Promise.all([this.set(idx, this.numbered(real, since?.above ?? text.slice(0, block.start),
+      since?.was ?? text.slice(block.start, block.end))[0], true), this.words()]);
     const best = was && this.places(was, pages)[0];
     if (best && !this.closed) await this.page(best.sheet);
   }
@@ -464,20 +487,27 @@ export class EarlyBlocks {
     if (typeof built === 'string' && built !== before) {
       const [start, gone] = textSplice(before, after);
       const since = sincePaper(this.engine, built, after, start, start + gone + after.length - before.length);
-      const made = since && await this.placed({ idx: at.idx, ...since }, current, not);
+      const made = since && await this.placed({ idx: at.idx, ...since }, file, current, not);
       if (made || this.closed || !current()) return made;
     }
     let last = null;
-    const made = await this.placed(at, current, (reason) => { last = reason; return not(reason); });
+    const made = await this.placed(at, file, current, (reason) => { last = reason; return not(reason); });
     if (made || last === 'twice' || this.closed || !current()) return made;
     // (`before`, `after`: the block could not be set, which may do in a moment)
     return await this.framed(at, file, current) ?? not(last);
   }
 
   // Two texts of one place, the first of which the paper has.
-  async placed(at, current, not) {
-    const { geometry: geo } = this.engine;
-    const [was, now, pages] = await Promise.all([this.set(at.idx, at.was, true), this.set(at.idx, at.now), this.words()]);
+  async placed(at, file, current, not) {
+    let why = null;
+    const made = await this.placedAs(at, file, current, (reason) => { why = reason; return null; });
+    if (made || why !== 'ink' || !at.headed) return made ?? not(why);
+    return this.placedAs({ idx: at.idx, ...at.headed }, file, current, not);
+  }
+
+  async placedAs(at, file, current, not) {
+    const { geometry: geo } = this.engine, [before, after] = this.numbered(file, at.above, at.was, at.now);
+    const [was, now, pages] = await Promise.all([this.set(at.idx, before, true), this.set(at.idx, after), this.words()]);
     if (this.closed || !current()) return not('superseded');
     if (!was || !now) return not(was ? 'after' : 'before');
     let found = null;

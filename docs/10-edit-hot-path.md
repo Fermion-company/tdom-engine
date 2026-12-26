@@ -468,6 +468,8 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 - **出すもの**: 変わった行だけ。block の高さが変われば、下の本文を同じだけずらす（脚注の罫まで。入りきらない行は次のページのものとして隠す）。
 - **Build のあとに変えた段落**: 章ごとに「Build が読んだ文」を `outer-paper/<Build>/texts/` に控える（`paper-texts.js`。Build の PDF より後に保存された file は、何を読んだか分からないので控えない）。打った場所の前後で、両方の文に 1 度ずつある block を探し、その間の全部を Build の文と今の文で組む（`sincePaper`。片側 6 block まで）。控えは session をまたいで残り、次の Build のものができたら前の Build の folder ごと消す。
 - **控えが無いとき**（Build の後に保存された file を初めて開いた）: 前後の block と一緒に組み、上下の同じ行に挟まれた部分を差し替える（`frameOf`）。打ったばかりの行がその中に無いとき、番号が変わるとき、上下の行がほかの場所にもあるときは出さない。
+- **番号の付く block**（見出し、脚注、番号付きの式、定理、図表の caption）: 単独で組むと番号が 1 から始まり、紙面と画素が合わない。ホストが章の頭の counter を渡し（`book.counters`・`chapters[].counters`、Build の `.aux` から）、`early-counts.js` が章のその block より前の文を読んで、同じ数だけ `\stepcounter` を進めてから組む。文から分からない数え方（数を進める自作の macro）では紙面と番号が違うので、画素の照合で外れて出ない。
+- **見出しの直後の段落**: 紙面では字下げが無いことがある。単独で組んで合わなければ、見出しごともう一度組んで合わせる（`placed` の `headed`）。
 - **出さないとき**: 章の数え上げに依る block（見出し、番号付きの式、`\item` など）を前後の補いに使う場合、浮動体、2 つ以上のファイルへの打鍵、紙面と画素が合わない場合。何も出さず、章のページを待つ。
 - **開くとき**は、`/open` の `book: { pdfPath, before, afterFrom, … }`（章の Build のシート）から `server.js` の `openingBook` が作り、`reopen-session.js` に渡す。ふつうの再開と同じ形の `rows` を返し、1 行は字形の一覧ではなく絵（`image: { svg, x, y, width, height }`）を持つ。
 - **開いている章と違う章に打ったとき**（前回と違う章から書き始めた）: `book.chapters`（ホストが知っているすべての章のシート）からその章の `EarlyBlocks` を作り、block はその章の文から切る（`chapterAside`）。組むのは同じ root から。block の切り方は resident の include の展開より単純で、章がさらに読むファイルへの打鍵では何も出さない。

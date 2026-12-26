@@ -823,23 +823,27 @@ function setOuterPaper(spec) {
   // batch may be waiting, or taken up and not yet counted in engine.srcRev.
   const srcRev = Math.max(engine.srcRev, (editStream?.takenAt ?? -1) + 1) + (editStream?.scheduled ? 1 : 0);
   const chapter = typeof spec.chapter === 'string' ? spec.chapter : null;
-  outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter };
+  outerPaper = { key: `${paper}-${before}-${afterFrom}`, paper, pdf, before, afterFrom, pages, dir, srcRev, chapter,
+    counts: countsOf(spec, activeProject.sourceDir) };
   engine.canonical.noteWindow(chapter, srcRev, before);
   return outerPaper;
 }
 // The chapter's own sheets of it, for what is typed before the chapter is
 // laid out (engine/early-block.js). `spec`: { pdfPath, before, afterFrom,
-// chapter, chapters: [{ chapter, before, afterFrom }] }.
+// chapter, counters, chapters: [{ chapter, before, afterFrom, counters }] },
+// `counters` what the Build had counted where the chapter begins, [[name, value]].
+const countsOf = (spec, dir) => typeof spec?.chapter === 'string' && Array.isArray(spec.counters)
+  ? { file: path.resolve(dir, spec.chapter), counters: spec.counters } : null;
 function openingBook(spec, stand, file, dir) {
   const from = Number(spec?.before) + 1, to = Number(spec?.afterFrom) - 1;
   if (typeof spec?.pdfPath !== 'string' || !path.isAbsolute(spec.pdfPath) || !(from >= 1 && to >= from)) return null;
   // (the reader may go to another chapter and type there before this one is open)
   const chapters = new Map((Array.isArray(spec.chapters) ? spec.chapters : [])
     .filter((c) => typeof c?.chapter === 'string' && c.chapter !== spec.chapter && c.before >= 0 && c.afterFrom > c.before + 1)
-    .map((c) => [path.resolve(dir, c.chapter), { from: c.before + 1, to: c.afterFrom - 1 }]));
+    .map((c) => [path.resolve(dir, c.chapter), { from: c.before + 1, to: c.afterFrom - 1, counts: countsOf(c, dir) }]));
   const pdf = path.resolve(spec.pdfPath);
   bookChapters = [...chapters.keys(), ...(typeof spec.chapter === 'string' ? [path.resolve(dir, spec.chapter)] : [])];
-  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, textOf: textsOf(pdf) }) };
+  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, counts: countsOf(spec, dir), textOf: textsOf(pdf) }) };
 }
 // The same for a chapter Live moves to: the paper of the last Build is named
 // behind the edit that brings its text, and the viewer shows its sheets until
@@ -868,7 +872,7 @@ function chapterMoved(was, paper) {
   if (typeof opened === 'string') texts.set(file, opened);
   const early = typeof opened === 'string' ? opening.book?.sheets.handOver(file) : null;
   // (the chapter's own text is cut here: the engine takes the edit up when its turn comes)
-  const from = paper.before + 1, to = paper.afterFrom - 1, chapters = new Map([[file, { from, to, early }]]);
+  const from = paper.before + 1, to = paper.afterFrom - 1, chapters = new Map([[file, { from, to, early, counts: paper.counts }]]);
   const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from, to, work: engine.workDir, file, chapters, textOf: textsOf(paper.pdf) });
   const moved = movedChapter = new MovedChapter({ sheets, texts,
     publish: (made) => {

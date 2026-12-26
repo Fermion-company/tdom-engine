@@ -261,3 +261,55 @@ test('tabs beside the text are those of every sheet, a note in the margin is not
   const [x, y, w, h] = over[2][0];
   assert.ok(x < line.x && y < line.y && x + w > line.r && y + h > line.b);
 });
+
+test('a block that prints numbers of its chapter has those of its place in the book', needsTeX, async () => {
+  const noted = String.raw`\section{Heads}
+
+F1 begins here with a note\footnote{The first note.} and goes on for a while so that the line is broken once more, as lines are.
+
+\subsection{Rivers}
+
+F2 begins here with a note\footnote{The second note.} and goes on for a while so that the line is broken once more, as lines are.
+
+F3 stands before a sum.
+\begin{equation}a+b=c\end{equation}
+
+\subsection{Bridges}
+
+\begin{thm}F4 is said here of every bridge over a river of the book, and it is not proved anywhere in it.\end{thm}
+
+F5 stands before two more.
+\begin{align}a&=b\\c&=d\notag\\e&=f\end{align}
+`;
+  const book = (body) => String.raw`\documentclass{article}\usepackage{amsmath}\newtheorem{thm}{Theorem}[section]\numberwithin{equation}{section}
+\begin{document}` + `\n${body}\\end{document}\n`;
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-n-')));
+  const first = String.raw`\section{One}A word\footnote{Note.}\section{Two}\begin{equation}z=1\end{equation}` + '\n\\clearpage\n';
+  writeFileSync(path.join(dir, 'book.tex'), book(`${first}${noted}`));
+  execFileSync('lualatex', ['-interaction=batchmode', 'book.tex'], { cwd: dir, stdio: 'ignore' });
+  const text = book(chapter('Z', 2)), file = path.join(dir, 'noted.tex');
+  writeFileSync(path.join(dir, 'main.tex'), text);
+  const engine = new CheckpointEngine({ workDir: path.join(dir, 'work'), docDir: dir });
+  engine.canonical.schedule = () => {};
+  const early = (counts) => new EarlyBlocks({ engine, pdf: path.join(dir, 'book.pdf'), from: 1, to: 1, work: engine.workDir,
+    chapters: new Map([[file, { from: 2, to: 2, counts }]]) });
+  const type = (after) => noted.replace(after, `${after} xi`);
+  try {
+    await engine.open(text, 'main.tex');
+    const told = early({ file, counters: [['section', 2], ['footnote', 1], ['equation', 1]] }), untold = early(null);
+    for (const after of ['Rivers', 'F2 begins', 'F3 stands', 'F4 is', 'F5 stands']) {
+      let why = null;
+      const made = await told.of(file, noted).patchFor(file, noted, type(after), { why: (r) => { why = r; } });
+      assert.equal(made?.page, 2, `${after}: ${why}`);
+      assert.ok(made.rows.length, after);
+      // (the line typed in has the number, or the number is lines below it)
+      const other = await untold.of(file, noted).patchFor(file, noted, type(after));
+      if (!/^F[35]/.test(after)) assert.equal(other, null, `${after}: other numbers are not the sheet's`);
+    }
+    told.close();
+    untold.close();
+  } finally {
+    await engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
