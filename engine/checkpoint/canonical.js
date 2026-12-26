@@ -64,6 +64,7 @@ import {
   verticalRowAtPoint, locateVerticalSource,
 } from './jump-sync.js';
 import { drawPagePicture } from './page-picture.js';
+import { boxesOf } from '../pdf-boxes.js';
 import { CompileAhead } from './compile-ahead.js';
 
 const execFileP = promisify(execFile);
@@ -3989,11 +3990,8 @@ export class CanonicalRenderer {
     job = (async () => {
       try {
         const range = pageNumber === null ? [] : ['-f', String(pageNumber), '-l', String(pageNumber)];
-        const result = await this.#exec('pdftotext', [...range, '-bbox-layout', generation.pdf, '-'], {
-          timeout: 60_000,
-          maxBuffer: 64 * 1024 * 1024,
-        });
-        const pages = parsePdfTextBoxes(result.stdout || '');
+        const run = async (args) => (await this.#exec('pdftotext', args, { timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })).stdout || '';
+        const pages = parsePdfTextBoxes(await boxesOf(run, generation.pdf, { range, layout: true }));
         if (!generation.retired && pageNumber === null) this.textBoxCache.set(generation.id, pages);
         return pages;
       } catch {

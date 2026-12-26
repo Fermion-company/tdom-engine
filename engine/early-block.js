@@ -18,6 +18,7 @@ import { documentBodyRange } from './checkpoint/subfile.js';
 import { trace } from './checkpoint/reopen-trace.js';
 import { countsBefore, numbered, theoremsOf } from './early-counts.js';
 import { textSplice } from './text-splice.js';
+import { boxesOf } from './pdf-boxes.js';
 import { blankRow, changedRows, decodePng, inkColumns, inkUntil, pageWords, placesOf } from './early-ink.js';
 
 const execute = promisify(execFile);
@@ -52,9 +53,8 @@ export async function sheetPicture(pdf, sheet) {
   return made;
 }
 const words = async (pdf, from, to, signal) => {
-  const { stdout } = await execute('pdftotext', ['-bbox', '-f', String(from), '-l', String(to), pdf, '-'],
-    { maxBuffer: 64 * 1024 * 1024, timeout: SET_MS, signal });
-  return pageWords(stdout);
+  const run = async (args) => (await execute('pdftotext', args, { maxBuffer: 64 * 1024 * 1024, timeout: SET_MS, signal })).stdout;
+  return pageWords(await boxesOf(run, pdf, { range: ['-f', String(from), '-l', String(to)] }));
 };
 
 /** What the sheets of a chapter (`from` to `to`) have around the text column
