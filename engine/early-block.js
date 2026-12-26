@@ -34,6 +34,23 @@ const picture = async (pdf, page, signal) => {
     { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: SET_MS, signal });
   return decodePng(stdout);
 };
+// The sheets drawn last, of whichever chapter asked: one that opens hands over
+// to one Live moves to within a second, and both look at the same sheets.
+// Told apart by the Build as well: the next one is written to the same path.
+const SHEETS = new Map(), MOST_SHEETS = 4, SHEETS_MS = 30000;
+let forget = null;
+export async function sheetPicture(pdf, sheet) {
+  const { mtimeMs, size } = await stat(pdf), key = `${mtimeMs} ${size} ${sheet} ${pdf}`;
+  const made = SHEETS.get(key) ?? picture(pdf, sheet);
+  SHEETS.delete(key);
+  SHEETS.set(key, made);
+  for (const old of SHEETS.keys()) if (SHEETS.size > MOST_SHEETS) SHEETS.delete(old);
+  made.catch(() => { if (SHEETS.get(key) === made) SHEETS.delete(key); });
+  clearTimeout(forget);
+  forget = setTimeout(() => SHEETS.clear(), SHEETS_MS);
+  forget.unref();
+  return made;
+}
 const words = async (pdf, from, to, signal) => {
   const { stdout } = await execute('pdftotext', ['-bbox', '-f', String(from), '-l', String(to), pdf, '-'],
     { maxBuffer: 64 * 1024 * 1024, timeout: SET_MS, signal });
@@ -464,6 +481,28 @@ function noteRule(p, top, foot, a, b, geo) {
   return null;
 }
 
+// How much of a source around the caret says which sheet it is on, and the
+// length of the pieces of its letters looked for there.
+const NEAR = 300, GRAM = 8;
+
+/** Which of `pages` (the words of each) likely has the text around `offset` of
+ * a source, its place in the list, -1 when none has. Read off the letters
+ * alone, before any TeX runs: only good for what to draw ahead. */
+export function likelyPage(text, offset, pages) {
+  const letters = (s) => s.replace(/[^\p{L}\p{N}]+/gu, '');
+  const near = letters(text.slice(Math.max(0, offset - NEAR), offset + NEAR).replace(/(?<!\\)%.*/g, '').replace(/\\[\p{L}@]+\*?/gu, ' '));
+  const grams = new Set();
+  for (let i = 0; i + GRAM <= near.length; i++) grams.add(near.slice(i, i + GRAM));
+  let best = -1, most = Math.max(1, grams.size / 4);
+  pages.forEach((page, k) => {
+    const all = letters(page.map((w) => w.text).join(''));
+    let votes = 0;
+    for (const gram of grams) if (all.includes(gram)) votes++;
+    if (votes >= most) [best, most] = [k, votes + 1];
+  });
+  return best;
+}
+
 /** The sheets of the last Build one chapter is on, and what was set to stand on them. */
 export class EarlyBlocks {
   // `chapters`: the sheets of the book's other chapters, file to { from, to }.
@@ -476,7 +515,6 @@ export class EarlyBlocks {
     this.asked = new Map();
     if (file) void this.newer(file);
     this.controller = new AbortController();
-    this.pages = new Map();
     this.made = new Map();
   }
 
@@ -513,7 +551,6 @@ export class EarlyBlocks {
     this.closed = true;
     for (const sheets of [this.read, ...this.chapters?.values() ?? []]) for (const early of sheets?.asides?.values() ?? []) early.close();
     this.controller.abort();
-    this.pages.clear();
     this.made.clear();
     if (this.dir) void this.dir.then((dir) => rm(dir, { recursive: true, force: true })).catch(() => {});
   }
@@ -523,11 +560,16 @@ export class EarlyBlocks {
   }
 
   page(sheet) {
-    if (!this.pages.has(sheet)) {
-      for (const old of this.pages.keys()) if (this.pages.size > 1) this.pages.delete(old);
-      this.pages.set(sheet, picture(this.pdf, sheet, this.controller.signal));
-    }
-    return this.pages.get(sheet);
+    return sheetPicture(this.pdf, sheet);
+  }
+
+  // The sheet the caret is likely on and those beside it (a block may break
+  // across two, or share its words with the next), drawn while TeX is not ready
+  // to set the block: placing it needs them, and each takes as long to draw.
+  async drawAhead(text, offset) {
+    const pages = await this.words(), k = likelyPage(text, offset, pages);
+    if (this.closed || k < 0) return;
+    await Promise.all([k, k + 1, k - 1].filter((at) => pages[at]).map((at) => this.page(this.from + at)));
   }
 
   // A text set by itself: its picture, its words, and the drawing to show.
@@ -614,7 +656,12 @@ export class EarlyBlocks {
       saved: { paper: { pdf } },
       papers: [],
       close: () => this.close(),
-      lead: (request, file, text, offset) => stand(request, () => this.of(file, text).lead(file, text, offset)),
+      lead: (request, file, text, offset) => {
+        // (another chapter's sheets are not known before its text is cut)
+        const real = path.resolve(file), chapter = this.files?.chapterOf(real) ?? real;
+        if (!this.chapters?.has(real) && !this.chapters?.has(chapter)) void this.drawAhead(text, offset).catch(() => { /* drawn when asked for */ });
+        return stand(request, () => this.of(file, text).lead(file, text, offset));
+      },
       // the rows for the one file typed in: { patches } or { reason }
       async rows(request, changed) {
         if (!changed.length) return { patches: [] };
@@ -752,7 +799,7 @@ export class MovedChapter {
     const text = this.texts.get(file);
     if (typeof text !== 'string') return;
     const sheets = this.sheets.of(file, text);
-    void sheets.words().catch(() => {});
+    void sheets.drawAhead(text, offset).catch(() => { /* drawn when asked for */ });
     if (await this.cut(() => sheets.engine.blocks.some((b) => path.resolve(sheets.engine.docDir, b.file ?? sheets.engine.file) === file && b.end >= offset))) {
       if (!this.wanted) await sheets.lead(file, text, offset);
     }

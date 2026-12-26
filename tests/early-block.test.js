@@ -4,12 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { ChapterFiles } from '../engine/chapter-files.js';
-import { aroundText, EarlyBlocks, MovedChapter, sincePaper, touched } from '../engine/early-block.js';
+import { aroundText, EarlyBlocks, likelyPage, MovedChapter, sheetPicture, sincePaper, touched } from '../engine/early-block.js';
 import { inkUntil, pageWords } from '../engine/early-ink.js';
 import { texReady } from './helpers/paper-compare.js';
 
@@ -337,6 +337,29 @@ test('tabs beside the text are those of every sheet, a note in the margin is not
   assert.equal(over[2].length, 2, 'both its words');
   const [x, y, w, h] = over[2][0];
   assert.ok(x < line.x && y < line.y && x + w > line.r && y + h > line.b);
+});
+
+test('the sheets around the caret are drawn before TeX has set anything, and once', needsTeX, async () => {
+  build();
+  const text = doc(two), offset = text.indexOf('C4 begins') + 40, k = likelyPage(text, offset, sheets.pages.slice(sheets.from - 1, sheets.to));
+  assert.ok(sheets.pages[sheets.from - 1 + k].some((w) => w.text === 'C4'), 'the sheet with that paragraph');
+  assert.equal(likelyPage('\\\\ % nothing here is on a sheet', 3, sheets.pages), -1);
+  const of = { engine: null, pdf, from: sheets.from, to: sheets.to, work: root }, early = new EarlyBlocks(of), next = new EarlyBlocks(of), at = statSync(pdf);
+  try {
+    await early.drawAhead(text, offset);
+    const pic = await early.page(sheets.from + k);
+    assert.equal(await sheetPicture(pdf, sheets.from + k), pic, 'not drawn again');
+    // (the chapter's next holder goes on with them)
+    early.close();
+    assert.equal(await next.page(sheets.from + k), pic);
+    // (another Build at the same place is another paper)
+    utimesSync(pdf, at.atimeMs / 1000 - 5, at.mtimeMs / 1000 - 5);
+    assert.notEqual(await next.page(sheets.from + k), pic);
+  } finally {
+    utimesSync(pdf, at.atimeMs / 1000, at.mtimeMs / 1000);
+    early.close();
+    next.close();
+  }
 });
 
 test('a block that prints numbers of its chapter has those of its place in the book', needsTeX, async () => {
