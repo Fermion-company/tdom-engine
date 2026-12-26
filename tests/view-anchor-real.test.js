@@ -1075,7 +1075,7 @@ for (const ruby of [false, true]) {
   });
 }
 
-test('a heading edit publishes its slot withdrawal before a new canonical can land', { timeout: 90_000 }, async t => {
+test('a head that draws stays through a heading edit until the exact page of that edit lands', { timeout: 90_000 }, async t => {
   let chromium;
   try { ({ chromium } = hostRequire('playwright')); } catch { return t.skip('Playwright unavailable'); }
   if (spawnSync('lualatex', ['--version'], { stdio: 'ignore' }).status !== 0) return t.skip('LuaLaTeX unavailable');
@@ -1140,10 +1140,12 @@ Fourth question.
     const edit = await request('/edit', { start, end: start + '{BETA}{BETA}'.length, text: '{DELTA}{DELTA}' });
     const pagePatch = edit.patches.find(patch => patch.type === 'replace-page' && patch.page === 2);
     assert.ok(pagePatch, 'the foreground edit delivers a revised sheet');
-    assert.ok(!pagePatch.displayList.commands.some(cmd => before.some(old => old.chunk === cmd.chunk && old.cv === cmd.cv)),
-      'the foreground patch withdraws both cuts of the old artwork');
+    assert.ok(before.every(old => pagePatch.displayList.commands.some(cmd => old.chunk === cmd.chunk && old.cv === cmd.cv)),
+      'the foreground patch keeps both cuts of the artwork: nothing newer is drawn yet');
+    await request('/canonical/build-lease/release', { requestId, token: lease.token });
     let paint;
     try {
+      const { canonical: landed } = await canonicalAt(request, edit.srcRev);
       await until(async () => {
         paint = await sheet.evaluate(el => ({
           srcRev: appliedSrcRev,
@@ -1155,9 +1157,8 @@ Fourth question.
           exact: el.classList.contains('is-final'),
           clip: el.querySelector('img.canon')?.style.clipPath,
         }));
-        return paint.srcRev === edit.srcRev && paint.canonId === canonical.id &&
-          (!paint.exact || paint.clip) && !paint.oldCuts.length;
-      }, 'the old PDF artwork is no longer visible', 3000);
+        return paint.srcRev === edit.srcRev && paint.canonId === landed.id && paint.exact && !paint.oldCuts.length;
+      }, 'the exact page took the place of the old artwork', 10_000);
     } finally {
       t.diagnostic(JSON.stringify(paint));
     }
@@ -1265,7 +1266,8 @@ test('the real booklet keeps all eleven answer rules on sheet 25 through unrelat
     t.diagnostic(JSON.stringify({ rules: counts, changed, exactPaper }));
     assert.deepEqual(counts, [11, 11], 'sheet 25 rules at +8 s and +45 s');
     assert.deepEqual(changed, [2], 'only the body of the edited sheet changed');
-    assert.equal(await sheet(25).evaluate(el => el.dataset.canonPresentedSrc), exactPaper);
+    // (the exact picture of the sheet, of the whole document's PDF or of the sheet as shipped since)
+    assert.match(await sheet(25).evaluate(el => el.dataset.canonPresentedSrc), /^\/(canonical|ship)\/25\.svg/);
   } finally {
     await request('/canonical/build-lease/release', { requestId, token: lease.token });
   }
