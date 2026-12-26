@@ -68,6 +68,7 @@ import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
 import { EarlyBlocks, MovedChapter, aroundText } from './engine/early-block.js';
+import { dropOlderPapers, keepPaperTexts, paperText } from './engine/paper-texts.js';
 import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
@@ -783,6 +784,24 @@ let outerPaper = null; // { key, pdf, before, afterFrom, pages, dir }
 const outerRenders = new Map(); // sheet -> Promise<svg path>
 let outerRendering = 0;
 const outerWaiters = [];
+// One folder for each Build: the pictures of its sheets, the texts it read.
+function paperFolder(pdf) {
+  const st = statSync(pdf);
+  const paper = `${fnv1a(pdf)}-${Math.round(st.mtimeMs)}-${st.size}`;
+  const dir = path.join(engine.workDir, 'outer-paper', paper);
+  mkdirSync(dir, { recursive: true });
+  return { paper, dir };
+}
+// The chapters of the book that is open, and their texts as the Build `pdf`
+// read them (paper-texts.js): `file` to its text, null when that is not known.
+let bookChapters = [];
+function textsOf(pdf) {
+  let dir;
+  try { dir = paperFolder(pdf).dir; } catch { return async () => null; }
+  const texts = path.join(dir, 'texts');
+  const kept = keepPaperTexts(texts, pdf, bookChapters).then(() => dropOlderPapers(dir)).catch(() => {});
+  return async (file) => { await kept; return paperText(texts, file); };
+}
 function setOuterPaper(spec) {
   outerRenders.clear();
   if (!spec) {
@@ -797,10 +816,8 @@ function setOuterPaper(spec) {
       !Number.isInteger(afterFrom) || afterFrom <= before || afterFrom > pages + 1) {
     throw new Error('outer paper requires {pdfPath, pages, before, afterFrom}');
   }
-  const st = statSync(pdf);
-  const paper = `${fnv1a(pdf)}-${Math.round(st.mtimeMs)}-${st.size}`;
-  const dir = path.join(engine.workDir, 'outer-paper', paper);
-  mkdirSync(dir, { recursive: true });
+  const { paper, dir } = paperFolder(pdf);
+  if (outerPaper?.paper !== paper) void textsOf(pdf);
   // The chapter between them is in the source from this revision on: the host
   // names the paper right after the edit that made the chapter live. That
   // batch may be waiting, or taken up and not yet counted in engine.srcRev.
@@ -811,11 +828,18 @@ function setOuterPaper(spec) {
   return outerPaper;
 }
 // The chapter's own sheets of it, for what is typed before the chapter is
-// laid out (engine/early-block.js). `spec`: { pdfPath, before, afterFrom }.
-function openingBook(spec, stand, file) {
+// laid out (engine/early-block.js). `spec`: { pdfPath, before, afterFrom,
+// chapter, chapters: [{ chapter, before, afterFrom }] }.
+function openingBook(spec, stand, file, dir) {
   const from = Number(spec?.before) + 1, to = Number(spec?.afterFrom) - 1;
   if (typeof spec?.pdfPath !== 'string' || !path.isAbsolute(spec.pdfPath) || !(from >= 1 && to >= from)) return null;
-  return { stand, sheets: new EarlyBlocks({ engine, pdf: path.resolve(spec.pdfPath), from, to, work: engine.workDir, file }) };
+  // (the reader may go to another chapter and type there before this one is open)
+  const chapters = new Map((Array.isArray(spec.chapters) ? spec.chapters : [])
+    .filter((c) => typeof c?.chapter === 'string' && c.chapter !== spec.chapter && c.before >= 0 && c.afterFrom > c.before + 1)
+    .map((c) => [path.resolve(dir, c.chapter), { from: c.before + 1, to: c.afterFrom - 1 }]));
+  const pdf = path.resolve(spec.pdfPath);
+  bookChapters = [...chapters.keys(), ...(typeof spec.chapter === 'string' ? [path.resolve(dir, spec.chapter)] : [])];
+  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, textOf: textsOf(pdf) }) };
 }
 // The same for a chapter Live moves to: the paper of the last Build is named
 // behind the edit that brings its text, and the viewer shows its sheets until
@@ -823,21 +847,37 @@ function openingBook(spec, stand, file) {
 let movedChapter = null;
 function chapterMoved(was, paper) {
   if (paper && was?.key === paper.key) return;
+  // (that chapter's own pages have been on screen: the host has no Build's PDF in front any more)
+  if (movedChapter?.drawn && reopening) reopening.over = true;
   movedChapter?.close();
   movedChapter = null;
   const stream = editStream;
   if (!paper?.chapter || !was?.chapter || was.chapter === paper.chapter || !stream) return;
   const texts = new Map([...stream.files].map(([file, text]) => [file, text.current()]));
-  const file = path.resolve(activeProject.sourceDir, paper.chapter), now = texts.get(file);
+  const file = path.resolve(activeProject.sourceDir, paper.chapter);
+  let now = texts.get(file);
   try {
-    // (a file not saved since the Build is the text its sheets are of)
-    if (now === undefined || statSync(file).mtimeMs <= statSync(paper.pdf).mtimeMs) texts.set(file, readFileSync(file, 'utf8'));
+    const saved = readFileSync(file, 'utf8');
+    // (a file not saved since the Build is the text its sheets are of; one the editor has nothing unsaved of is as it is saved)
+    if (now === undefined || statSync(file).mtimeMs <= statSync(paper.pdf).mtimeMs) texts.set(file, saved);
+    now ??= saved;
   } catch { return; }
-  const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from: paper.before + 1, to: paper.afterFrom - 1, work: engine.workDir, file });
+  // (typed in while the book opened with another chapter: the text it had at the open is the one to tell that from)
+  const opening = stream.opening === reopening && reopening?.resident ? reopening : null;
+  const opened = opening?.typed.get(file)?.open, host = reopening;
+  if (typeof opened === 'string') texts.set(file, opened);
+  const early = typeof opened === 'string' ? opening.book?.sheets.handOver(file) : null;
+  // (the chapter's own text is cut here: the engine takes the edit up when its turn comes)
+  const from = paper.before + 1, to = paper.afterFrom - 1, chapters = new Map([[file, { from, to, early }]]);
+  const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from, to, work: engine.workDir, file, chapters, textOf: textsOf(paper.pdf) });
   const moved = movedChapter = new MovedChapter({ sheets, texts,
-    publish: (made) => { if (movedChapter === moved) broadcast({ kind: 'chapter-patch', key: paper.key, ...made }); } });
+    publish: (made) => {
+      if (movedChapter !== moved) return;
+      broadcast({ kind: 'chapter-patch', key: paper.key, ...made });
+      host?.show(made);
+    } });
   const place = stream.reader ?? engine.reader;
-  if (now !== undefined) moved.typed(file, now);
+  moved.typed(file, now);
   if (place) void moved.lead(place.file, place.offset).catch(() => { /* the keystroke makes its own way */ });
   if (!stream.scheduled && !engine.updating) moved.settle();
 }
@@ -4821,7 +4861,8 @@ const server = http.createServer(async (req, res) => {
             owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
               overlaid: context.overlays.keys(),
-              book: openingBook(body.book, (request, run) => engine.bookReopen({ ...request, importLease }, previousRoot, run), openingReader?.file),
+              book: openingBook(body.book, (request, run) => engine.bookReopen({ ...request, importLease }, previousRoot, run),
+                openingReader?.file, context.sourceDir),
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),
               ahead: request => engine.skimReopen({ ...request, importLease }, previousRoot) });
           }

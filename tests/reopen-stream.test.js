@@ -170,3 +170,39 @@ test('a text still waiting for the saved paper reads as owed, not as settled wit
   assert.deepEqual(events.map(e => [e.surface.seq, e.surface.pending]), [[2, true]]);
   session.abort();
 });
+
+test('a chapter gone to while the book opens with another shows what is typed until its own pages are there', async () => {
+  const events = [], last = () => events.filter(e => e.kind === 'opening-patch').at(-1)?.surface;
+  const paper = { saved: { paper: { pdf: 'build' } }, papers: [], lead() {}, close() {}, rows: async () => ({ reason: 'blocks' }) };
+  const session = new ReopenSession({ stream: 'a', epoch: 1, rev: 5, base: 'root', file: '/b/main.tex', cwd: '/b',
+    publish: event => events.push(event), book: { stand() {}, sheets: { open: async () => paper, close() {} } } });
+  const made = { page: 7, rows: [{ y: 1 }], size: { w: 10, h: 20 } };
+  await session.receive({ stream: 'a', seq: 0, source: 'root', proof: { pdf: 'build' } });
+  await session.receive({ stream: 'a', seq: 1, source: 'root', others: [{ path: '/b/two.tex', open: 'was', text: 'was typed' }] });
+  await new Promise(resolve => setTimeout(resolve));
+  assert.equal(session.outcome.result, 'blocks');
+  session.show(made);
+  assert.equal(last().patch, undefined, 'still the opening\'s own turn');
+  session.opened('root');
+  session.show(made);
+  const { seq, patch, pdf, pending, reset } = last();
+  assert.deepEqual({ patch, pdf, pending, reset }, { patch: { page: 7, rows: made.rows }, pdf: 'build', pending: false, reset: false });
+  assert.ok(seq > 1, 'a later one than the last the host has');
+  // (what the opening held is given up; the paper on screen is the same)
+  session.release();
+  assert.deepEqual(session.surface().patch, patch);
+  session.show({ page: null, rows: [], size: null });
+  assert.equal(last().reset, true);
+  assert.ok(last().seq > seq);
+  session.seal(session.through);
+  session.close();
+  assert.equal(session.surface(), null);
+  // (the edit is through, the pages are not on screen yet)
+  const until = last().seq;
+  session.show(made);
+  assert.ok(last().patch.page === 7 && last().seq > until);
+  session.over = true;
+  const told = events.length;
+  session.show(made);
+  assert.equal(events.length, told);
+});

@@ -8,7 +8,7 @@ import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
-import { aroundText, EarlyBlocks, MovedChapter, touched } from '../engine/early-block.js';
+import { aroundText, EarlyBlocks, MovedChapter, sincePaper, touched } from '../engine/early-block.js';
 import { inkUntil, pageWords } from '../engine/early-ink.js';
 import { texReady } from './helpers/paper-compare.js';
 
@@ -117,6 +117,61 @@ test('a paragraph saved after the Build is placed by the paragraphs around it', 
   }
 });
 
+test('a place changed since the Build is told between the blocks both texts have', () => {
+  const engine = { getSource: () => doc('x') };
+  const built = 'A.\n\nB one.\n\nC.\n\nD.\n\nC.\n\n\\section{E}\n\nF.\n';
+  const at = (now, word) => {
+    const i = now.indexOf(word), made = sincePaper(engine, built, now, i, i + word.length);
+    return made && [made.was.trim(), made.now.trim()];
+  };
+  assert.deepEqual(at(built.replace('D.', 'D more.'), 'more'), ['C.\n\nD.\n\nC.', 'C.\n\nD more.\n\nC.'], 'one that stands twice is no place to go by');
+  // the paragraph beside it was typed in as well
+  assert.deepEqual(at(built.replace('B one.', 'B two.').replace('D.', 'D new.'), 'new'), ['B one.\n\nC.\n\nD.\n\nC.', 'B two.\n\nC.\n\nD new.\n\nC.']);
+  // a paragraph the Build does not have
+  assert.deepEqual(at(built.replace('A.', 'A.\n\nNew.'), 'New'), ['A.', 'A.\n\nNew.']);
+  assert.deepEqual(at(built.replace('\n\nF.', '\n\nNew.\n\nF.'), 'New'), ['F.', 'New.\n\nF.']);
+  assert.deepEqual(at(built.replace('A.', 'A too.'), 'too'), ['A.', 'A too.']);
+  assert.equal(at('X.\n\nY.\n\nZ.\n\nV.\n\nW.\n\nQ.\n\nR now.\n', 'now'), null, 'nothing alike near enough');
+});
+
+test('a paragraph typed in again after a save is told from the one the Build has', needsTeX, async () => {
+  // two paragraphs beside each other were changed since: nothing around either stands on the sheet as it is
+  const text = doc(two).replace('C4 begins here.', 'C4 has other words.').replace('C5 begins here.', 'C5 has others.');
+  await withChapter(async ({ engine, file, type }) => {
+    const early = new EarlyBlocks({ engine, pdf, from: sheets.from, to: sheets.to, work: engine.workDir, textOf: async () => doc(two) });
+    try {
+      const at = placeOf('C4');
+      await early.lead(file, text, text.indexOf('C5 has') + 3);
+      const made = await early.patchFor(file, text, type('C5 has', ' many'));
+      assert.equal(made?.page, at.sheet);
+      hasLine(made.rows[0], at);
+    } finally { early.close(); }
+  }, { text, saved: 60 });
+});
+
+test('a chapter the book is not opening with is set from the same roots', needsTeX, async () => {
+  await withChapter(async ({ engine, type }) => {
+    // the engine has a chapter of its own; `two.tex` is another file of the same book
+    const file = path.join(root, 'two.tex'), text = `% a chapter\n${two}`;
+    const book = new EarlyBlocks({ engine, pdf, from: 1, to: 1, work: engine.workDir,
+      chapters: new Map([[file, { from: sheets.from, to: sheets.to }]]) });
+    try {
+      assert.equal(book.of(path.join(root, 'main.tex'), 'x'), book);
+      const early = book.of(file, text), at = placeOf('B3'), end = text.indexOf('B3 begins') + 9;
+      assert.equal(book.of(file, text), early);
+      const made = await early.patchFor(file, text, `${text.slice(0, end)} xi${text.slice(end)}`);
+      assert.equal(made?.page, at.sheet);
+      hasLine(made.rows[0], at);
+      // (Live goes there: what was set for it goes on, past the opening)
+      assert.equal(book.handOver(file), early);
+      book.close();
+      assert.ok(!early.closed && early.made.size);
+      early.close();
+      assert.equal(book.handOver(file), null);
+    } finally { book.close(); }
+  }, { text: doc(chapter('Z', 3)) });
+});
+
 test('the blocks of an edit are the same whether the engine has the text before it or after it', needsTeX, async () => {
   await withChapter(async ({ engine, file, text, type }) => {
     const now = type('C4 begins', ' so');
@@ -152,7 +207,7 @@ test('a chapter moved to shows the last text typed, once its blocks are known, a
   const cut = () => [[0, 5], [6, 17], [18, 25]].map(([start, end]) => ({ start, end, file: 'two.tex', text: text.slice(start, end) }));
   const open = () => {
     const moved = new MovedChapter({ texts: new Map([['/book/two.tex', text], ['/book/one.tex', 'x']]), publish: (made) => shown.push(made),
-      sheets: { engine, words: async () => [], lead: async () => {}, close() { calls.push('closed'); },
+      sheets: { engine, of() { return this; }, words: async () => [], lead: async () => {}, close() { calls.push('closed'); },
         patchFor: async (file, before, now) => { calls.push(now); return { page: 3, rows: [{}], size: {} }; } } });
     return moved;
   };
@@ -169,6 +224,14 @@ test('a chapter moved to shows the last text typed, once its blocks are known, a
   moved.typed('/book/two.tex', text);
   await wait(60);
   assert.deepEqual(shown.at(-1), { page: null, rows: [], size: null }, 'undone: the sheet as it was');
+  // the engine was in the middle of something else: asked once more
+  const { patchFor } = moved.sheets;
+  let tries = 0;
+  moved.sheets.patchFor = async (file, before, now, { why }) => (tries++ ? { page: 3, rows: [{}], size: {} } : why('before'));
+  moved.typed('/book/two.tex', typed);
+  await wait(600);
+  assert.deepEqual([tries, shown.at(-1).page], [2, 3]);
+  moved.sheets.patchFor = patchFor;
   moved.typed('/book/one.tex', 'xy');
   assert.deepEqual(calls, [typed, 'closed']);
   moved.typed('/book/two.tex', typed);

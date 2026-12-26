@@ -13,6 +13,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { execFile } from './proc.js';
+import { documentBounds, segmentBody } from './segmenter.js';
+import { documentBodyRange } from './checkpoint/subfile.js';
+import { trace } from './checkpoint/reopen-trace.js';
 import { textSplice } from './text-splice.js';
 import { blankRow, changedRows, decodePng, inkColumns, inkUntil, pageWords, placesOf } from './early-ink.js';
 
@@ -95,6 +98,52 @@ export function touched(engine, file, before, after) {
   const at = both(first, last);
   const counted = COUNTED.test(at.now) || !own(last + 1) || COUNTED.test(blocks[last + 1].text);
   return { ...at, around: counted ? null : both(own(first - 1) && !COUNTED.test(blocks[first - 1].text) ? first - 1 : first, last + 1) };
+}
+
+const cutText = (engine, text) => {
+  const { start, end } = documentBodyRange(text) ?? { start: 0, end: text.length };
+  return segmentBody(text.slice(start, end), start, { literalEnvs: documentBounds(engine.getSource()).literalEnvs });
+};
+
+/** Blocks a place may take in, between two the Build's text has as well. */
+const MOST_CHANGED = 6;
+
+/** The place [start, end) of a file's text `now`, where the file was changed
+ * since the Build that read `built`: { was, now }, all that lies between the
+ * nearest blocks on either side that stand once in both texts. Null when they
+ * are too far, or in another order. */
+export function sincePaper(engine, built, now, start, end) {
+  const old = cutText(engine, built), cut = cutText(engine, now);
+  const told = (list) => {
+    const at = new Map();
+    list.forEach((seg, k) => { const text = seg.text.trim(); at.set(text, at.has(text) ? -1 : k); });
+    return at;
+  };
+  const inOld = told(old), inCut = told(cut);
+  const same = (k) => { const text = cut[k].text.trim(); return inCut.get(text) === k ? inOld.get(text) ?? -1 : -1; };
+  // (typed between two blocks: both)
+  const next = cut.findIndex((seg) => seg.end >= start), last = cut.findLastIndex((seg) => seg.start <= end);
+  if (next < 0 || last < 0) return null;
+  let i = Math.min(next, last) - 1, j = Math.max(next, last) + 1;
+  while (i >= 0 && same(i) < 0) i--;
+  while (j < cut.length && same(j) < 0) j++;
+  let a = i < 0 ? -1 : same(i), b = j < cut.length ? same(j) : old.length;
+  if (b === a + 1) {
+    // a paragraph the Build does not have at all: with the one it follows, or stands before
+    if (i >= 0 && !COUNTED.test(cut[i].text)) i--, a--;
+    else if (j < cut.length && !COUNTED.test(cut[j].text)) j++, b++;
+  }
+  if (b < a + 2 || j < i + 2 || b - a - 1 > MOST_CHANGED || j - i - 1 > MOST_CHANGED) return null;
+  return { was: built.slice(old[a + 1].start, old[b - 1].end), now: now.slice(cut[i + 1].start, cut[j - 1].end) };
+}
+
+/** A chapter the engine is not opening, for EarlyBlocks to ask as it asks the
+ * engine: `text` cut in blocks, each set from the roots the engine has. */
+export function chapterAside(engine, file, text) {
+  return { docDir: engine.docDir, file: engine.file, geometry: engine.geometry, getSource: () => engine.getSource(),
+    sourceText: (name) => (name === file ? text : undefined),
+    blocks: cutText(engine, text).map((seg) => ({ ...seg, file })),
+    setApart: (idx, now, timeout) => engine.setApart(0, now, timeout) };
 }
 
 const lastBaseline = (items) => {
@@ -276,8 +325,10 @@ function noteRule(p, top, foot, a, b, geo) {
 
 /** The sheets of the last Build one chapter is on, and what was set to stand on them. */
 export class EarlyBlocks {
-  constructor({ engine, pdf, from, to, work, file = null }) {
-    Object.assign(this, { engine, pdf, from, to, work });
+  // `chapters`: the sheets of the book's other chapters, file to { from, to }.
+  // `textOf(file)`: its text as the Build read it, null when that is not known.
+  constructor({ engine, pdf, from, to, work, file = null, chapters = null, textOf = async () => null }) {
+    Object.assign(this, { engine, pdf, from, to, work, chapters, textOf });
     this.asked = new Map();
     if (file) void this.newer(file);
     this.controller = new AbortController();
@@ -285,8 +336,26 @@ export class EarlyBlocks {
     this.made = new Map();
   }
 
+  // What to ask of `file`, whose text at the open is `text`: this, or its own
+  // chapter's sheets when the book opens with another.
+  of(file, text) {
+    const sheets = this.chapters?.get(path.resolve(file));
+    if (!sheets) return this;
+    return sheets.early ??= new EarlyBlocks({ ...sheets, pdf: this.pdf, work: this.work, file, textOf: this.textOf,
+      engine: chapterAside(this.engine, path.resolve(file), text) });
+  }
+
+  // The same, to go on when this is closed (Live goes to that chapter), with
+  // all that was set for it; null when nothing was asked of it.
+  handOver(file) {
+    const sheets = this.chapters?.get(path.resolve(file)), early = sheets?.early;
+    if (early) sheets.early = null;
+    return early ?? null;
+  }
+
   close() {
     this.closed = true;
+    for (const { early } of this.chapters?.values() ?? []) early?.close();
     this.controller.abort();
     this.pages.clear();
     this.made.clear();
@@ -321,7 +390,7 @@ export class EarlyBlocks {
       void rm(file, { force: true }).catch(() => {});
       return pic && { pic, words: text0 ?? [], svg: chunk.svg, width: chunk.wBp, height: chunk.hBp,
         drawn: chunk.hBp + (chunk.belowBp ?? 0), base: lastBaseline(made.items) };
-    })().catch(() => null);
+    })().catch((error) => { trace?.('apart', { idx, error: String(error?.message ?? error).slice(0, 200) }); return null; });
     if (keep) {
       for (const old of this.made.keys()) if (this.made.size > 3) this.made.delete(old);
       this.made.set(text, job);
@@ -338,7 +407,9 @@ export class EarlyBlocks {
     const idx = engine.blocks.findIndex((b) => !b.sourceParts && path.resolve(engine.docDir, b.file ?? engine.file) === real && b.end >= offset);
     const block = engine.blocks[idx];
     if (!block || text.slice(block.start, block.end).trim() !== block.text.trim()) return;
-    const [was, pages] = await Promise.all([this.set(idx, text.slice(block.start, block.end), true), this.words()]);
+    const built = await this.textOf(real);
+    const since = typeof built === 'string' && built !== text ? sincePaper(engine, built, text, offset, offset) : null;
+    const [was, pages] = await Promise.all([this.set(idx, since?.was ?? text.slice(block.start, block.end), true), this.words()]);
     const best = was && this.places(was, pages)[0];
     if (best && !this.closed) await this.page(best.sheet);
   }
@@ -368,14 +439,14 @@ export class EarlyBlocks {
       saved: { paper: { pdf } },
       papers: [],
       close: () => this.close(),
-      lead: (request, file, text, offset) => stand(request, () => this.lead(file, text, offset)),
+      lead: (request, file, text, offset) => stand(request, () => this.of(file, text).lead(file, text, offset)),
       // the rows for the one file typed in: { patches } or { reason }
       async rows(request, changed) {
         if (!changed.length) return { patches: [] };
         if (changed.length > 1) return { reason: 'files' };
         let reason = 'checkpoint';
         const { file, open, now } = changed[0];
-        const made = await stand(request, (current) => early.patchFor(file, open, now, { current, why: (r) => { reason = r; } }));
+        const made = await stand(request, (current) => early.of(file, open).patchFor(file, open, now, { current, why: (r) => { reason = r; } }));
         if (!made) return { reason };
         this.papers[made.page - 1] = made.size;
         return { patches: made.rows.length ? [{ page: made.page, rows: made.rows }] : [] };
@@ -389,6 +460,22 @@ export class EarlyBlocks {
     const not = (reason) => { why(reason); return null; };
     const at = touched(this.engine, file, before, after);
     if (!at) return not('blocks');
+    const built = await this.textOf(path.resolve(file));
+    if (typeof built === 'string' && built !== before) {
+      const [start, gone] = textSplice(before, after);
+      const since = sincePaper(this.engine, built, after, start, start + gone + after.length - before.length);
+      const made = since && await this.placed({ idx: at.idx, ...since }, current, not);
+      if (made || this.closed || !current()) return made;
+    }
+    let last = null;
+    const made = await this.placed(at, current, (reason) => { last = reason; return not(reason); });
+    if (made || last === 'twice' || this.closed || !current()) return made;
+    // (`before`, `after`: the block could not be set, which may do in a moment)
+    return await this.framed(at, file, current) ?? not(last);
+  }
+
+  // Two texts of one place, the first of which the paper has.
+  async placed(at, current, not) {
     const { geometry: geo } = this.engine;
     const [was, now, pages] = await Promise.all([this.set(at.idx, at.was, true), this.set(at.idx, at.now), this.words()]);
     if (this.closed || !current()) return not('superseded');
@@ -404,7 +491,7 @@ export class EarlyBlocks {
       if (found) return not('twice');
       found = { votes, page: sheet, rows: [].concat(row), size: { w: page.w / SCALE, h: page.h / SCALE } };
     }
-    return found ?? await this.framed(at, file, current) ?? not('ink');
+    return found ?? not('ink');
   }
 
   // The page of an older text than the one the chapter opened with.
@@ -447,7 +534,7 @@ export class MovedChapter {
     Object.assign(this, { sheets, texts, publish });
   }
 
-  // until the engine has the chapter's blocks: `ask()` gives null as long as it has not
+  // until the engine has the blocks of a file the chapter reads: `ask()` gives null as long as it has not
   async cut(ask) {
     for (const until = performance.now() + CUT_MS; !this.closed && performance.now() < until; await delay(30)) {
       const at = ask();
@@ -458,8 +545,9 @@ export class MovedChapter {
 
   // The reader's place, before anything is typed there.
   async lead(file, offset) {
-    const text = this.texts.get(file), { sheets } = this;
+    const text = this.texts.get(file);
     if (typeof text !== 'string') return;
+    const sheets = this.sheets.of(file, text);
     void sheets.words().catch(() => {});
     if (await this.cut(() => sheets.engine.blocks.some((b) => path.resolve(sheets.engine.docDir, b.file ?? sheets.engine.file) === file && b.end >= offset))) {
       if (!this.wanted) await sheets.lead(file, text, offset);
@@ -478,11 +566,20 @@ export class MovedChapter {
     this.busy = true;
     for (let done = null; !this.closed && done !== this.wanted;) {
       done = this.wanted;
-      const { file, now } = done, before = this.texts.get(file);
+      const { file, now } = done, before = this.texts.get(file), sheets = this.sheets.of(file, before);
       // (back to what the sheets have: nothing stands on them)
-      const made = now === before ? { page: null, rows: [], size: null }
-        : await this.cut(() => this.wanted !== done || touched(this.sheets.engine, file, before, now))
-          .then((at) => at && at !== true && this.sheets.patchFor(file, before, now)).catch(() => null);
+      let made = now === before ? { page: null, rows: [], size: null } : null, why = null;
+      // (a block that could not be set is tried again: the engine may just be taking the move up)
+      for (let left = 3, again = true; !made && again && left > 0 && !this.closed; left--) {
+        if (left < 3) await delay(400);
+        again = false;
+        made = await this.cut(() => this.wanted !== done || touched(sheets.engine, file, before, now))
+          .then((at) => at && at !== true && sheets.patchFor(file, before, now,
+            { why: (reason) => { why = reason; again = reason === 'before' || reason === 'after'; } }))
+          .catch(() => null);
+        trace?.('moved', { page: made?.page ?? null, why: made ? null : why, again, current: this.wanted === done });
+        if (this.wanted !== done) break;
+      }
       if (made && !this.closed) this.publish(made);
     }
     this.busy = false;
@@ -490,7 +587,7 @@ export class MovedChapter {
 
   // The text is laid out: its own pages show from here on what is typed.
   settle() {
-    this.timer ??= setTimeout(() => this.close(), DRAWN_MS);
+    this.timer ??= setTimeout(() => { this.drawn = true; this.close(); }, DRAWN_MS);
     this.timer.unref?.();
   }
 

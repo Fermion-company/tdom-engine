@@ -44,6 +44,7 @@ export class ReopenSession {
   // The host keeps its PDF surface and its ordinary viewport. The live
   // iframe only transports the verified rows during its staging phase.
   surface() {
+    if (this.moved) return { ...this.moved, stream: this.stream, epoch: this.epoch, pending: false, budget, pdf: this.pdf };
     if (this.closed) return null;
     const { stream, epoch, seq, pending, patches } = this;
     const patch = patches?.[0];
@@ -51,6 +52,19 @@ export class ReopenSession {
     // (`pdf`: the paper the rows were made for; the host paints on no other)
     return { stream, epoch, seq, pending, patch, size, budget, reset: patches?.length === 0, made: this.made,
       pdf: this.paper?.saved?.paper.pdf };
+  }
+
+  // What was typed in the chapter Live goes to first, when its book opened
+  // with another (server.js chapterMoved): that text is an edit behind the
+  // open, and the host has the Build's PDF on screen until the chapter's own
+  // pages are (`over`), also when nothing was typed before the open was done.
+  // `page` is a sheet of the same PDF; no rows: it is as it was.
+  show({ page, rows, size }) {
+    if (!this.pdf || !(this.resident || this.closed) || this.failed || this.over) return;
+    const seq = this.shown = Math.max(0, this.seq, this.shown ?? 0) + 1;
+    trace?.('show', { seq, page, rows: rows.length });
+    this.moved = rows.length ? { seq, patch: { page, rows }, size, reset: false } : { seq, reset: true };
+    this.updateViewer();
   }
 
   updateViewer() {
@@ -260,6 +274,7 @@ export class ReopenSession {
         return true;
       }
       this.paper = paper;
+      if (this.book) this.pdf = paper.saved.paper.pdf;
       this.lead();
     }
     if (this.seq !== seq) return false;
@@ -375,6 +390,7 @@ export class ReopenSession {
     const notify = this.paper || this.waiting;
     this.waiting = this.resident;
     this.closed = true;
+    if (!this.resident) this.moved = null;
     clearTimeout(this.deadline);
     this.controller.abort();
     this.typeset = this.source = this.base = this.initialProof = this.patches = null;

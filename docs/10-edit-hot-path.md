@@ -466,10 +466,13 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 - **組むもの**: 打鍵が触れた block（3 つまで）の、紙面にあるときの文と今の文。どちらも `engine.setApart()` が文書の root から分岐した子で組む。章の walk を待たず、resident の状態にも触れない。
 - **場所**: 紙面にあるときの文を組んだ結果の語を、章のシートの語（`pdftotext -bbox`）と合わせて候補を選び、行の画素がシートの画素と一致するところだけを採る（`bandOf`）。同じ block が章に 2 つあれば、どちらを打ったかは分からないので出さない。
 - **出すもの**: 変わった行だけ。block の高さが変われば、下の本文を同じだけずらす（脚注の罫まで。入りきらない行は次のページのものとして隠す）。
-- **紙面の文が Build より新しいとき**（保存した後で Build していない）: 前後の block と一緒に組み、上下の同じ行に挟まれた部分を差し替える（`frameOf`）。打ったばかりの行がその中に無いとき、番号が変わるとき、上下の行がほかの場所にもあるときは出さない。
+- **Build のあとに変えた段落**: 章ごとに「Build が読んだ文」を `outer-paper/<Build>/texts/` に控える（`paper-texts.js`。Build の PDF より後に保存された file は、何を読んだか分からないので控えない）。打った場所の前後で、両方の文に 1 度ずつある block を探し、その間の全部を Build の文と今の文で組む（`sincePaper`。片側 6 block まで）。控えは session をまたいで残り、次の Build のものができたら前の Build の folder ごと消す。
+- **控えが無いとき**（Build の後に保存された file を初めて開いた）: 前後の block と一緒に組み、上下の同じ行に挟まれた部分を差し替える（`frameOf`）。打ったばかりの行がその中に無いとき、番号が変わるとき、上下の行がほかの場所にもあるときは出さない。
 - **出さないとき**: 章の数え上げに依る block（見出し、番号付きの式、`\item` など）を前後の補いに使う場合、浮動体、2 つ以上のファイルへの打鍵、紙面と画素が合わない場合。何も出さず、章のページを待つ。
 - **開くとき**は、`/open` の `book: { pdfPath, before, afterFrom, … }`（章の Build のシート）から `server.js` の `openingBook` が作り、`reopen-session.js` に渡す。ふつうの再開と同じ形の `rows` を返し、1 行は字形の一覧ではなく絵（`image: { svg, x, y, width, height }`）を持つ。
-- **章を移るとき**は `MovedChapter` が打鍵ごとに作り直し、stream の `chapter-patch` で viewer へ送る。viewer（`takeChapterPatch`）は Build のシートの上に重ね、そのページが組み上がったら外す。
+- **開いている章と違う章に打ったとき**（前回と違う章から書き始めた）: `book.chapters`（ホストが知っているすべての章のシート）からその章の `EarlyBlocks` を作り、block はその章の文から切る（`chapterAside`）。組むのは同じ root から。block の切り方は resident の include の展開より単純で、章がさらに読むファイルへの打鍵では何も出さない。
+- **開き終わったあと、移った先の章のページが出るまで**（開いている間に何も打っていなくても）は、viewer がまだ隠れていてホストの PDF が前に出ている。開くときに作った `EarlyBlocks` は `handOver()` で `MovedChapter` が引き継ぎ、その作ったものを `ReopenSession.show()` がホストの紙面へも渡す。比べる元の文は、開いた時点の文（自動保存でディスクの文は先へ進む）。
+- **章を移るとき**は、block を章の文から `chapterAside` で切る（edit の順番が来て engine が block を切るまで待たない）。`MovedChapter` が打鍵ごとに作り直し、stream の `chapter-patch` で viewer へ送る。viewer（`takeChapterPatch`）は Build のシートの上に重ね、そのページが組み上がったら外す。
 - **章を移っている間の読者の場所**: ページが組み上がるたびに `syncChapterMove` が同じシートを同じ高さへ戻す。読者が動かした分は、scroll の event が届く前でも `scrollTop` の差で分かるので、戻す高さに足す（以前は、その間にページが 1 枚届くと元の場所へ引き戻していた）。
 
 ## 10.5 definition edit
