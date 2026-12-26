@@ -794,7 +794,9 @@ export class CanonicalRenderer {
     this.timerDueAt = 0;
     const job = this.pendingJob;
     this.pendingJob = null;
-    void this.#dropAhead();
+    // (a chapter undone to what its paper has: the next edit finds the preamble read)
+    if (this.#oneChapter()) this.#keepAhead();
+    else void this.#dropAhead();
     this.lastError = null;
     // (a good generation is current again: a later failure starts a new run
     // of failures, with its own waiver of the cost cooldown)
@@ -2107,37 +2109,55 @@ export class CanonicalRenderer {
     this.aheadTimer.unref?.();
   }
 
-  /** Begin the next compile of a chapter with the preamble of `source`. */
-  compileAhead(source, { background = true } = {}) {
-    if (this.disposed || this.resetting || this.buildLease || this.running || this.aheadLeaving || !this.#oneChapter()) return null;
-    const text = this.#rootText(source);
+  /** Begin the next compile of a chapter with the preamble of `source`.
+   * `beside`: the run of that same text which is under way. */
+  compileAhead(source, { background = true, beside = null } = {}) {
+    if (this.disposed || this.resetting || this.buildLease || this.running && !beside || this.aheadLeaving || !this.#oneChapter()) return null;
+    const text = beside?.text ?? this.#rootText(source);
     if (this.ahead) {
       if (this.ahead.text === text && this.ahead.state !== 'ended') {
         // (begun in the background, waited for now: typing holds it no more)
         if (!background) this.#releaseToDisplay(this.ahead.child);
+        this.#keepAhead();
         return this.ahead;
       }
       void this.#dropAhead();
       return null;
     }
-    const furnitureWatch = this.furnitureWatch ?? '';
+    const furnitureWatch = beside?.furnitureWatch ?? this.furnitureWatch ?? '';
     let run;
     try {
       const tex = path.join(this.workDir, 'canon.tex');
-      writeFileSync(tex, text, 'utf8');
-      run = this.#launchLatex(tex, background, this.#placeFurnitureWatch(furnitureWatch), true, true);
+      // (what the run beside it reads is written already)
+      if (!beside) writeFileSync(tex, text, 'utf8');
+      const watch = beside ? furnitureWatch && path.join(this.workDir, 'canon.furniture-watch') : this.#placeFurnitureWatch(furnitureWatch);
+      run = this.#launchLatex(tex, background, watch, true, true);
     } catch {
       return null; // (the compile itself says what is wrong)
     }
     run.catch(() => { /* whoever takes it reports it */ });
     this.ahead = new CompileAhead({ text, run, furnitureWatch, inputEpoch: this.inputEpoch, now: () => this.awakeNow(),
-      kill: (child) => this.#killLatex(child) });
+      kill: (child) => this.#killLatex(child), dir: this.workDir, writes: beside?.writes });
+    this.#keepAhead();
+    return this.ahead;
+  }
+
+  // (begun for a text that did not come: it holds a preamble's memory)
+  #keepAhead() {
     const { ahead } = this;
-    // (begun for a text that did not come: it holds a preamble's memory)
-    void ahead.arrival.then(() => {
-      setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, AHEAD_KEEP_MS).unref?.();
+    void ahead?.arrival.then(() => {
+      clearTimeout(ahead.kept);
+      ahead.kept = setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, AHEAD_KEEP_MS);
+      ahead.kept.unref?.();
     });
-    return ahead;
+  }
+
+  // An edit that moves a label or a page takes a second pass, and that one a
+  // preamble as long as the pages: it is read while the first pass sets them,
+  // if there is memory for a preamble twice.
+  #secondBeside(first, background) {
+    if (!first?.spare || this.ahead) return null;
+    return first.makeWay(() => this.compileAhead(null, { background, beside: first }));
   }
 
   // (it writes the same canon.* files: nothing else may start before it is gone)
@@ -2157,7 +2177,7 @@ export class CanonicalRenderer {
    * when nothing it has read is another text now; otherwise none is left. */
   async #takeAhead(text) {
     const ahead = this.ahead;
-    if (ahead?.text === text && await ahead.arrival && ahead === this.ahead && this.#aheadCurrent(ahead)) {
+    if (ahead?.text === text && await ahead.arrival && ahead === this.ahead && (ahead.takeNames(), this.#aheadCurrent(ahead))) {
       this.ahead = null;
       this.preambleMs = ahead.ms;
       return ahead;
@@ -2175,7 +2195,10 @@ export class CanonicalRenderer {
       if (!paths) return false;
       for (const file of paths) changed.add(file);
     }
+    // (written for this very run, in the millisecond it began)
+    const watch = path.join(this.workDir, 'canon.furniture-watch');
     return read.every(([logical, recorded]) => {
+      if (logical === watch) return true;
       if (changed.has(logical) || !this.#readsEffective(logical, recorded)) return false;
       try { return statSync(recorded).mtimeMs < ahead.startedAt; } catch { return false; }
     });
@@ -2634,10 +2657,13 @@ export class CanonicalRenderer {
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
-      awakeAtLastPass = passes === 1 ? awakeAtStart : this.awakeNow();
+      if (passes > 1 && this.ahead) ahead = await this.#takeAhead(text);
+      awakeAtLastPass = passes === 1 ? awakeAtStart : this.awakeNow() - (ahead?.ms ?? 0);
       const begun = ahead;
       ahead = null;
-      log = await this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch, begun);
+      const run = this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch, begun);
+      const alone = passes === 1 ? this.#secondBeside(begun, background) : null;
+      try { log = await run; } finally { await alone?.(); }
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
@@ -2764,6 +2790,8 @@ export class CanonicalRenderer {
         try { this.onFailedInputs(this.#recordedProjectInputs() ?? [], rev, startedAt); } catch { /* keep the TeX error */ }
       }
       try { this.#removeMutableCompileArtifacts(); } catch { /* preserve the compile error */ }
+      // (a run that failed may have taken a file of the one begun beside it along)
+      if (!error?.tdomSuperseded) void this.#dropAhead();
       throw error;
     }
   }

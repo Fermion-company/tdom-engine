@@ -2,10 +2,11 @@
 // (compile-ahead.js, compile-gate.lua; docs/10 §10.7b).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { CanonicalRenderer } from '../engine/checkpoint/canonical.js';
 
 const tex = spawnSync('which', ['lualatex'], { encoding: 'utf8' }).stdout?.trim();
@@ -123,7 +124,7 @@ test('the compile of a chapter ends when another is in front, whose own waits fo
   c.idleMs = 0;
   c.cooldownFactor = 0;
   type(2, 'one.tex', '\\directlua{local e = os.clock() + 60; while os.clock() < e do end}Slow.');
-  await until(() => c.runningJob?.latex && !c.ahead, 20_000);
+  await until(() => c.runningJob?.latex, 20_000);
   c.idleMs = 60_000;
   c.cooldownFactor = 100;
   writeFileSync(path.join(c.overlayDir, 'one.tex'), '\n');
@@ -209,8 +210,23 @@ test('a chapter runs again for what its pages print, not for the lists of the bo
   }
 });
 
-test('edits that cancel out leave no run behind', opts, async (t) => {
-  const { c, type, lands } = await book(t);
+test('the names it is given to watch are no news to the run that reads them', opts, async (t) => {
+  const { c, at, runs, type, says, lands } = await book(t);
+  c.furnitureWatch = 'chapterlook\n';
+  c.textToCome = () => true;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.ahead?.state === 'gate');
+  const soon = Date.now() / 1000 + 1;
+  utimesSync(at('work', 'canon.furniture-watch'), soon, soon);
+  c.textToCome = null;
+  type(2, 'one.tex', 'Read once.');
+  await lands(2);
+  assert.match(says(), /Read once/);
+  assert.equal(runs(), c.last.passes);
+});
+
+test('edits that cancel out leave the preamble read for the next one', opts, async (t) => {
+  const { c, runs, type, says, lands } = await book(t);
   c.schedule(root, 1, { firstPaper: true });
   await lands(1);
   c.preambleMs = 60_000;
@@ -220,8 +236,67 @@ test('edits that cancel out leave no run behind', opts, async (t) => {
   const { child } = c.ahead;
   type(3, 'one.tex', 'The first chapter.');
   assert.equal(c.last.rev, 3);
-  await until(() => child.signalCode !== null);
-  assert.equal(c.ahead, null);
+  await pause(200);
+  assert.equal(c.ahead?.child, child);
+  assert.equal(child.signalCode, null);
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  const before = runs();
+  type(4, 'one.tex', 'Another thing.');
+  await lands(4);
+  assert.match(says(), /Another thing/);
+  assert.equal(c.last.passes, 1);
+  assert.equal(runs(), before + 1);
+});
+
+test('the second pass finds its preamble read, and each run keeps the files it writes', opts, async (t) => {
+  const source = ['\\documentclass{article}', '\\input{style}', '\\usepackage{makeidx}', '\\makeindex', '\\begin{document}', '\\input{one}', '\\input{two}', '\\end{document}', ''].join('\n');
+  const slow = '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}';
+  const { c, at, runs, type, says, lands } = await book(t, { one: `${slow}\\index{first}Seen on page \\pageref{here}.`, two: 'Nothing yet.' });
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.schedule(source, 1, { firstPaper: true });
+  await lands(1);
+  type(2, 'two.tex', 'Nothing here.', source);
+  await lands(2);
+  assert.equal(c.last.passes, 1);
+  assert.ok(c.ahead?.aside?.includes('canon.idx'), 'the one read beside the only pass is the next edit\'s');
+  assert.match(readFileSync(at('work', 'canon.idx'), 'utf8'), /first/);
+  assert.match(readFileSync(at('work', 'canon.log'), 'utf8'), /Output written/);
+  const sheets = () => gunzipSync(readFileSync(c.last.synctex)).toString('latin1').match(/^\{\d+$/gm)?.length;
+  assert.equal(sheets(), 1);
+  const before = runs();
+  let beside = null;
+  type(3, 'two.tex', '\\newpage\\label{here}\\index{second}There.', source);
+  await until(() => {
+    if (c.running && c.ahead) beside = c.ahead;
+    return c.last?.rev === 3 && !c.running;
+  });
+  await lands(3);
+  assert.equal(c.last.passes, 2);
+  assert.equal(beside?.state, 'ended', 'the second pass was begun beside the first');
+  assert.equal(runs(), before + 2);
+  assert.match(says(), /Seen on page 2/);
+  assert.equal(sheets(), 2);
+  assert.match(readFileSync(at('work', 'canon.ind'), 'utf8'), /first[^]*second/);
+  assert.ok(c.last.inputManifest?.size);
+  // one whose files cannot change their names is not begun beside another
+  assert.equal(c.ahead.makeWay(() => assert.fail('begun'), c.ahead.writes = ['canon.log', 'canon.answers']), null);
+});
+
+test('a second pass begun for nothing is gone with its files when the compile fails', opts, async (t) => {
+  const { c, at, type } = await book(t);
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.last?.rev === 1 && !c.running);
+  type(2, 'one.tex', '\\undefinedthing');
+  await until(() => c.info().error);
+  await until(() => !c.running);
+  type(3, 'one.tex', 'Good again.');
+  await until(() => c.last?.rev === 3 && !c.running);
+  await c.ahead?.arrival;
+  assert.deepEqual(readdirSync(at('work')).filter((name) => /\.pass$/.test(name)), []);
 });
 
 test('a first compile gives way to newer text between two passes', opts, async (t) => {
@@ -229,8 +304,7 @@ test('a first compile gives way to newer text between two passes', opts, async (
   const { c, runs, type, says, lands } = await book(t, { one: `${slow}\\label{here}On page \\pageref{here}.` });
   c.noteWindow('one.tex', 1);
   c.schedule(root, 1, { firstPaper: true });
-  await until(() => c.runningJob?.latex && !c.ahead);
-  assert.equal(runs(), 1);
+  await until(() => c.runningJob?.latex);
   type(2, 'one.tex', '\\label{here}Typed on page \\pageref{here}.');
   await lands(2);
   assert.match(says(), /Typed on page 1/);
@@ -282,7 +356,7 @@ test('a chapter of an earlier session settles in one pass', opts, async (t) => {
 test('the chapter it compiles is only named late: the compile goes on', opts, async (t) => {
   const { c, runs, lands } = await book(t, { one: '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}Slow.' });
   c.schedule(root, 1, { firstPaper: true });
-  await until(() => c.runningJob?.latex && !c.ahead);
+  await until(() => c.runningJob?.latex);
   c.noteWindow('one.tex', 1);
   await lands(1);
   assert.equal(runs(), c.last.passes);

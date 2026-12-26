@@ -6,18 +6,35 @@
 // root nor anything the preamble reads. The run started here stops where the
 // preamble ends (compile-gate.lua) and goes on when the renderer says so,
 // with the text of that moment: nothing the body reads is open yet. It is the
-// next compile, begun early, never one more beside it.
+// next compile, begun early: after the one before it, or beside that one's
+// first pass, whose second then finds its preamble read.
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { freemem, totalmem } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+/** What a run may have open for writing when its preamble ends and still go
+ * on under another name: it does not come back to these by name. (SyncTeX does,
+ * once: a run that ends renames BUSY to DONE, whosever file BUSY is by then.) */
+const BUSY = 'canon.synctex(busy)', DONE = 'canon.synctex.gz';
+const BY_HANDLE = new Set(['canon.log', 'canon.fls', 'canon.idx', 'canon.glo', 'canon.pdf', BUSY]);
+/** The most a run begun beside another may take of the memory that is free. */
+const SHARE = 1 / 4;
 
 export class CompileAhead {
   /** `text`: canon.tex as this run reads it. `run`: its execFile promise,
-   * with the child. `kill`: ends the child (the renderer's, by group). */
-  constructor({ text, run, kill, inputEpoch, furnitureWatch, now }) {
-    Object.assign(this, { text, run, kill, inputEpoch, furnitureWatch, now });
+   * with the child. `kill`: ends the child (the renderer's, by group). `dir`:
+   * where it writes. `writes`: the files it opens there before its preamble
+   * ends, when another run of the text has told. */
+  constructor({ text, run, kill, inputEpoch, furnitureWatch, now, dir, writes = null }) {
+    Object.assign(this, { text, run, kill, inputEpoch, furnitureWatch, now, dir, writes });
     this.startedAt = Date.now();
     this.awakeAtStart = now();
     this.child = run.child;
     this.state = 'preamble'; // -> 'gate' -> 'body', or 'ended'
     this.ms = null; // what the preamble took
+    this.spare = false; // whether there is memory for another like it
     this.arrival = new Promise((resolve) => {
       let said = '';
       const listen = (data) => {
@@ -26,7 +43,13 @@ export class CompileAhead {
         this.child.stdout.off('data', listen);
         this.state = 'gate';
         this.ms = this.now() - this.awakeAtStart;
-        resolve(true);
+        this.writes ??= this.#opened();
+        execFile('sh', ['-c', 'ps -o rss= -p "$0"; sysctl -n kern.memorystatus_level 2>/dev/null', String(this.child.pid)], (_error, out) => {
+          // (macOS says how much is free in hundredths of the machine; its freemem() leaves out most of it)
+          const [held, level] = String(out).trim().split(/\s+/).map(Number);
+          this.spare = held * 1024 < SHARE * (level > 0 ? level / 100 * totalmem() : freemem());
+          resolve(this.state !== 'ended');
+        });
       };
       this.child.stdout.on('data', listen);
       this.child.stdin.on('error', () => { /* it ended before the word came */ });
@@ -38,6 +61,55 @@ export class CompileAhead {
     });
   }
 
+  #opened() {
+    try {
+      return readdirSync(this.dir).filter((name) => name.startsWith('canon.') && !/^canon\.(?:tex|furniture-watch)$|\.(?:pass|ahead)$/.test(name) &&
+        statSync(path.join(this.dir, name)).mtimeMs >= this.startedAt);
+    } catch { return null; }
+  }
+
+  /** Gives the names of the files this run has open to one of the same text
+   * that `begin` starts beside it. Null when it cannot; else what gives them
+   * back, to be waited for when this run is over. */
+  makeWay(begin) {
+    const { writes } = this, at = (name, end = '') => path.join(this.dir, name + end);
+    if (!writes?.includes('canon.log') || !writes.every((name) => BY_HANDLE.has(name))) return null;
+    const moved = [];
+    const back = (busy) => {
+      for (const name of moved.splice(0)) try { renameSync(at(name, '.pass'), at(name === BUSY ? busy : name)); } catch { /* it was gone */ }
+    };
+    try {
+      for (const name of writes) {
+        renameSync(at(name), at(name, '.pass'));
+        moved.push(name);
+      }
+      rmSync(at(DONE), { force: true });
+    } catch { /* (nothing begins) */ }
+    const other = moved.length === writes.length ? begin() : null;
+    if (!other) {
+      back(BUSY);
+      return null;
+    }
+    // where the other's file of this name is, once it has opened it
+    const its = (name) => [name, ...(name === BUSY ? [DONE] : [])].map((now) => at(now)).find((now) => existsSync(now));
+    return async () => {
+      // (until it has opened its own: it would take these for them)
+      while (other.state === 'preamble' && !other.stopping && !writes.every(its)) await delay(10);
+      if (other.stopping) await other.arrival;
+      else if (other.state !== 'ended') {
+        for (const name of writes) if (its(name)) renameSync(its(name), at(name, '.ahead'));
+        other.aside = writes;
+      }
+      back(DONE);
+    };
+  }
+
+  /** The names the files of this run have when it is the only one. */
+  takeNames() {
+    for (const name of this.aside ?? []) try { renameSync(path.join(this.dir, `${name}.ahead`), path.join(this.dir, name)); } catch { /* it was gone */ }
+    this.aside = null;
+  }
+
   /** Reads on. The result is the run's own. */
   go() {
     this.state = 'body';
@@ -46,8 +118,10 @@ export class CompileAhead {
   }
 
   async stop() {
+    this.stopping = true;
     if (this.state !== 'ended') this.kill(this.child);
     await this.arrival;
     await this.run.catch(() => { /* killed */ });
+    for (const name of this.aside ?? []) rmSync(path.join(this.dir, `${name}.ahead`), { force: true });
   }
 }
