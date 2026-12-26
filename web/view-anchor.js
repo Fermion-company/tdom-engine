@@ -174,6 +174,16 @@
     }) };
   }
 
+  // A row of exact pixels that stands on another page too, at the same place
+  // with the same words: a running head, a title every slide has. Its words
+  // tell nothing about where the reader is, and once its own page shows the
+  // resident lines (which name no head) they are found on that other page.
+  function onOtherPages(pages, p, { src, line }) {
+    const row = rowContents(p.dl).find(r => r.src === src && r.line === line);
+    return !!row && pages.some(q => q !== p && q.dl?.exact && rowContents(q.dl)
+      .some(r => r.text === row.text && Math.abs(r.y - row.y) < 1 && Math.abs(r.x - row.x) < 1));
+  }
+
   // pages: [{ page, top, height, width, paperHeight, dl? }] in client px (dl:
   // the display list on that page's paper, when it is resident ink). Returns
   // the anchor, or null when nothing is in view.
@@ -192,7 +202,7 @@
         const candidate = { src: extent.src, line: extent.line, page: p.page, top, bottom, distance, order: extent.order };
         if (editSrcs?.has(extent.src) && (!edit || distance < edit.distance)) edit = candidate;
         if (Number.isFinite(extent.baseline)) candidate.distance = Math.abs(p.top + extent.baseline * scale - centre);
-        if (!reading || candidate.distance < reading.distance) reading = candidate;
+        if ((!reading || candidate.distance < reading.distance) && !(p.dl.exact && onOtherPages(pages, p, candidate))) reading = candidate;
       }
     }
     if (edit) {

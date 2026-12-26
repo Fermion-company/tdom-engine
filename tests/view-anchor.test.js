@@ -441,8 +441,8 @@ test('a place read under exact pixels follows its row when the page\'s new list 
 });
 
 test('the same words on another page are not the reader\'s row while the reader\'s page shows a picture without its rows', () => {
-  // exact pictures of three pages that repeat one sentence (a watermarked draft)
-  const glyphs = (page) => [0, 1, 2].map((row) => ({ text: 'Thequickbrownfox', left: 72, top: 100 + row * 40 - 7, bottom: 100 + row * 40 + 2, baseline: 100 + row * 40 }));
+  // exact pictures of three pages that repeat one sentence, not at the same place of the page
+  const glyphs = (page) => [100, 140, 180].map((at) => at + page * 5).map((y) => ({ text: 'Thequickbrownfox', left: 72, top: y - 7, bottom: y + 2, baseline: y }));
   const list = (page) => Anchor.exactDisplayList(`/ship/${page}.svg?g=1&r=1`, glyphs(page));
   const boxes = [1, 2, 3].map((page) => ({ page, top: (page - 1) * 800 - 820, height: 792, width: 612, paperHeight: 792, dl: list(page) }));
   const anchor = Anchor.captureAnchor({ pages: boxes, viewTop: 0, viewBottom: 600 });
@@ -455,6 +455,22 @@ test('the same words on another page are not the reader\'s row while the reader\
   const moved = boxes.map((p) => (p.page === 2
     ? { ...p, dl: Anchor.exactDisplayList('/ship/2.svg?g=2&r=2', [{ text: 'Otherwords', left: 72, top: 93, bottom: 102, baseline: 100 }]) } : p));
   assert.ok([1, 3].includes(Anchor.locateAnchor(anchor, moved)?.page));
+});
+
+test('a running head is not the reader\'s row: once its page shows resident lines, the head of another page does not take the view', () => {
+  const glyph = (text, y) => ({ text, left: 72, top: y - 7, bottom: y + 2, baseline: y });
+  const exact = (page, body) => Anchor.exactDisplayList(`/canonical/${page}.svg?c=3`,
+    [glyph(page % 2 ? 'Title of the book' : 'Name of the chapter', 40), ...body.map((text, i) => glyph(text, 100 + 20 * i))]);
+  const box = (page, dl) => ({ page, top: (page - 14) * 800, height: 780, width: 600, paperHeight: 780, dl });
+  // (the page in the middle of the view has no rows that are known)
+  const pages = [exact(12, ['One here']), exact(13, ['Two there']), null, exact(15, ['Three everywhere']), exact(16, ['Four of them']), exact(17, ['Five and a half'])]
+    .map((dl, i) => box(12 + i, dl));
+  const at = (viewBottom) => Anchor.captureAnchor({ pages, viewTop: 0, viewBottom });
+  const head = at(860);
+  assert.deepEqual([head.kind, head.page], ['page', 14], 'only the head of the next page is in view');
+  assert.equal(at(920).content.text, 'Threeeverywhere', 'a row of the text under it is one');
+  const now = pages.map((p) => (p.page === 15 ? { ...p, dl: { page: 15, commands: [{ op: 'glyphs', src: 'b7', line: 0, x: 72, y: 100, text: 'Three everywhere' }] } } : p));
+  assert.equal(Anchor.restoreDelta(head, now.find((p) => p.page === head.page)), 0);
 });
 
 test('a row under exact pixels that its page\'s new list draws as a picture does not hold the page back (#148)', () => {
