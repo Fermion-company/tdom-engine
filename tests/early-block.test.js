@@ -118,6 +118,20 @@ test('a paragraph saved after the Build is placed by the paragraphs around it', 
   }
 });
 
+test('a paragraph put between two others after the Build stands between them', needsTeX, async () => {
+  const text = doc(two).replace('C5 begins here.', 'Put here after the Build.\n\nC5 begins here.');
+  await withChapter(async ({ patch, type }) => {
+    const made = await patch(type('Put here after', ' typed now'));
+    const at = placeOf('C5');
+    assert.equal(made?.page, at.sheet);
+    const [row] = made.rows;
+    // (the line is new to the page: it opens above the ink of C5, a little under its word's box, and C5 goes down by it)
+    assert.ok(row.y > at.y - 14 && row.y <= at.y + 3, `opens at ${row.y}, C5 at ${at.y}`);
+    assert.ok(row.height < 2, `nothing of the page gives way (${row.height})`);
+    assert.ok(row.delta > 8 && row.delta < 20, `what follows moves by a line (${row.delta})`);
+  }, { text, saved: 60 });
+});
+
 test('a place changed since the Build is told between the blocks both texts have', () => {
   const engine = { getSource: () => doc('x') };
   const built = 'A.\n\nB one.\n\nC.\n\nD.\n\nC.\n\n\\section{E}\n\nF.\n';

@@ -247,7 +247,11 @@ export function frameOf({ now, page, pages, geo }) {
     while (top > head.top && !blankRow(now.pic, top - 1, from, to)) top--;
     while (foot < tail.foot && !blankRow(now.pic, foot, from, to)) foot++;
     if (top > now.rows.top || foot <= now.rows.top) continue;
-    const y = head.dy + top / SCALE, end = tail.dy + foot / SCALE, moved = head.dy - tail.dy;
+    const end = tail.dy + foot / SCALE, moved = head.dy - tail.dy;
+    // (between two paragraphs that stood together the blank under the one and
+    // the blank over the other are the same rows of the page: taken once)
+    for (let left = Math.round((head.dy - end) * SCALE + top); left > 0 && top > head.top && blankRow(now.pic, top - 1, from, to); left--) top--;
+    const y = head.dy + top / SCALE;
     if (end < y - 1) continue;
     const comes = textIn(now.words, top / SCALE, foot / SCALE), goes = textIn(now.around, y, end, from / SCALE + head.dx, to / SCALE + head.dx);
     if (!comes || shareOf(comes, now.source) < LIKE || goes && shareOf(goes, comes) < LIKE) continue;
