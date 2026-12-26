@@ -439,12 +439,13 @@ export class CanonicalRenderer {
     this.windowAux = new Map(); // chapter -> the aux family its last compile ended with
     this.auxWindow = null; // the chapter whose aux family is in the work directory
     this.partOfBook = false; // the open document is one chapter of a long one (server.js)
-    this.baselineGaveWay = false; // its first compile was left for a newer text between two passes
+    this.baselineGaveWay = false; // the first compile of the chapter in front was left for a newer text between two passes
     this.ahead = null; // the next compile, its preamble read before its text is settled (compile-ahead.js)
     this.aheadTimer = null;
     this.preambleMs = 0; // what the last one's preamble took
     this.rootSource = null; // the source last scheduled
     this.leftLatex = null; // the run ended because its chapter was left
+    this.comingSince = null; // since when a compile has waited for that text
     this.textToCome = null; // (rev) => whether text typed after `rev` is on its way (server.js)
     this.disposed = false;
     this.resetting = false;
@@ -1316,6 +1317,7 @@ export class CanonicalRenderer {
       return;
     }
     this.windows = [...this.windows.slice(-3), { chapter: chapter ?? null, rev, before }];
+    this.baselineGaveWay = false;
     // (named late: what compiles is this very chapter's)
     if (!(this.runningJob?.rev >= rev)) this.#leaveChapter();
   }
@@ -2442,10 +2444,14 @@ export class CanonicalRenderer {
         await ahead.arrival;
         return this.#drain({ waitForResident });
       }
-      if (ahead?.state === 'gate' && this.textToCome?.(job.rev) && this.awakeNow() - ahead.awakeAtStart - ahead.ms < TEXT_TO_COME_MS) {
+      // (from when it is waited for: the preamble may have been read long before,
+      // and each keystroke makes the job another one)
+      if (ahead?.state === 'gate' && this.textToCome?.(job.rev) &&
+          this.awakeNow() - (this.comingSince ??= this.awakeNow()) < TEXT_TO_COME_MS) {
         await new Promise((resolve) => { setTimeout(resolve, 50); });
         return this.#drain({ waitForResident });
       }
+      this.comingSince = null;
       if (this.running) {
         await this.running;
         if (this.pendingJob && !this.timer && !this.disposed) this.#armPending(this.delayFor(this.pendingJob));
@@ -2652,18 +2658,43 @@ export class CanonicalRenderer {
     const furnitureWatch = ahead ? ahead.furnitureWatch : this.furnitureWatch ?? '';
     const furnitureWatchFile = this.#placeFurnitureWatch(furnitureWatch);
     let before = auxTexts();
+    // Whether a newer text is waited for more than this compile's next pass.
+    const giveWay = () => {
+      if (!superseding) return;
+      // A chapter's first page can be of the newer text as well: the compile
+      // of that one goes on from here (once: the page must come while typing
+      // goes on).
+      const first = !this.last || this.last.rev < (this.windows.at(-1)?.rev ?? 0);
+      if (first && !this.baselineGaveWay && this.pendingJob?.rev > rev && children) {
+        this.baselineGaveWay = true;
+        leave();
+      }
+      // Another pass of an obsolete snapshot only delays the revision the
+      // viewer is waiting for. The first baseline is exempt (#compileObsolete).
+      if (this.#compileObsolete(rev, { pending: true }) && !this.#displayStarved() &&
+          !(background && this.#authorityStaleIn() <= 0)) leave();
+    };
     try {
     // aux fixpoint, the honest way latexmk does it: rerun while the aux
     // family keeps changing (toc page numbers, forward refs), capped
     while (passes < MAX_PASSES) {
       passes++;
-      if (passes > 1 && this.ahead) ahead = await this.#takeAhead(text);
+      if (passes > 1 && this.ahead) {
+        // (what was typed while its preamble was read finds it read)
+        await this.ahead.arrival;
+        giveWay();
+        ahead = await this.#takeAhead(text);
+      }
       awakeAtLastPass = passes === 1 ? awakeAtStart : this.awakeNow() - (ahead?.ms ?? 0);
       const begun = ahead;
       ahead = null;
       const run = this.#runLatex(tex, background, furnitureWatchFile, shipPaintWatch, begun);
       const alone = passes === 1 ? this.#secondBeside(begun, background) : null;
-      try { log = await run; } finally { await alone?.(); }
+      let needed = false;
+      try {
+        log = await run;
+        needed = !settled(before, auxTexts());
+      } finally { await alone?.(needed, () => this.#dropAhead()); }
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
@@ -2675,17 +2706,7 @@ export class CanonicalRenderer {
         !!begun && !this.#recordedProjectInputs()?.every(([logical, recorded]) => this.#readsEffective(logical, recorded));
       before = after;
       if (!changed) break;
-      // A chapter's first page can be of the newer text as well: the compile
-      // of that one goes on from here (once: the page must come while typing
-      // goes on).
-      if (superseding && !this.last && !this.baselineGaveWay && this.pendingJob?.rev > rev && this.#oneChapter()) {
-        this.baselineGaveWay = true;
-        leave();
-      }
-      // Another pass of an obsolete snapshot only delays the revision the
-      // viewer is waiting for. The first baseline is exempt (#compileObsolete).
-      if (superseding && this.#compileObsolete(rev, { pending: true }) && !this.#displayStarved() &&
-          !(background && this.#authorityStaleIn() <= 0)) leave();
+      giveWay();
     }
     // A rebind made a newer revision current while this snapshot compiled:
     // publishing it would move canonical backwards. Scheduled work stops

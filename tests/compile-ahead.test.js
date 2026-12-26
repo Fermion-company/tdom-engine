@@ -36,14 +36,21 @@ async function book(t, { one = 'The first chapter.', two = 'The second chapter.'
   const c = new CanonicalRenderer({ workDir: at('work'), debounceMs: 0 });
   await c.resetDocument(at('doc'), at('over'));
   c.partOfBook = true;
+  const begun = new Set(), begin = c.compileAhead.bind(c);
+  c.compileAhead = (...args) => {
+    const ahead = begin(...args);
+    if (ahead) begun.add(ahead);
+    return ahead;
+  };
   t.after(() => {
     c.dispose();
     process.env.PATH = before;
     rmSync(dir, { recursive: true, force: true });
   });
-  return { c, at,
-    // (but for the one that waits for the next edit)
-    runs: () => (existsSync(at('runs')) ? readFileSync(at('runs'), 'utf8').trim().split('\n').length : 0) - (c.ahead ? 1 : 0),
+  const dropped = () => [...begun].filter((ahead) => ahead.stopping && ahead !== c.ahead).length;
+  return { c, at, dropped,
+    // (but for the one that waits for the next edit, and those dropped before they had a text)
+    runs: () => (existsSync(at('runs')) ? readFileSync(at('runs'), 'utf8').trim().split('\n').length : 0) - (c.ahead ? 1 : 0) - dropped(),
     type(rev, name, text, source = root) {
       writeFileSync(at('over', name), `${text}\n`);
       c.invalidateInputs({ changed: [at('doc', name)] });
@@ -92,28 +99,41 @@ test('text the host has announced is waited for, and not for ever', opts, async 
   type(3, 'two.tex', 'The second chapter, again.');
   await c.settle();
   assert.equal(c.last.rev, 3);
+  // the preamble was read long ago (the reader went to another chapter): the text is waited for as well
+  c.compileAhead(root);
+  await c.ahead.arrival;
+  c.ahead.awakeAtStart -= 60_000;
+  c.textToCome = (rev) => rev < 5;
+  type(4, 'two.tex', 'The second chapter, on its way.');
+  await pause(300);
+  assert.equal(c.running, null);
+  type(5, 'two.tex', 'The second chapter, there.');
+  await lands(5);
+  assert.match(says(), /there/);
 });
 
 test('a file the preamble read is another now: the run is not gone on with', opts, async (t) => {
-  const { c, runs, type, says, lands } = await book(t, { one: 'Set \\mark.' });
+  const { c, runs, dropped, type, says, lands } = await book(t, { one: 'Set \\mark.' });
   c.textToCome = (rev) => rev < 2;
   c.schedule(root, 1, { firstPaper: true });
   await until(() => c.ahead?.state === 'gate');
   type(2, 'style.tex', '\\def\\mark{changed}');
   await lands(2);
   assert.match(says(), /Set changed/);
-  assert.equal(runs(), c.last.passes + 1);
+  assert.equal(runs(), c.last.passes);
+  assert.ok(dropped() >= 1, 'the run that waited');
 });
 
 test('a root of other words is compiled from its first line', opts, async (t) => {
-  const { c, runs, says, lands } = await book(t);
+  const { c, runs, dropped, says, lands } = await book(t);
   c.textToCome = (rev) => rev < 2;
   c.schedule(root, 1, { firstPaper: true });
   await until(() => c.ahead?.state === 'gate');
   c.schedule(root.replace('\\input{two}', 'Written in the root.'), 2);
   await lands(2);
   assert.match(says(), /Written in the root/);
-  assert.equal(runs(), c.last.passes + 1);
+  assert.equal(runs(), c.last.passes);
+  assert.ok(dropped() >= 1, 'the run that waited');
 });
 
 test('the compile of a chapter ends when another is in front, whose own waits for nothing', opts, async (t) => {
@@ -310,6 +330,34 @@ test('a first compile gives way to newer text between two passes', opts, async (
   assert.match(says(), /Typed on page 1/);
   assert.equal(c.last.passes, 1, 'it goes on from the pass that was made');
   assert.equal(runs(), 2);
+});
+
+test('a chapter Live moves to gives way to what is typed there, once, while its second pass is not begun', opts, async (t) => {
+  const { c, at, runs, type, says, lands } = await book(t, { two: '\\label{there}On page \\pageref{there}.' });
+  // (a preamble of a second, and a file it opens last)
+  writeFileSync(at('doc', 'style.tex'), '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}\\makeindex\n');
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.noteWindow('one.tex', 1);
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  // an edit that moves nothing is there when its one pass is over
+  type(2, 'one.tex', 'The first chapter, typed in.');
+  await lands(2);
+  assert.match(says(), /first chapter, typed in/);
+  assert.equal(c.last.passes, 1);
+  assert.ok(c.last.ms - c.preambleMs < 800, `not when a preamble more is read (${c.last.ms} ms, ${Math.round(c.preambleMs)} of them the preamble)`);
+  const before = runs();
+  c.noteWindow('two.tex', 3);
+  type(3, 'two.tex', '\\label{new}On page \\pageref{new}.');
+  await until(() => c.runningJob?.rev === 3 && c.ahead);
+  type(4, 'two.tex', '\\label{new}Typed on page \\pageref{new}.');
+  const seen = new Set();
+  await until(() => seen.add(c.last.rev) && c.last.rev === 4 && !c.running);
+  assert.ok(!seen.has(3), 'the text before it is not brought to its end');
+  assert.match(says(), /Typed on page 1/);
+  assert.equal(c.last.passes, 1, 'it goes on from the pass that was made');
+  assert.ok(runs() - before <= 3, 'and from the preamble read for the second');
 });
 
 test('a chapter of an earlier session settles in one pass', opts, async (t) => {

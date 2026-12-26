@@ -70,7 +70,9 @@ export class CompileAhead {
 
   /** Gives the names of the files this run has open to one of the same text
    * that `begin` starts beside it. Null when it cannot; else what gives them
-   * back, to be waited for when this run is over. */
+   * back, to be waited for when this run is over: called with whether the
+   * other is needed after all, and with what drops it. A chapter of a page or two is set long
+   * before that one's preamble is read: it is then dropped, not waited for. */
   makeWay(begin) {
     const { writes } = this, at = (name, end = '') => path.join(this.dir, name + end);
     if (!writes?.includes('canon.log') || !writes.every((name) => BY_HANDLE.has(name))) return null;
@@ -92,9 +94,11 @@ export class CompileAhead {
     }
     // where the other's file of this name is, once it has opened it
     const its = (name) => [name, ...(name === BUSY ? [DONE] : [])].map((now) => at(now)).find((now) => existsSync(now));
-    return async () => {
+    return async (needed, drop) => {
       // (until it has opened its own: it would take these for them)
-      while (other.state === 'preamble' && !other.stopping && !writes.every(its)) await delay(10);
+      const opening = () => other.state === 'preamble' && !other.stopping && !writes.every(its);
+      if (!needed && opening()) await drop();
+      while (opening()) await delay(10);
       if (other.stopping) await other.arrival;
       else if (other.state !== 'ended') {
         for (const name of writes) if (its(name)) renameSync(its(name), at(name, '.ahead'));
