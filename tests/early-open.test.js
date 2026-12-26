@@ -76,7 +76,6 @@ async function until(check, what, ms = 60_000) {
 
 for (const typedFirst of [true, false]) test(`typed words stand on the Build's sheet while a book goes to another chapter than it opened with, ${typedFirst ? 'typed while it opens' : 'typed once it is open'}`, { skip: !texReady && 'lualatex not installed', timeout: 240_000 }, async (t) => {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-open-')));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const text = { one: chapter('B', 9), two: chapter('C', 9), three: chapter('D', 3) };
   const file = (name) => path.join(dir, `${name}.tex`);
   writeFileSync(file('main'), book);
@@ -91,6 +90,8 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
   const outer = (i) => ({ pdfPath, pages: pages.length, ...chapters[i] });
 
   const { base, output } = await startServer(t, path.join(dir, 'work'));
+  // (behind the server's own end: it writes there until then)
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const events = await listen(t, base);
   const post = (at, body) => fetch(base + at, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
   const surfaces = (seen) => events.filter((e) => e.kind === 'opening-patch').map((e) => e.surface).filter((s) => s && !s.pending && seen(s));
@@ -139,8 +140,10 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
   const seen = events.length;
   await post('/edit', { stream: editStream, seq: ++seq, edits: [{ file: file('two'), full: typed.replace('begins xi', 'begins xi xi') }] });
   await on(seen);
-  const shown = surfaces((s) => s.patch?.page === at && s.patch.rows.length);
-  assert.ok(shown.length >= 2 && shown.at(-1).seq > shown[0].seq, `the app's own paper has them too: ${says(0)()}`);
+  await until(() => {
+    const shown = surfaces((s) => s.patch?.page === at && s.patch.rows.length);
+    return shown.length >= 2 && shown.at(-1).seq > shown[0].seq;
+  }, () => `the app's own paper has them too: ${says(0)()}`, 20_000);
 
   // the chapter is laid out with what was typed, and the preview is over
   await until(() => events.some((e) => e.kind === 'reopen-end' && !e.waiting), says(0));
