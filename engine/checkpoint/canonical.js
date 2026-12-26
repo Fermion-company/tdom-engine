@@ -45,6 +45,7 @@ import {
   realpathSync,
   statSync,
 } from '../fs.js';
+import { totalmem } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -228,6 +229,10 @@ export async function writeSyncTeXWithoutForms(synctexFile, target) {
 }
 const MAX_PASSES = 3;
 const AUX_FILES = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
+// How long a chapter's next compile waits at the end of its preamble for an
+// edit, holding what a preamble holds: a minute on a machine of 16 GB, more or
+// less as it has more or less memory.
+const AHEAD_KEEP_MS = Math.min(240_000, Math.max(20_000, 60_000 * totalmem() / 2 ** 34));
 // chapters whose aux family is kept while another one is live (a few KB each)
 const MAX_WINDOW_AUX = 64;
 const MAX_CARRIED_BYTES = 256 * 1024;
@@ -576,6 +581,14 @@ export class CanonicalRenderer {
       if (isPathInside(this.docDir, logical) || isPathInside(this.workDir, logical)) inputs.push([logical, recorded]);
     }
     return inputs;
+  }
+
+  /** The names of the files of its own the last run opened, null when that is not known. */
+  #auxOpened() {
+    try {
+      const files = parseFlsFiles(readFileSync(path.join(this.workDir, 'canon.fls'), 'utf8'), this.docDir);
+      return files && new Set([...files.inputs, ...files.outputs].filter((file) => isPathInside(this.workDir, file)).map((file) => path.basename(file)));
+    } catch { return null; }
   }
 
   /** Manifest of the project inputs the compile that just finished read. */
@@ -2067,8 +2080,12 @@ export class CanonicalRenderer {
 
   // ------------------------------------------- the preamble ahead of the text
 
+  #chapterOfBook() {
+    return this.partOfBook || (this.windows.at(-1)?.chapter ?? null) !== null;
+  }
+
   #oneChapter() {
-    return (this.partOfBook || (this.windows.at(-1)?.chapter ?? null) !== null) && process.env.TDOM_CANON_AHEAD !== '0';
+    return this.#chapterOfBook() && process.env.TDOM_CANON_AHEAD !== '0';
   }
 
   /** canon.tex for a source. */
@@ -2118,7 +2135,7 @@ export class CanonicalRenderer {
     const { ahead } = this;
     // (begun for a text that did not come: it holds a preamble's memory)
     void ahead.arrival.then(() => {
-      setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, 60_000).unref?.();
+      setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, AHEAD_KEEP_MS).unref?.();
     });
     return ahead;
   }
@@ -2181,10 +2198,15 @@ export class CanonicalRenderer {
   // A paragraph in a short article should not wait out the idle window of
   // a book. Use the last successful full compile as a measure of its cost.
   // Even a cached, subsecond compile waits for a real pause in typing.
+  // A chapter of a long book waits for that pause alone, not for twice what
+  // the compile takes (20 s): its preamble is read already (#armAhead), typing
+  // holds the compile (authorityPausedUntil), and the cost cooldown bounds how
+  // often it runs.
   get idleMs() {
     if (this.configuredIdleMs != null) return this.configuredIdleMs;
     const cost = this.last?.ms;
-    return cost > 0 ? Math.min(30_000, Math.max(1500, 2 * cost)) : 30_000;
+    if (!(cost > 0)) return 30_000;
+    return this.#chapterOfBook() ? Math.min(5000, Math.max(1500, cost / 2)) : Math.min(30_000, Math.max(1500, 2 * cost));
   }
 
   // Setting it pins the idle window, as TDOM_CANON_IDLE does.
@@ -2526,6 +2548,9 @@ export class CanonicalRenderer {
       if (authority || !this.timer) {
         this.#armPending(this.delayFor(this.pendingJob, { preserveIdleStart: authority }));
       }
+    } else if (this.last?.rev === job.rev && !this.disposed) {
+      // (the chapter's next edit finds the preamble read)
+      this.compileAhead(job.source);
     }
   }
 
@@ -2575,17 +2600,24 @@ export class CanonicalRenderer {
     // (a chapter starts from the aux of every \include as well, #placeWindowSeed:
     // there canon.aux stands still while a label in one of them moves)
     const children = this.#oneChapter();
-    const auxState = () =>
-      AUX_FILES
-        .map((f) => {
-          try {
-            const text = readFileSync(path.join(this.workDir, f), 'utf8');
-            return fnv1a(children && f === 'canon.aux' ? text + JSON.stringify(includedAuxOf(text, this.workDir)) : text);
-          } catch {
-            return 0;
-          }
-        })
-        .join(',');
+    const auxTexts = () => AUX_FILES.map((f) => {
+      try {
+        const text = readFileSync(path.join(this.workDir, f), 'utf8');
+        return children && f === 'canon.aux' ? [text, ...Object.entries(includedAuxOf(text, this.workDir)).flat()] : [text];
+      } catch {
+        return null;
+      }
+    });
+    // A chapter prints few of the lists it writes for: a line for a list no
+    // run of it opens (\@writefile{toc}, the book's contents being in another
+    // chapter) and the bookmarks (.out) change nothing on its pages. A pass
+    // for them alone was half of what an edit's exact paper took.
+    const settled = (was, is) => {
+      const opened = children ? this.#auxOpened() : null;
+      const seen = (texts, k) => JSON.stringify(!opened || texts === null ? texts : AUX_FILES[k] === 'canon.out' ? []
+        : texts.map((text) => text.replace(/^\\@writefile\{(\w+)\}.*\n?/gm, (line, ext) => (opened.has(`canon.${ext}`) ? line : ''))));
+      return is.every((texts, k) => seen(texts, k) === seen(was[k], k));
+    };
     const startedAt = Date.now();
     let passes = 0;
     let awakeAtLastPass = awakeAtStart;
@@ -2595,7 +2627,7 @@ export class CanonicalRenderer {
     const shipPaintWatch = !!this.shipPaintWatch;
     const furnitureWatch = ahead ? ahead.furnitureWatch : this.furnitureWatch ?? '';
     const furnitureWatchFile = this.#placeFurnitureWatch(furnitureWatch);
-    let before = auxState();
+    let before = auxTexts();
     try {
     // aux fixpoint, the honest way latexmk does it: rerun while the aux
     // family keeps changing (toc page numbers, forward refs), capped
@@ -2611,8 +2643,8 @@ export class CanonicalRenderer {
       const indexChanged = await this.#runIndexTools(background);
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
-      const after = auxState();
-      const changed = after !== before || indexChanged ||
+      const after = auxTexts();
+      const changed = !settled(before, after) || indexChanged ||
         !!begun && !this.#recordedProjectInputs()?.every(([logical, recorded]) => this.#readsEffective(logical, recorded));
       before = after;
       if (!changed) break;

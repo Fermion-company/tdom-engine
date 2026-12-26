@@ -302,7 +302,13 @@ test('authority idle follows measured compile cost but continuous typing keeps i
     assert.equal(c.timerDueAt, 120_000, 'a sustained burst keeps the oldest edit deadline');
     c.last.ms = 1900;
     assert.equal(c.idleMs, 3800);
+    c.partOfBook = true;
+    assert.equal(c.idleMs, 1500, 'a chapter of a long book waits for a pause, not for what a compile takes');
+    c.last.ms = 8000;
+    assert.equal(c.idleMs, 4000);
     c.last.ms = 90_000;
+    assert.equal(c.idleMs, 5000);
+    c.partOfBook = false;
     c.lastEndAt = Date.now();
     assert.equal(c.idleMs, 30_000);
     assert.equal(c.delayFor(), 180_000, 'an expensive compile retains its cost cooldown');

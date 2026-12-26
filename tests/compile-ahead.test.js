@@ -41,14 +41,18 @@ async function book(t, { one = 'The first chapter.', two = 'The second chapter.'
     rmSync(dir, { recursive: true, force: true });
   });
   return { c, at,
-    runs: () => existsSync(at('runs')) ? readFileSync(at('runs'), 'utf8').trim().split('\n').length : 0,
+    // (but for the one that waits for the next edit)
+    runs: () => (existsSync(at('runs')) ? readFileSync(at('runs'), 'utf8').trim().split('\n').length : 0) - (c.ahead ? 1 : 0),
     type(rev, name, text, source = root) {
       writeFileSync(at('over', name), `${text}\n`);
       c.invalidateInputs({ changed: [at('doc', name)] });
       c.schedule(source, rev);
     },
     says: () => execFileSync('pdftotext', [c.last.pdf, '-'], { encoding: 'utf8' }),
-    lands: (rev) => until(() => c.last?.rev === rev && !c.running) };
+    async lands(rev) {
+      await until(() => c.last?.rev === rev && !c.running);
+      await c.ahead?.arrival;
+    } };
 }
 
 test('what is typed while the preamble is read is in the first compile', opts, async (t) => {
@@ -162,6 +166,47 @@ test('an export takes the run that waits, a Build ends it', opts, async (t) => {
   await c.settle();
   assert.equal(c.last.rev, 2);
   assert.match(says(), /Later/);
+});
+
+test('the next edit finds the preamble read already', opts, async (t) => {
+  const { c, runs, type, says, lands } = await book(t);
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  assert.equal(c.ahead?.state, 'gate');
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  for (const [rev, text] of [[2, 'typed in'], [3, 'typed in again']]) {
+    const { child } = c.ahead, before = runs();
+    type(rev, 'one.tex', `The first chapter, ${text}.`);
+    await until(() => c.runningJob?.latex === child);
+    await lands(rev);
+    assert.ok(says().includes(text));
+    assert.deepEqual([c.last.passes, runs() - before], [1, 1], 'the run that waited is the compile, not one more');
+  }
+  // a document that is no chapter of a book holds none
+  c.partOfBook = false;
+  type(4, 'one.tex', 'The first chapter, once more.');
+  await lands(4);
+  assert.equal(c.ahead, null);
+});
+
+test('a chapter runs again for what its pages print, not for the lists of the book', opts, async (t) => {
+  for (const contents of [false, true]) {
+    const { c, type, says, lands } = await book(t, { one: `${contents ? '\\tableofcontents\n' : ''}\\section{Alpha}\\label{alpha}` });
+    c.schedule(root, 1, { firstPaper: true });
+    await lands(1);
+    c.idleMs = 0;
+    c.cooldownFactor = 0;
+    type(2, 'two.tex', '\\section{Beta}');
+    await lands(2);
+    assert.equal(c.last.passes, contents ? 2 : 1);
+    if (contents) assert.equal(says().match(/Beta/g).length, 2, 'in the list and over its text');
+    // a label is looked up by whatever prints it
+    type(3, 'two.tex', '\\section{Beta}\\label{beta}See \\ref{beta}.');
+    await lands(3);
+    assert.equal(c.last.passes, 2);
+    assert.match(says(), /See 2\./);
+  }
 });
 
 test('edits that cancel out leave no run behind', opts, async (t) => {
