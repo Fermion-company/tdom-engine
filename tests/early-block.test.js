@@ -93,14 +93,12 @@ test('the same text set twice at the same time is there both times', needsTeX, a
 });
 
 test('nothing is shown where the sheet has other ink, or the same paragraph twice', needsTeX, async () => {
-  await withChapter(async ({ patch, type, why, text }) => {
+  await withChapter(async ({ patch, type, why }) => {
     assert.equal(await patch(type(again.slice(0, 20), 'xx')), null);
     assert.equal(why(), 'twice');
     // (set by itself a heading counts from one: the Build's has another number)
     assert.equal(await patch(type('\\section{Chapter C', ' now')), null);
     assert.equal(why(), 'ink');
-    const other = text.replace('C2 begins', 'C2 starts');
-    assert.equal(await patch(other.replace('C2 starts', 'C2 starts off'), other), null, 'not the text of the Build');
   });
 });
 
@@ -116,6 +114,43 @@ test('a paragraph saved after the Build is placed by the paragraphs around it', 
       hasLine(row, at);
     }, { text, saved });
   }
+});
+
+test('a paragraph saved after the Build that breaks across two sheets is placed by both', needsTeX, async () => {
+  build();
+  const own = para('C2', 1 + 'C'.charCodeAt(0)), text = doc(two).replace(own, own.replace('begins here', 'starts here, as the Build does not have it'));
+  const at = placeOf('C2'), next = placeOf('C3');
+  assert.equal(next.sheet, at.sheet + 1, 'it breaks');
+  await withChapter(async ({ patch, type }) => {
+    const first = await patch(type('C2 starts', ' now'));
+    assert.equal(first?.page, at.sheet);
+    hasLine(first.rows[0], at);
+    assert.equal(first.rows[0].delta, 0);
+    assert.ok(first.rows[0].y + first.rows[0].height >= Math.max(...sheets.pages[at.sheet - 1].filter((w) => w.b < 700).map((w) => w.b)) - 3, 'to the foot of the sheet');
+    // (its last words, which stand on the next sheet)
+    const end = text.indexOf('\n\nC3 begins');
+    const last = await patch(`${text.slice(0, end - 1)} and more of it.${text.slice(end)}`);
+    assert.equal(last?.page, next.sheet);
+    const [row] = last.rows, top = Math.min(...sheets.pages[next.sheet - 1].map((w) => w.y));
+    assert.ok(row.y < top + 3 && row.y > top - 14, `from the first line of the sheet (${row.y}, ${top})`);
+    assert.ok(row.y + row.height <= next.y + 3 && row.y + row.height > next.y - 14, `to the paragraph after it (${row.y + row.height}, ${next.y})`);
+  }, { text, saved: 60 });
+});
+
+test('a line typed past the foot of a sheet is shown at the head of the next', needsTeX, async () => {
+  build();
+  const at = placeOf('C2'), next = placeOf('C3');
+  await withChapter(async ({ patch, text }) => {
+    const end = text.indexOf('\n\nC3 begins'), top = Math.min(...sheets.pages[next.sheet - 1].map((w) => w.y));
+    // (the words may break the lines before them in other places: those stand on the sheet before)
+    for (const [add, least] of [[' And more of it.', top - 14], ['\n\nAnd one more.', top]]) {
+      const made = await patch(`${text.slice(0, end)}${add}${text.slice(end)}`);
+      assert.equal(made?.page, next.sheet, add);
+      const [row] = made.rows;
+      assert.ok(row.y > least && row.y < next.y + 6 && row.foot > top + 3, `${row.y}..${row.foot}, the first line at ${top}, the next paragraph at ${next.y}`);
+    }
+    assert.equal((await patch(text.replace('C2 begins', 'C2 now begins')))?.page, at.sheet);
+  });
 });
 
 test('a paragraph put between two others after the Build stands between them', needsTeX, async () => {

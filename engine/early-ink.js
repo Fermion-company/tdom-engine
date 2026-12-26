@@ -69,7 +69,11 @@ export function placesOf(words, page) {
   return votes.sort((a, b) => b.votes - a.votes);
 }
 
-const same = (a, b, i) => a.px[i] === b.px[i] && a.px[i + 1] === b.px[i + 1] && a.px[i + 2] === b.px[i + 2];
+/** Two pictures of the same lines, one a line longer than the other, are not
+ * the same to the last bit: 1 of 255 in the rows of a rule. */
+const SAME_PIXEL = 8;
+const same = (a, b, i) => Math.abs(a.px[i] - b.px[i]) <= SAME_PIXEL && Math.abs(a.px[i + 1] - b.px[i + 1]) <= SAME_PIXEL &&
+  Math.abs(a.px[i + 2] - b.px[i + 2]) <= SAME_PIXEL;
 const inked = (p, i) => p.px[i] < 250 || p.px[i + 1] < 250 || p.px[i + 2] < 250;
 
 /** The rows two pictures of one width differ in: { top, foot } (foot past the last), null when in none. */

@@ -98,10 +98,14 @@ export function touched(engine, file, before, after) {
   const both = (from, to) => ({ idx: from, was: before.slice(blocks[from].start, blocks[to].end + before.length - cut.length),
     now: after.slice(blocks[from].start, blocks[to].end + after.length - cut.length) });
   const at = both(first, last);
-  const counted = COUNTED.test(at.now) || !own(last + 1) || COUNTED.test(blocks[last + 1].text);
   const above = (k) => before.slice(0, blocks[k].start);
   const headed = own(first - 1) && HEADING.test(blocks[first - 1].text) ? { ...both(first - 1, last), above: above(first - 1) } : null;
-  return { ...at, above: above(first), headed, around: counted ? null : both(own(first - 1) && !COUNTED.test(blocks[first - 1].text) ? first - 1 : first, last + 1) };
+  // (a heading alone is little to find a place by: with the block beyond it)
+  const next = (k, step) => (own(k + step) ? HEADING.test(blocks[k + step].text) && own(k + 2 * step) ? k + 2 * step : k + step : k);
+  const around = (from, to) => ({ ...both(from, to), above: above(from) });
+  const from = next(first, -1), to = next(last, 1), wide = [next(from, -1), next(to, 1)];
+  return { ...at, above: above(first), headed, around: to > last ? around(from, to) : null,
+    wider: to > last && (wide[0] < from || wide[1] > to) ? around(...wide) : null };
 }
 
 const cutText = (engine, text) => {
@@ -172,6 +176,17 @@ const lastInk = (p, from, to, foot = p.h) => {
   return y;
 };
 
+// Whether all of a block that a sheet has room for stands on it at (dx, dy).
+function standsOn({ was, page, dx, dy, geo }) {
+  const H = lastInk(was.pic, 0, was.pic.w), cols = inkColumns(was.pic, 0, H), column = columnFoot(geo);
+  if (!cols) return false;
+  const [from, to] = cols, above = Math.round((column - geo.textheight - dy) * SCALE);
+  let top = Math.max(0, above), foot = Math.min(H, Math.round((column + 4 - dy) * SCALE));
+  if (above > 0) while (top < H && !blankRow(was.pic, top, from, to)) top++;
+  if (foot < H) while (foot > top && !blankRow(was.pic, foot - 1, from, to)) foot--;
+  return top < foot && inkUntil(was.pic, page, { top, foot, from, to, dx: Math.round(dx * SCALE), dy: Math.round(dy * SCALE) }) >= foot;
+}
+
 /** The band of a page `now` takes in place of `was`, in points of the page:
  * { x, y, width, height, delta, bottom, cut, image }, [] when nothing shows,
  * null when the page does not have `was`. */
@@ -211,9 +226,105 @@ export function bandOf({ was, now, page, dx, dy, geo }) {
  * same gives way to what the text has there (`source`: the block's
  * text, `pages`: the words of the chapter's sheets, `rows`: what of the picture was typed just now, which the page cannot have). */
 export function frameOf({ now, page, pages, geo }) {
-  const H = lastInk(now.pic, 0, now.pic.w), cols = inkColumns(now.pic, 0, H);
+  const cols = inkColumns(now.pic, 0, lastInk(now.pic, 0, now.pic.w));
   if (!cols) return null;
-  const [from, to] = cols, places = placesOf(now.words, now.around).filter((p) => Math.abs(p.dx) < 0.1).slice(0, 6);
+  const [from, to] = cols, ends = endsOn({ now, page, around: now.around, pages, geo, from, to });
+  const kept = ({ head, tail }) => head.foot - head.top + tail.foot - tail.top;
+  const pairs = ends.heads.flatMap((head) => ends.tails.map((tail) => ({ head, tail })))
+    .filter(({ head, tail }) => tail.top > head.top && tail.foot > head.foot).sort((a, b) => kept(b) - kept(a));
+  for (const { head, tail } of pairs) {
+    const gap = between(now, head, tail, from, to);
+    if (!gap) continue;
+    let { top } = gap;
+    const { foot } = gap, end = tail.dy + foot / SCALE, moved = head.dy - tail.dy;
+    // (between two paragraphs that stood together the blank under the one and
+    // the blank over the other are the same rows of the page: taken once)
+    for (let left = Math.round((head.dy - end) * SCALE + top); left > 0 && top > head.top && blankRow(now.pic, top - 1, from, to); left--) top--;
+    const y = head.dy + top / SCALE;
+    if (end < y - 1) continue;
+    if (!edited(now, top, foot, textIn(now.around, y, end, from / SCALE + head.dx, to / SCALE + head.dx))) continue;
+    return band({ now, page, dx: head.dx, dy: head.dy, geo, from, to, delta: Math.abs(moved) < 0.3 ? 0 : moved,
+      top: y, end: Math.max(y, end), foot: head.dy + foot / SCALE });
+  }
+  return null;
+}
+
+/** The same for a text the Build has at the foot of one sheet and the head of
+ * the next, `on` and `next` ({ page, around: its words }): { next: whether it
+ * is the next sheet that shows what was typed, row }. */
+export function brokenFrameOf({ now, on, next, pages, geo }) {
+  const cols = inkColumns(now.pic, 0, lastInk(now.pic, 0, now.pic.w));
+  if (!cols) return null;
+  const [from, to] = cols, { heads } = endsOn({ now, ...on, pages, geo, from, to }), { tails } = endsOn({ now, ...next, pages, geo, from, to });
+  const column = columnFoot(geo), above = column - geo.textheight;
+  for (const head of heads) for (const tail of tails) {
+    if (Math.abs(head.dx - tail.dx) > 0.1 && geo.evensidemargin === geo.oddsidemargin) continue;
+    const gap = between(now, head, tail, from, to);
+    if (!gap) continue;
+    const { top } = gap, y = head.dy + top / SCALE;
+    let { foot } = gap;
+    // (the blank over the page's first line is as blank as the one here)
+    while (tail.dy + foot / SCALE < above && foot < tail.foot && blankRow(now.pic, foot, from, to)) foot++;
+    const end = tail.dy + foot / SCALE;
+    const a = Math.max(0, Math.round(from + head.dx * SCALE)), b = Math.min(on.page.w, Math.round(to + head.dx * SCALE));
+    if (noteRule(on.page, Math.round(y * SCALE), Math.round(column * SCALE), a, b, geo) !== null) continue;
+    const goes = [textIn(on.around, y, column, a / SCALE, b / SCALE), textIn(next.around, above, end, from / SCALE + tail.dx, to / SCALE + tail.dx)];
+    if (!edited(now, top, foot, goes.join(''))) continue;
+    // the whole lines there is room for (what hangs below the last one's baseline has some too)
+    const room = Math.min(foot, Math.round((column + 4 - head.dy) * SCALE));
+    // (none, when the same text began on the next sheet before)
+    const pushed = !goes[0].trim() && goes[1].trim() && textIn(now.words, top / SCALE, foot / SCALE).trim().split(' ')[0] === goes[1].trim().split(' ')[0];
+    let cut = pushed ? top : room;
+    if (cut < foot) while (cut > top && !blankRow(now.pic, cut - 1, from, to)) cut--;
+    cut = Math.max(cut, top);
+    if (cut > now.typed * SCALE) {
+      return { next: false, row: band({ now, page: on.page, dx: head.dx, dy: head.dy, geo, from, to, delta: 0,
+        top: y, end: column + 4, foot: head.dy + cut / SCALE }) };
+    }
+    // (the first line there stands where the page's first line does)
+    const line = (words) => {
+      const first = words.reduce((least, w) => (!least || w.b < least.b ? w : least), null);
+      return first && Math.max(...words.filter((w) => w.y < (first.y + first.b) / 2).map((w) => w.b));
+    };
+    const stands = line(next.around.filter((w) => (w.y + w.b) / 2 > above && w.r > from / SCALE + tail.dx && w.x < to / SCALE + tail.dx));
+    const comes = line(now.words.filter((w) => (w.y + w.b) / 2 * SCALE > cut));
+    if (!stands || !comes) continue;
+    const dy = stands - comes, moved = dy - tail.dy;
+    while (cut < foot && blankRow(now.pic, cut, from, to)) cut++;
+    const start = Math.min(dy + cut / SCALE - 1, above + 2);
+    return { next: true, row: band({ now, page: next.page, dx: tail.dx, dy, geo, from, to, delta: Math.abs(moved) < 0.3 ? 0 : moved,
+      top: start, end: Math.max(start, end), foot: dy + foot / SCALE }) };
+  }
+  return null;
+}
+
+// The words of a picture as they are read: by lines, each from its left.
+function readingOrder(words) {
+  const middle = (w) => (w.y + w.b) / 2, lines = [];
+  for (const w of words.toSorted((a, b) => middle(a) - middle(b))) {
+    if (lines.length && middle(w) - middle(lines.at(-1)[0]) < 4) lines.at(-1).push(w);
+    else lines.push([w]);
+  }
+  return lines.flatMap((line) => line.sort((a, b) => a.x - b.x));
+}
+
+// The middle of the line of `now` where its words are first others than those
+// of `was` (points): what comes before may be broken in other lines.
+function typedIn(was, now) {
+  const plain = (w) => w.text.replace(/-$/, ''), before = readingOrder(was.words).map(plain).join(''), words = readingOrder(now.words);
+  let at = 0;
+  const first = words.find((w) => {
+    const text = plain(w), same = before.startsWith(text, at);
+    at += text.length;
+    return !same;
+  });
+  return first ? (first.y + first.b) / 2 : null;
+}
+
+// Where the first lines and the last lines of `now` stand on a page as they
+// stand here: { heads, tails } of { top, foot, dx, dy }, rows of the picture.
+function endsOn({ now, page, around, pages, geo, from, to }) {
+  const H = lastInk(now.pic, 0, now.pic.w), places = placesOf(now.words, around).filter((p) => Math.abs(p.dx) < 0.1).slice(0, 6);
   // the rows around a word that stand on the page as they stand here
   const run = (place, word) => {
     const same = (y) => y >= 0 && y < H && inkUntil(now.pic, page,
@@ -228,49 +339,66 @@ export function frameOf({ now, page, pages, geo }) {
     if (most.length > 1 && most[1].votes === most[0].votes) return null;
     return { top, foot, dy: place.dy, dx: place.dx };
   };
+  // (the outermost line may print what a run by itself does not know, the
+  // number of a reference: then one of the next three)
+  const outermost = (place, at) => {
+    for (let k = 0, lines = 0, y = null; k < at.length && lines < 4; k++) {
+      if (y !== null && Math.abs(at[k].y - y) < 4) continue;
+      y = at[k].y;
+      lines++;
+      const found = run(place, at[k]);
+      if (found) return found;
+    }
+    return null;
+  };
   const ends = places.map((place) => {
-    const at = now.words.filter((w) => now.around.some((o) => o.text === w.text &&
+    const at = now.words.filter((w) => around.some((o) => o.text === w.text &&
       Math.abs(o.x - w.x - place.dx) < 0.1 && Math.abs(o.y - w.y - place.dy) < 0.1)).sort((a, b) => a.y - b.y);
-    return { head: run(place, at[0]), tail: run(place, at.at(-1)) };
+    return { head: outermost(place, at), tail: outermost(place, at.toReversed()) };
   });
-  const kept = ({ head, tail }) => head.foot - head.top + tail.foot - tail.top;
-  // (the lines above from their first, those below to their last or the page's:
-  // a listing whose lines repeat stands on itself a line or two away)
+  // (the lines above from their first, those below to their last, or from and
+  // to the page's, or most of them: a listing whose lines repeat stands on
+  // itself a line or two away)
   let first = 0;
   while (blankRow(now.pic, first, from, to)) first++;
+  const most = (head) => Math.max(first, (columnFoot(geo) - geo.textheight - head.dy + 20) * SCALE);
   const least = (tail) => Math.min(H, (columnFoot(geo) - tail.dy - 20) * SCALE);
-  const pairs = ends.flatMap(({ head }) => ends.map(({ tail }) => ({ head, tail })))
-    .filter(({ head, tail }) => head && tail && head.top <= first && tail.foot >= least(tail) && tail.top > head.top && tail.foot > head.foot)
-    .sort((a, b) => kept(b) - kept(a));
-  for (const { head, tail } of pairs) {
-    let foot = Math.max(tail.top, head.top), top = Math.min(head.foot, foot);
-    while (top > head.top && !blankRow(now.pic, top - 1, from, to)) top--;
-    while (foot < tail.foot && !blankRow(now.pic, foot, from, to)) foot++;
-    if (top > now.rows.top || foot <= now.rows.top) continue;
-    const end = tail.dy + foot / SCALE, moved = head.dy - tail.dy;
-    // (between two paragraphs that stood together the blank under the one and
-    // the blank over the other are the same rows of the page: taken once)
-    for (let left = Math.round((head.dy - end) * SCALE + top); left > 0 && top > head.top && blankRow(now.pic, top - 1, from, to); left--) top--;
-    const y = head.dy + top / SCALE;
-    if (end < y - 1) continue;
-    const comes = textIn(now.words, top / SCALE, foot / SCALE), goes = textIn(now.around, y, end, from / SCALE + head.dx, to / SCALE + head.dx);
-    if (!comes || shareOf(comes, now.source) < LIKE || goes && shareOf(goes, comes) < LIKE) continue;
-    const numbers = comes.match(NUMBER) ?? [];
-    if ((goes.match(NUMBER) ?? []).some((n) => !numbers.includes(n))) continue;
-    return band({ now, page, dx: head.dx, dy: head.dy, geo, from, to, delta: Math.abs(moved) < 0.3 ? 0 : moved,
-      top: y, end: Math.max(y, end), foot: head.dy + foot / SCALE });
-  }
-  return null;
+  const share = ({ top, foot }, a, b) => (foot - top) / (b - a) > 0.6;
+  return { heads: ends.map((e) => e.head).filter((head) => head && (head.top <= most(head) || share(head, first, now.rows.top))),
+    tails: ends.map((e) => e.tail).filter((tail) => tail && (tail.foot >= least(tail) || share(tail, now.rows.top, H))) };
 }
+
+// The rows of `now` between the lines above and those below, in whole lines;
+// null when what was typed is not there.
+function between(now, head, tail, from, to) {
+  let foot = Math.max(tail.top, head.top), top = Math.min(head.foot, foot);
+  while (top > head.top && !blankRow(now.pic, top - 1, from, to)) top--;
+  while (foot < tail.foot && !blankRow(now.pic, foot, from, to)) foot++;
+  while (top > now.rows.top && blankRow(now.pic, top - 1, from, to)) top--;
+  return top > now.rows.top || foot <= now.rows.top ? null : { top, foot };
+}
+
+// Whether `goes`, a text of the page, is what the rows top..foot of `now` were before they were edited.
+function edited(now, top, foot, goes) {
+  const comes = textIn(now.words, top / SCALE, foot / SCALE);
+  if (!comes || shareOf(comes, now.source) < LIKE || goes && shareOf(goes, comes) < LIKE) return false;
+  const numbers = comes.match(NUMBER) ?? [];
+  return !(goes.match(NUMBER) ?? []).some((n) => !numbers.includes(n));
+}
+
+/** What keeps a box that may break whole where it is with others taller than a page. */
+const TALL = '\\vsize=4000pt\\relax\\textheight=\\vsize\\ifdim\\pagegoal<\\maxdimen\\pagegoal=\\vsize\\fi ';
 
 /** How much of a text there must be in another for the one to be the other, edited. */
 const LIKE = 0.6;
-const NUMBER = /\d+(?:\.\d+)*/g;
+const NUMBER = /(?<![A-Za-z\d.])\d+(?:\.\d+)*/g;
 /** What a run by itself numbers by a count of its own, not the chapter's. */
 const COUNTED = /\\(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|caption|label|footnote|item|refstepcounter)\b|\\begin\s*\{(?:equation|align|gather|multline|eqnarray|enumerate|figure|table)\}/;
 
+// (a number may be broken at the end of a line)
 const textIn = (words, top, foot, from = -Infinity, to = Infinity) => words
-  .filter((w) => (w.y + w.b) / 2 > top && (w.y + w.b) / 2 < foot && w.r > from && w.x < to).map((w) => w.text).join(' ');
+  .filter((w) => (w.y + w.b) / 2 > top && (w.y + w.b) / 2 < foot && w.r > from && w.x < to)
+  .reduce((text, w, k, all) => text + (k && /\d$/.test(text) && w.y > (all[k - 1].y + all[k - 1].b) / 2 ? '' : ' ') + w.text, '');
 // The part of one text's letters another has.
 function shareOf(text, other) {
   const left = new Map();
@@ -428,11 +556,17 @@ export class EarlyBlocks {
     return job;
   }
 
+  // Whether what the chapter of `file` starts to count from is known.
+  countsFor(file) {
+    const real = path.resolve(file);
+    return !!this.counts && (this.files?.chapterOf(real) ?? real) === this.counts.file;
+  }
+
   // A text of `file` that prints numbers, behind what counts them: `above`, the
   // file's text up to there, as the Build read it.
   numbered(file, above, ...texts) {
     const real = path.resolve(file);
-    if (!this.counts || (this.files?.chapterOf(real) ?? real) !== this.counts.file) return texts;
+    if (!this.countsFor(real)) return texts;
     const source = this.engine.getSource();
     const theorems = this.theorems ??= theoremsOf(source.slice(0, documentBounds(source).preamble.end));
     if (!texts.some((text) => numbered(text, theorems))) return texts;
@@ -506,13 +640,16 @@ export class EarlyBlocks {
       const [start, gone] = textSplice(before, after);
       const since = sincePaper(this.engine, built, after, start, start + gone + after.length - before.length);
       const made = since && await this.placed({ idx: at.idx, ...since }, file, current, not);
-      if (made || this.closed || !current()) return made;
+      if (made || this.closed || !current()) return made?.over ? await this.framed(at, file, current) ?? made : made;
     }
     let last = null;
     const made = await this.placed(at, file, current, (reason) => { last = reason; return not(reason); });
+    if (made?.over) return await this.framed(at, file, current) ?? made;
     if (made || last === 'twice' || this.closed || !current()) return made;
+    if (!await this.newer(file)) return not(last);
     // (`before`, `after`: the block could not be set, which may do in a moment)
-    return await this.framed(at, file, current) ?? not(last);
+    // (the block beside it was changed as well: with those beyond)
+    return await this.framed(at, file, current) ?? await this.framed({ around: at.wider, now: at.wider?.now }, file, current) ?? not(last);
   }
 
   // Two texts of one place, the first of which the paper has.
@@ -529,32 +666,51 @@ export class EarlyBlocks {
     if (this.closed || !current()) return not('superseded');
     if (!was || !now) return not(was ? 'after' : 'before');
     let found = null;
-    for (const { sheet, dx, dy, votes } of this.places(was, pages)) {
+    const places = this.places(was, pages), [first] = places;
+    // (the lines of one block, stretched apart)
+    const beside = (place) => place.sheet === first.sheet && Math.abs(place.dy - first.dy) < 36;
+    for (const place of places) {
+      const { sheet, dx, dy, votes } = place;
       if (found && votes < found.votes) break;
       const page = await this.page(sheet);
       if (this.closed || !current()) return not('superseded');
-      const row = page && bandOf({ was, now, page, dx, dy, geo });
+      // (a short last line stands under many a paragraph)
+      const row = page && (votes === first.votes || beside(place) || standsOn({ was, page, dx, dy, geo })) && bandOf({ was, now, page, dx, dy, geo });
       if (!row) continue;
       // (the same block twice in the chapter: which one was typed in is not known)
       if (found) return not('twice');
-      found = { votes, page: sheet, rows: [].concat(row), size: { w: page.w / SCALE, h: page.h / SCALE } };
+      // (over: the line typed in went past the foot of the sheet)
+      found = { votes, page: sheet, rows: [].concat(row), size: { w: page.w / SCALE, h: page.h / SCALE },
+        over: row.foot < dy + typedIn(was, now) };
     }
     return found ?? not('ink');
   }
 
-  // The page of an older text than the one the chapter opened with.
+  // The same by the blocks around it: on the page of an older text than the one
+  // the chapter opened with, and past the foot of a sheet.
   async framed({ around, now: source }, file, current) {
-    if (!around || !await this.newer(file)) return null;
-    const [was, now] = await Promise.all([this.set(around.idx, around.was, true), this.set(around.idx, around.now)]);
+    if (!around || !this.countsFor(file) && COUNTED.test(around.now)) return null;
+    const [was, now] = await Promise.all(this.numbered(file, around.above, around.was, around.now).map((text, k) => this.set(around.idx, TALL + text, k === 0)));
     if (!was || !now || this.closed || !current()) return null;
     const rows = changedRows(was.pic, now.pic);
     if (!rows) return null;
-    const pages = await this.words();
-    for (const { sheet } of this.places(now, pages)) {
-      const page = await this.page(sheet);
+    // (a picture a part of a pixel higher has other pixels, of the same ink)
+    const typed = inkUntil(was.pic, now.pic, { ...rows, from: 0, to: now.pic.w, dx: 0, dy: 0 });
+    if (typed < rows.foot) rows.top = typed;
+    const pages = await this.words(), sheets = this.places(now, pages).map((place) => place.sheet), { geometry: geo } = this.engine;
+    const on = async (sheet) => ({ page: await this.page(sheet), around: pages[sheet - this.from] });
+    const shown = (sheet, page, row) => ({ page: sheet, rows: [row], size: { w: page.w / SCALE, h: page.h / SCALE } });
+    for (const sheet of sheets) {
+      const { page, around: words } = await on(sheet);
       if (this.closed || !current()) return null;
-      const row = page && frameOf({ now: { ...now, source, rows, around: pages[sheet - this.from] }, page, pages, geo: this.engine.geometry });
-      if (row) return { page: sheet, rows: [row], size: { w: page.w / SCALE, h: page.h / SCALE } };
+      const row = page && frameOf({ now: { ...now, source, rows, around: words }, page, pages, geo });
+      if (row) return shown(sheet, page, row);
+    }
+    for (const sheet of sheets.filter((k) => sheets.includes(k + 1))) {
+      const [one, next] = await Promise.all([on(sheet), on(sheet + 1)]);
+      if (this.closed || !current()) return null;
+      const made = one.page && next.page && brokenFrameOf({ now: { ...now, source, rows, typed: typedIn(was, now) ?? rows.top / SCALE + 1 }, on: one, next, pages, geo });
+      if (made) return shown(sheet + (made.next ? 1 : 0), (made.next ? next : one).page, made.row);
     }
     return null;
   }
