@@ -165,6 +165,8 @@ const HEAD_PREFIX = /\\(?:global|long|protected|relax)(?![A-Za-z@])/y;
 const HEAD_ASSIGN = /\\(g?def|[ex]def|let|renewcommand\*?|setlength|settowidth|settoheight|settodepth)(?![A-Za-z@])\s*(\{\s*)?\\([A-Za-z@]+)(\s*\})?/y;
 // a body that hides text from the scan, or builds a name from text
 const HIDES_TEXT = /\\(input|include|subfile|subimport|import|InputIfFileExists|@input|@@input)(?![A-Za-z@])(?:\s*\{((?:[^{}]|\{[^{}]*\})+)\})?/g;
+/** The marks a \verb is written with that begin no file's name after \input. */
+const QUOTES = ['|', '!', '+', '/'];
 const BUILDS_NAME = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+|use:c|cs_[a-z_]+:c[A-Za-z]*)(?![A-Za-z@])/;
 // a name built from a parameter: any text handed to the definition can become a name
 const BUILDS_FROM_PARAMETER = /\\(?:csname|@nameuse|@namedef|cs[a-z]+|letcs|ifcs[a-z]+)(?![A-Za-z@])[^\n]{0,80}#/;
@@ -389,7 +391,9 @@ export function workNameTest(names, dynamic = false) {
   const reads = (text, read, seen) => {
     const clean = stripTexComments(text);
     if (word.test(clean) || ((dynamic || BUILDS_NAME.test(clean)) && bare.test(clean))) return true;
-    for (const [, command, name] of clean.matchAll(HIDES_TEXT)) {
+    for (const { 0: all, 1: command, 2: name, index } of clean.matchAll(HIDES_TEXT)) {
+      // (a text about the command, \verb|\input| or a \verb of the document's own)
+      if (!name && QUOTES.includes(clean[index - 1]) && clean[index - 1] === clean[index + all.length]) continue;
       const file = read && name && (command === 'input' || command === 'include') ? read(name) : null;
       if (!file) return true;
       if (seen.has(file.path)) continue;

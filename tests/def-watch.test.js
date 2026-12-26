@@ -237,6 +237,9 @@ test('a text of the body that may read a work name is found', () => {
   assert.equal(test('\\csname held\\endcsname'), true);
   assert.equal(test('\\getfield{held}'), false);
   assert.equal(workNameTest(['held'], true)('\\getfield{held}'), true, 'the preamble builds names from parameters');
+  // a text about \input reads no file; the command with a name that is not to be had may
+  for (const text of ['The primitive \\verb|\\input| reads', '\\Code!\\input! and \\Code+\\include+']) assert.equal(test(text), false, text);
+  for (const text of ['\\input|"ls"', '\\input chapter', '|\\input{chapter}|', '\\verb|\\held|']) assert.equal(test(text), true, text);
   // a file whose text is not in the block
   assert.equal(test('Read: {\\input{read.tex}}'), true);
   assert.deepEqual([...namedIn(['held', 'workbuffer'], ['plain text', 'so far: \\held{}'])], ['held']);
@@ -247,7 +250,8 @@ test('a text of the body that may read a work name is found', () => {
   assert.equal(test('{\\input{plain}\\input{labels}\\input{loop}}', read), false);
   assert.equal(test('{\\input{plain}\\input{deep}}', read), true, 'two files down');
   assert.equal(test('{\\input{gone}}', read), true);
-  assert.equal(test('\\verb|\\input| and \\input{plain}', read), true, 'no name to look up');
+  assert.equal(test('\\verb|\\input| and \\input{plain}', read), false, 'the first is a text about it');
+  assert.equal(test('\\input plain and \\input{plain}', read), true, 'no name to look up');
   assert.equal(test('\\InputIfFileExists{plain}{}{}', read), true);
   assert.deepEqual([...namedIn(['held', 'workbuffer'], ['{\\input{deep}}', 'x'], false, [read])], ['held']);
   assert.equal(scanDefNames(String.raw`\newcommand{\getfield}[1]{\csname field@#1\endcsname}`).dynamic, true);
