@@ -337,9 +337,10 @@ export class EarlyBlocks {
   // `chapters`: the sheets of the book's other chapters, file to { from, to }.
   // `textOf(file)`: its text as the Build read it, null when that is not known.
   // `counts`: { file, counters } what the Build had counted where the chapter's
-  // own file begins (early-counts.js).
-  constructor({ engine, pdf, from, to, work, file = null, chapters = null, counts = null, textOf = async () => null }) {
-    Object.assign(this, { engine, pdf, from, to, work, chapters, counts, textOf });
+  // own file begins (early-counts.js). `files`: which files the chapters read
+  // themselves (chapter-files.js).
+  constructor({ engine, pdf, from, to, work, file = null, chapters = null, counts = null, files = null, textOf = async () => null }) {
+    Object.assign(this, { engine, pdf, from, to, work, chapters, counts, files, textOf });
     this.asked = new Map();
     if (file) void this.newer(file);
     this.controller = new AbortController();
@@ -348,25 +349,37 @@ export class EarlyBlocks {
   }
 
   // What to ask of `file`, whose text at the open is `text`: this, or its own
-  // chapter's sheets when the book opens with another.
+  // chapter's sheets when the book opens with another. A file a chapter reads
+  // is asked by itself, on that chapter's sheets: the engine need not have
+  // come to it, and may not cut it in blocks at all (a picture).
   of(file, text) {
-    const sheets = this.chapters?.get(path.resolve(file));
-    if (!sheets) return this;
-    return sheets.early ??= new EarlyBlocks({ ...sheets, pdf: this.pdf, work: this.work, file, textOf: this.textOf,
-      engine: chapterAside(this.engine, path.resolve(file), text) });
+    const real = path.resolve(file);
+    let sheets = this.chapters?.get(real);
+    if (!sheets) {
+      const chapter = this.files?.chapterOf(real);
+      if (!chapter || chapter === real) return this;
+      sheets = this.chapters?.get(chapter) ?? (this.read ??= { from: this.from, to: this.to, counts: this.counts });
+    }
+    const asides = sheets.asides ??= new Map();
+    if (!asides.has(real)) {
+      asides.set(real, new EarlyBlocks({ ...sheets, pdf: this.pdf, work: this.work, file: real, files: this.files, textOf: this.textOf,
+        engine: chapterAside(this.engine, real, text) }));
+    }
+    return asides.get(real);
   }
 
-  // The same, to go on when this is closed (Live goes to that chapter), with
-  // all that was set for it; null when nothing was asked of it.
-  handOver(file) {
-    const sheets = this.chapters?.get(path.resolve(file)), early = sheets?.early;
-    if (early) sheets.early = null;
-    return early ?? null;
+  // The same for a chapter and the files it reads, file to what was asked, to
+  // go on when this is closed (Live goes to that chapter), with all that was
+  // set for them; null when nothing was asked.
+  handOver(chapter) {
+    const sheets = this.chapters?.get(path.resolve(chapter)), asides = sheets?.asides;
+    if (asides) sheets.asides = null;
+    return asides ?? null;
   }
 
   close() {
     this.closed = true;
-    for (const { early } of this.chapters?.values() ?? []) early?.close();
+    for (const sheets of [this.read, ...this.chapters?.values() ?? []]) for (const early of sheets?.asides?.values() ?? []) early.close();
     this.controller.abort();
     this.pages.clear();
     this.made.clear();
@@ -412,13 +425,14 @@ export class EarlyBlocks {
   }
 
   // A text of `file` that prints numbers, behind what counts them: `above`, the
-  // chapter's text up to there, as the Build read it.
+  // file's text up to there, as the Build read it.
   numbered(file, above, ...texts) {
-    if (this.counts?.file !== path.resolve(file)) return texts;
+    const real = path.resolve(file);
+    if (!this.counts || (this.files?.chapterOf(real) ?? real) !== this.counts.file) return texts;
     const source = this.engine.getSource();
     const theorems = this.theorems ??= theoremsOf(source.slice(0, documentBounds(source).preamble.end));
     if (!texts.some((text) => numbered(text, theorems))) return texts;
-    const counted = countsBefore(above, this.counts.counters, theorems);
+    const counted = countsBefore(this.files?.above(real, above) ?? above, this.counts.counters, theorems);
     return texts.map((text) => counted + text);
   }
 

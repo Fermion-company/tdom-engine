@@ -472,7 +472,8 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 - **見出しの直後の段落**: 紙面では字下げが無いことがある。単独で組んで合わなければ、見出しごともう一度組んで合わせる（`placed` の `headed`）。
 - **出さないとき**: 章の数え上げに依る block（見出し、番号付きの式、`\item` など）を前後の補いに使う場合、浮動体、2 つ以上のファイルへの打鍵、紙面と画素が合わない場合。何も出さず、章のページを待つ。
 - **開くとき**は、`/open` の `book: { pdfPath, before, afterFrom, … }`（章の Build のシート）から `server.js` の `openingBook` が作り、`reopen-session.js` に渡す。ふつうの再開と同じ形の `rows` を返し、1 行は字形の一覧ではなく絵（`image: { svg, x, y, width, height }`）を持つ。
-- **開いている章と違う章に打ったとき**（前回と違う章から書き始めた）: `book.chapters`（ホストが知っているすべての章のシート）からその章の `EarlyBlocks` を作り、block はその章の文から切る（`chapterAside`）。組むのは同じ root から。block の切り方は resident の include の展開より単純で、章がさらに読むファイルへの打鍵では何も出さない。
+- **開いている章と違う章に打ったとき**（前回と違う章から書き始めた）: `book.chapters`（ホストが知っているすべての章のシート）からその章の `EarlyBlocks` を作り、block はその章の文から切る（`chapterAside`）。組むのは同じ root から。block の切り方は resident の include の展開より単純である。
+- **章がさらに読むファイル**（節ごとのファイル、`\input{\subfix{…}}` の図）に打ったときも、その章のシートの上で同じように出す（`EarlyBlocks.of`）。どの章が読むか、そのファイルの前に章の文が何を数えたかは `chapter-files.js` の `ChapterFiles` が章の文をたどって決める。block は開いている章のファイルでも `chapterAside` で切る。図のファイルのように、resident が block に切らないものもあるため。Build が読んだ文の控えも、これらのファイルの分まで残す。
 - **開き終わったあと、移った先の章のページが出るまで**（開いている間に何も打っていなくても）は、viewer がまだ隠れていてホストの PDF が前に出ている。開くときに作った `EarlyBlocks` は `handOver()` で `MovedChapter` が引き継ぎ、その作ったものを `ReopenSession.show()` がホストの紙面へも渡す。比べる元の文は、開いた時点の文（自動保存でディスクの文は先へ進む）。
 - **章を移るとき**は、block を章の文から `chapterAside` で切る（edit の順番が来て engine が block を切るまで待たない）。`MovedChapter` が打鍵ごとに作り直し、stream の `chapter-patch` で viewer へ送る。viewer（`takeChapterPatch`）は Build のシートの上に重ね、そのページが組み上がったら外す。
 - **章を移っている間の読者の場所**: ページが組み上がるたびに `syncChapterMove` が同じシートを同じ高さへ戻す。読者が動かした分は、scroll の event が届く前でも `scrollTop` の差で分かるので、戻す高さに足す（以前は、その間にページが 1 枚届くと元の場所へ引き戻していた）。

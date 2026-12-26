@@ -4,10 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
+import { ChapterFiles } from '../engine/chapter-files.js';
 import { aroundText, EarlyBlocks, MovedChapter, sincePaper, touched } from '../engine/early-block.js';
 import { inkUntil, pageWords } from '../engine/early-ink.js';
 import { texReady } from './helpers/paper-compare.js';
@@ -163,12 +164,39 @@ test('a chapter the book is not opening with is set from the same roots', needsT
       assert.equal(made?.page, at.sheet);
       hasLine(made.rows[0], at);
       // (Live goes there: what was set for it goes on, past the opening)
-      assert.equal(book.handOver(file), early);
+      assert.equal(book.handOver(file).get(file), early);
       book.close();
       assert.ok(!early.closed && early.made.size);
       early.close();
       assert.equal(book.handOver(file), null);
     } finally { book.close(); }
+  }, { text: doc(chapter('Z', 3)) });
+});
+
+test('a file a chapter reads is shown on that chapter\'s sheets', needsTeX, async () => {
+  await withChapter(async ({ engine }) => {
+    const part = path.join(root, 'parts', 'second.tex'), text = chapter('C', 6);
+    const file = path.join(root, 'three.tex');
+    mkdirSync(path.dirname(part), { recursive: true });
+    writeFileSync(part, text);
+    writeFileSync(file, `${chapter('B', 6)}\n${again}\n\n\\input{parts/second}\n${again}\n\n${chapter('D', 3)}`);
+    const files = new ChapterFiles({ docDir: root, chapters: [path.join(root, 'main.tex'), file] });
+    const at = placeOf('C5'), end = text.indexOf('C5 begins') + 9, now = `${text.slice(0, end)} xi${text.slice(end)}`;
+    const counts = { file, counters: [['section', 1]] };
+    const others = new Map([[file, { from: sheets.from, to: sheets.to, counts }]]);
+    // the book opens with another chapter; then with this one, whose engine need not have come to the file
+    for (const options of [{ from: 1, to: 1, chapters: others }, { from: sheets.from, to: sheets.to, counts }]) {
+      const book = new EarlyBlocks({ engine, pdf, work: engine.workDir, files, ...options });
+      try {
+        const early = book.of(part, text), made = await early.patchFor(part, text, now);
+        assert.notEqual(early, book);
+        assert.equal(made?.page, at.sheet);
+        hasLine(made.rows[0], at);
+        // (the second section of the chapter: the number comes from the text before the file)
+        const heading = await early.patchFor(part, text, text.replace('Chapter C}', 'Chapter C so}'));
+        assert.equal(heading?.page, placeOf('C1').sheet);
+      } finally { book.close(); }
+    }
   }, { text: doc(chapter('Z', 3)) });
 });
 

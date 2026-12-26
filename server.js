@@ -68,6 +68,7 @@ import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
 import { EarlyBlocks, MovedChapter, aroundText } from './engine/early-block.js';
+import { ChapterFiles } from './engine/chapter-files.js';
 import { dropOlderPapers, keepPaperTexts, paperContents, paperText } from './engine/paper-texts.js';
 import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
@@ -792,14 +793,15 @@ function paperFolder(pdf) {
   mkdirSync(dir, { recursive: true });
   return { paper, dir };
 }
-// The chapters of the book that is open, and their texts as the Build `pdf`
-// read them (paper-texts.js): `file` to its text, null when that is not known.
-let bookChapters = [];
+// The chapters of the book that is open with the files they read, and their
+// texts as the Build `pdf` read them (paper-texts.js): `file` to its text,
+// null when that is not known.
+let bookFiles = null;
 function textsOf(pdf) {
   let dir;
   try { dir = paperFolder(pdf).dir; } catch { return async () => null; }
   const texts = path.join(dir, 'texts');
-  const kept = keepPaperTexts(texts, pdf, bookChapters).then(() => dropOlderPapers(dir)).catch(() => {});
+  const kept = keepPaperTexts(texts, pdf, bookFiles?.all() ?? []).then(() => dropOlderPapers(dir)).catch(() => {});
   return async (file) => { await kept; return paperText(texts, file); };
 }
 function setOuterPaper(spec) {
@@ -842,8 +844,8 @@ function openingBook(spec, stand, file, dir) {
     .filter((c) => typeof c?.chapter === 'string' && c.chapter !== spec.chapter && c.before >= 0 && c.afterFrom > c.before + 1)
     .map((c) => [path.resolve(dir, c.chapter), { from: c.before + 1, to: c.afterFrom - 1, counts: countsOf(c, dir) }]));
   const pdf = path.resolve(spec.pdfPath);
-  bookChapters = [...chapters.keys(), ...(typeof spec.chapter === 'string' ? [path.resolve(dir, spec.chapter)] : [])];
-  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, counts: countsOf(spec, dir), textOf: textsOf(pdf) }) };
+  const files = bookFiles = new ChapterFiles({ docDir: dir, chapters: [...chapters.keys(), ...(typeof spec.chapter === 'string' ? [path.resolve(dir, spec.chapter)] : [])] });
+  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, files, counts: countsOf(spec, dir), textOf: textsOf(pdf) }) };
 }
 // The same for a chapter Live moves to: the paper of the last Build is named
 // behind the edit that brings its text, and the viewer shows its sheets until
@@ -859,21 +861,29 @@ function chapterMoved(was, paper) {
   if (!paper?.chapter || !was?.chapter || was.chapter === paper.chapter || !stream) return;
   const texts = new Map([...stream.files].map(([file, text]) => [file, text.current()]));
   const file = path.resolve(activeProject.sourceDir, paper.chapter);
-  let now = texts.get(file);
+  if (!bookFiles?.chapters.includes(file)) bookFiles = new ChapterFiles({ docDir: activeProject.sourceDir, chapters: [file] });
+  const files = bookFiles, opening = stream.opening === reopening && reopening?.resident ? reopening : null, host = reopening;
+  const typed = [];
+  let handed = false;
   try {
-    const saved = readFileSync(file, 'utf8');
-    // (a file not saved since the Build is the text its sheets are of; one the editor has nothing unsaved of is as it is saved)
-    if (now === undefined || statSync(file).mtimeMs <= statSync(paper.pdf).mtimeMs) texts.set(file, saved);
-    now ??= saved;
+    const made = statSync(paper.pdf).mtimeMs;
+    for (const own of [file, ...files.readBy(file).keys()]) {
+      const saved = readFileSync(own, 'utf8'), now = texts.get(own) ?? saved;
+      // (a file not saved since the Build is the text its sheets are of; one the editor has nothing unsaved of is as it is saved)
+      if (!texts.has(own) || statSync(own).mtimeMs <= made) texts.set(own, saved);
+      // (typed in while the book opened with another chapter: the text it had at the open is the one to tell that from)
+      const opened = opening?.typed.get(own)?.open;
+      if (typeof opened === 'string') {
+        texts.set(own, opened);
+        handed = true;
+      }
+      if (now !== texts.get(own)) typed.push([own, now]);
+    }
   } catch { return; }
-  // (typed in while the book opened with another chapter: the text it had at the open is the one to tell that from)
-  const opening = stream.opening === reopening && reopening?.resident ? reopening : null;
-  const opened = opening?.typed.get(file)?.open, host = reopening;
-  if (typeof opened === 'string') texts.set(file, opened);
-  const early = typeof opened === 'string' ? opening.book?.sheets.handOver(file) : null;
+  const asides = handed ? opening.book?.sheets.handOver(file) : null;
   // (the chapter's own text is cut here: the engine takes the edit up when its turn comes)
-  const from = paper.before + 1, to = paper.afterFrom - 1, chapters = new Map([[file, { from, to, early, counts: paper.counts }]]);
-  const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from, to, work: engine.workDir, file, chapters, textOf: textsOf(paper.pdf) });
+  const from = paper.before + 1, to = paper.afterFrom - 1, chapters = new Map([[file, { from, to, asides, counts: paper.counts }]]);
+  const sheets = new EarlyBlocks({ engine, pdf: paper.pdf, from, to, work: engine.workDir, file, chapters, files, textOf: textsOf(paper.pdf) });
   const moved = movedChapter = new MovedChapter({ sheets, texts,
     publish: (made) => {
       if (movedChapter !== moved) return;
@@ -881,7 +891,7 @@ function chapterMoved(was, paper) {
       host?.show(made);
     } });
   const place = stream.reader ?? engine.reader;
-  moved.typed(file, now);
+  for (const [own, now] of typed) moved.typed(own, now);
   if (place) void moved.lead(place.file, place.offset).catch(() => { /* the keystroke makes its own way */ });
   if (!stream.scheduled && !engine.updating) moved.settle();
 }
