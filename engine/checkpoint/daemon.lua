@@ -243,8 +243,11 @@ local function gc_limit_kb(allowances)
   return math.max(live, gc_base_kb) + allowances * allowance
 end
 
-local function gc_collect(passes)
-  for _ = 1, passes do collectgarbage('collect') end
+-- One cycle. A second one right after it frees only what a finalizer kept
+-- (1 MB of the 970 MB a Japanese book's preamble leaves) and walks the whole
+-- heap again for it: 0.26 s before the first word of a chapter can be set.
+local function gc_collect()
+  collectgarbage('collect')
   TDOM_GC_FLOOR = collectgarbage('count') -- this lineage's measured live heap
 end
 
@@ -2034,7 +2037,7 @@ end
 local function checkpoint_gc(initial, interactive, elapsed_s)
   if os.getenv('TDOM_NO_CKPT_GC') then return end
   if initial or not TDOM_GC_FLOOR then
-    gc_collect(2)
+    gc_collect()
     return
   end
   local background = not interactive
@@ -2047,7 +2050,7 @@ local function checkpoint_gc(initial, interactive, elapsed_s)
     gc_collect_background()
     return
   end
-  gc_collect(1)
+  gc_collect()
 end
 
 function tdom_seed()

@@ -228,4 +228,13 @@ test('real compile, LuaTeX load, prebuilt install and missing-flush cache repair
   fs.rmSync(path.dirname(bad), { recursive: true });
   await ensureShim(dir, options);
   assert.equal(fs.readFileSync(installed + '.sha256', 'utf8').trim(), hash);
+  // The next root of this process takes it as it lies: it was checked, and is the same.
+  let probes = 0;
+  const counted = { ...options, exec: (cmd, ...args) => { if (cmd === 'lualatex') probes++; return run(cmd, ...args); } };
+  assert.equal(await ensureShim(dir, counted), installed);
+  assert.equal(probes, 0, 'not loaded a second time only to be checked');
+  fs.copyFileSync(installed, path.join(dir, 'other.so'));
+  fs.renameSync(path.join(dir, 'other.so'), installed);
+  await ensureShim(dir, counted);
+  assert.equal(probes, 1, 'another file in its place is checked');
 });

@@ -10,6 +10,8 @@ const execFileP = promisify(execFile);
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLT_SDKS = '/Library/Developer/CommandLineTools/SDKs';
 const pendingBoots = new Map();
+// the libraries this process has loaded in LuaTeX, as they lay on the disk
+const CHECKED = new Map();
 
 export class ShimUnavailableError extends Error {
   constructor(ctx) {
@@ -179,9 +181,31 @@ function publish(ctx, pending, so) {
   ctx.fs.writeFileSync(`${so}.sha256`, ctx.sourceHash + '\n');
 }
 
+// What says that a library is still the one that was checked.
+function identity(ctx, so) {
+  try {
+    const { ino, size, mtimeMs } = ctx.fs.statSync(so);
+    return [ctx.sourceHash, ctx.env.PATH, ino, size, mtimeMs].join(' ');
+  } catch { return null; }
+}
+
 async function obtainShim(workDir, options) {
   const ctx = context(options);
   const so = path.join(workDir, 'tdomfork.so');
+  // A root boots at every open and every move between chapters, and each used
+  // to wait for the same library to be loaded once more in a LuaTeX of its
+  // own (0.2 s, twice that on a busy machine).
+  const checked = options.checked ?? CHECKED;
+  const known = checked.get(so);
+  if (known && known === identity(ctx, so)) return so;
+  checked.delete(so);
+  await obtain(ctx, so);
+  const now = identity(ctx, so);
+  if (now) checked.set(so, now);
+  return so;
+}
+
+async function obtain(ctx, so) {
   const prebuilt = path.join(ctx.sourceDir, 'prebuilt', `tdomfork-${ctx.platform}-${ctx.arch}.so`);
   const pending = `${so}.tmp-${process.pid}-${randomUUID()}`;
   try {

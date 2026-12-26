@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { CheckpointEngine } from './engine/checkpoint/engine-v3.js';
+import { ensureShim } from './engine/checkpoint/forkshim.js';
 import { scoreReverseText } from './engine/checkpoint/jump-sync.js';
 import { readRehearsalTimes, writeRehearsalTimes } from './engine/checkpoint/rehearsal-times.js';
 import { documentBounds, segmentBody } from './engine/segmenter.js';
@@ -5037,6 +5038,9 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[tdom] Fermion TeX Engine (${backend}) listening on http://127.0.0.1:${PORT}`);
+  // The first document waits for this library to be checked: checked now, it
+  // is ready by then. What goes wrong here is told by the open that needs it.
+  void ensureShim(engine.workDir).catch(() => {});
 });
 
 // Shutdown: close the engine (kills the resident tree, canonical children,
