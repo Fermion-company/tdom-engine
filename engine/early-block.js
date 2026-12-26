@@ -210,14 +210,64 @@ const lastInk = (p, from, to, foot = p.h) => {
 };
 
 // Whether all of a block that a sheet has room for stands on it at (dx, dy).
+// Whether row y is blank between two columns but for what runs down past it: the
+// line a box has at its side, the ground it stands on. Longer than a line of
+// text is high, of one colour.
+const RUN = 22 * SCALE;
+function clearRow(p, y, from, to) {
+  if (blankRow(p, y, from, to)) return true;
+  if (y < 0 || y >= p.h) return true;
+  const like = (i, j) => [0, 1, 2].every((k) => Math.abs(p.px[i + k] - p.px[j + k]) <= 8);
+  for (let x = Math.max(0, from); x < Math.min(p.w, to); x++) {
+    const i = (y * p.w + x) * 3;
+    if (p.px[i] >= 250 && p.px[i + 1] >= 250 && p.px[i + 2] >= 250) continue;
+    let top = y, foot = y + 1;
+    while (top > 0 && foot - top < RUN && like(i, ((top - 1) * p.w + x) * 3)) top--;
+    while (foot < p.h && foot - top < RUN && like(i, (foot * p.w + x) * 3)) foot++;
+    if (foot - top < RUN) return false;
+  }
+  return true;
+}
+
 function standsOn({ was, page, dx, dy, geo }) {
   const H = lastInk(was.pic, 0, was.pic.w), cols = inkColumns(was.pic, 0, H), column = columnFoot(geo);
   if (!cols) return false;
   const [from, to] = cols, above = Math.round((column - geo.textheight - dy) * SCALE);
   let top = Math.max(0, above), foot = Math.min(H, Math.round((column + 4 - dy) * SCALE));
-  if (above > 0) while (top < H && !blankRow(was.pic, top, from, to)) top++;
-  if (foot < H) while (foot > top && !blankRow(was.pic, foot - 1, from, to)) foot--;
+  if (above > 0) while (top < H && !clearRow(was.pic, top, from, to)) top++;
+  if (foot < H) while (foot > top && !clearRow(was.pic, foot - 1, from, to)) foot--;
   return top < foot && inkUntil(was.pic, page, { top, foot, from, to, dx: Math.round(dx * SCALE), dy: Math.round(dy * SCALE) }) >= foot;
+}
+
+// Room for what stands above a block's own top.
+const UNDER = '\\hbox{}\\nobreak\\vskip\\paperheight ';
+
+// How far the lines of one block stand from where they do set by themselves.
+const APART = 36;
+
+// Whether `place` has the part of a block that breaks across two sheets which
+// `first`, the place of most of it, has no room for, and the line typed in
+// stands there with the whole of the line above it or below it. (The items of
+// a list are further apart on the first sheet: not all of it is at one distance.)
+function standsBeside({ was, now, page, place: { sheet, dx, dy }, first, geo }) {
+  const H = lastInk(was.pic, 0, was.pic.w), cols = inkColumns(was.pic, 0, H), rows = changedRows(was.pic, now.pic);
+  if (!cols || !rows) return false;
+  const at = rows.top / SCALE + first.dy, column = columnFoot(geo);
+  if (!(sheet === first.sheet - 1 && at < column - geo.textheight + APART) && !(sheet === first.sheet + 1 && at > column - APART)) return false;
+  const [from, to] = cols, lines = [];
+  for (let y = 0; y < H; y++) {
+    if (clearRow(was.pic, y, from, to)) continue;
+    const top = y;
+    while (y < H && !clearRow(was.pic, y, from, to)) y++;
+    if (y - top > 4 * SCALE) lines.push([top, y]);
+  }
+  const k = lines.findIndex(([, foot]) => foot > rows.top);
+  const there = (a, b) => a && b && inkUntil(was.pic, page, { top: a[0], foot: b[1], from, to, dx: Math.round(dx * SCALE), dy: Math.round(dy * SCALE) }) >= b[1];
+  if (k < 0) return false;
+  if (there(lines[k - 1], lines[k]) || there(lines[k], lines[k + 1])) return true;
+  // (or it is the one line the sheet before has at its foot)
+  return sheet < first.sheet && there(lines[k], lines[k]) &&
+    clearRows(page, Math.round(dy * SCALE) + lines[k][1], Math.round(column * SCALE), from + Math.round(dx * SCALE), to + Math.round(dx * SCALE));
 }
 
 /** The band of a page `now` takes in place of `was`, in points of the page:
@@ -235,19 +285,23 @@ export function bandOf({ was, now, page, dx, dy, geo }) {
   const from = Math.min(...all.map((c) => c[0])), to = Math.max(...all.map((c) => c[1]));
   // whole lines: from the blank row above the first change to the one below the last
   let top = rows.top;
-  while (top > 0 && !(blankRow(was.pic, top - 1, from, to) && blankRow(now.pic, top - 1, from, to)) &&
+  while (top > 0 && !(clearRow(was.pic, top - 1, from, to) && clearRow(now.pic, top - 1, from, to)) &&
       rows.top - top < 20 * SCALE) top--;
   if (inkUntil(was.pic, page, { top, foot: rows.top, from, to, dx: px, dy: py }) < rows.top) top = rows.top;
   let foot = delta ? wasFoot : Math.min(rows.foot, wasFoot);
-  if (!delta) while (foot < wasFoot && !(blankRow(was.pic, foot, from, to) && blankRow(now.pic, foot, from, to))) foot++;
+  if (!delta) while (foot < wasFoot && !(clearRow(was.pic, foot, from, to) && clearRow(now.pic, foot, from, to))) foot++;
   const until = inkUntil(was.pic, page, { top, foot, from, to, dx: px, dy: py });
   let left = foot;
   if (until < foot) {
     // the rest of the block is on the next sheet: nothing stands below the last line here
     left = until;
-    while (left > top && !blankRow(was.pic, left - 1, from, to)) left--;
-    const end = Math.min(page.h, Math.round(columnFoot(geo) * SCALE));
-    if (left <= rows.top || !blankRows(page, left + py, end, from + px, to + px)) return null;
+    const end = Math.min(page.h, Math.round(columnFoot(geo) * SCALE)), bare = (y) => clearRows(page, y + py, end, from + px, to + px);
+    // (the line at a box's side ends with the last line there, a little above its foot)
+    let line = until;
+    while (line < foot && !clearRow(was.pic, line, from, to)) line++;
+    const whole = line - until <= 3 * SCALE && bare(until + 2);
+    while (!whole && left > top && !clearRow(was.pic, left - 1, from, to)) left--;
+    if (left <= rows.top || !whole && !bare(left)) return null;
   }
   return band({ now, page, dx, dy, geo, from, to, delta, top: dy + top / SCALE, end: dy + left / SCALE,
     foot: dy + (delta ? nowFoot : foot) / SCALE });
@@ -479,8 +533,8 @@ function band({ now, page, dx, dy, geo, from, to, delta, top: y, end, foot }) {
     image: { svg: now.svg, x: dx, y: dy, width: now.width, height: now.drawn } };
 }
 
-function blankRows(p, top, foot, from, to) {
-  for (let y = Math.max(0, top); y < foot; y++) if (!blankRow(p, y, from, to)) return false;
+function clearRows(p, top, foot, from, to) {
+  for (let y = Math.max(0, top); y < foot; y++) if (!clearRow(p, y, from, to)) return false;
   return true;
 }
 
@@ -709,7 +763,9 @@ export class EarlyBlocks {
     let last = null;
     const made = await this.placed(at, file, current, (reason) => { last = reason; return not(reason); });
     if (made?.over) return await this.framed(at, file, current) ?? made;
-    if (made || last === 'twice' || this.closed || !current()) return made;
+    if (made || this.closed || !current()) return made;
+    // (the blocks beside it tell the one from the other)
+    if (last === 'twice') return await this.framed(at, file, current) ?? not(last);
     if (!await this.newer(file)) return not(last);
     // (`before`, `after`: the block could not be set, which may do in a moment)
     // (the block beside it was changed as well: with those beyond)
@@ -732,14 +788,30 @@ export class EarlyBlocks {
     let found = null;
     const places = this.places(was, pages), [first] = places;
     // (the lines of one block, stretched apart)
-    const beside = (place) => place.sheet === first.sheet && Math.abs(place.dy - first.dy) < 36;
-    for (const place of places) {
+    const beside = (place) => place.sheet === first.sheet && Math.abs(place.dy - first.dy) < APART;
+    // (when none of the block's places has the line typed in: that of the lines around it)
+    const near = () => {
+      const rows = first && changedRows(was.pic, now.pic);
+      if (!rows) return [];
+      const y = rows.top / SCALE, within = (top, foot) => was.words.filter((w) => w.b > top && w.y < foot);
+      const by = (words, least, sheets) => sheets.flatMap((k) => placesOf(words, pages[first.sheet + k - this.from] ?? []).slice(0, 1)
+        .filter((place) => place.votes >= least).map((place) => ({ sheet: first.sheet + k, ...place, near: true })));
+      const lines = within(y - 14, y + 30), line = within(y + 4, y + 8), found = by(lines, Math.max(3, lines.length / 3), [0, -1, 1]);
+      // (one line may be a word or two)
+      if (!found.some((place) => place.sheet < first.sheet) && line.reduce((n, w) => n + w.text.length, 0) >= 6) {
+        found.push(...by(line, Math.max(1, line.length * 0.6), [-1]));
+      }
+      return found.sort((a, b) => b.votes - a.votes);
+    };
+    const all = places.slice();
+    for (const place of all) {
       const { sheet, dx, dy, votes } = place;
       if (found && votes < found.votes) break;
       const page = await this.page(sheet);
       if (this.closed || !current()) return not('superseded');
       // (a short last line stands under many a paragraph)
-      const row = page && (votes === first.votes || beside(place) || standsOn({ was, page, dx, dy, geo })) && bandOf({ was, now, page, dx, dy, geo });
+      const row = page && (!place.near && votes === first.votes || beside(place) || standsOn({ was, page, dx, dy, geo }) || standsBeside({ was, now, page, place, first, geo })) && bandOf({ was, now, page, dx, dy, geo });
+      if (!row && !found && place === places.at(-1)) all.push(...near());
       if (!row) continue;
       // (the same block twice in the chapter: which one was typed in is not known)
       if (found) return not('twice');
@@ -747,6 +819,8 @@ export class EarlyBlocks {
       found = { votes, page: sheet, rows: [].concat(row), size: { w: page.w / SCALE, h: page.h / SCALE },
         over: row.foot < dy + typedIn(was, now) };
     }
+    // (a table's caption may stand higher than the box it is in: what is above that is cut off)
+    if (!found && !under && [was, now].some(({ pic }) => !blankRow(pic, 0))) return this.placedAs(at, file, current, not, UNDER);
     return found ?? not('ink');
   }
 

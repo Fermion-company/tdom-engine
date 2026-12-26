@@ -11,6 +11,7 @@ import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { ChapterFiles } from '../engine/chapter-files.js';
 import { aroundText, EarlyBlocks, likelyPage, MovedChapter, sheetPicture, sincePaper, touched } from '../engine/early-block.js';
 import { inkUntil, pageWords } from '../engine/early-ink.js';
+import { boxesOf } from '../engine/pdf-boxes.js';
 import { texReady } from './helpers/paper-compare.js';
 
 const needsTeX = { skip: !texReady && 'lualatex not installed' };
@@ -94,6 +95,7 @@ test('the same text set twice at the same time is there both times', needsTeX, a
 
 test('nothing is shown where the sheet has other ink, or the same paragraph twice', needsTeX, async () => {
   await withChapter(async ({ patch, type, why }) => {
+    // (with a heading of an unknown number beside it, those tell nothing)
     assert.equal(await patch(type(again.slice(0, 20), 'xx')), null);
     assert.equal(why(), 'twice');
     // (set by itself a heading counts from one: the Build's has another number)
@@ -135,6 +137,38 @@ test('a paragraph saved after the Build that breaks across two sheets is placed 
     assert.ok(row.y < top + 3 && row.y > top - 14, `from the first line of the sheet (${row.y}, ${top})`);
     assert.ok(row.y + row.height <= next.y + 3 && row.y + row.height > next.y - 14, `to the paragraph after it (${row.y + row.height}, ${next.y})`);
   }, { text, saved: 60 });
+});
+
+test('a list that breaks across two sheets is shown on the first as well, its items stretched apart there', needsTeX, async () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-list-')));
+  const words = (n) => Array.from({ length: 34 }, (_, i) => NOUNS[(i * 7 + n * 3 + i * i * n) % NOUNS.length]).join(' ');
+  const items = Array.from({ length: 9 }, (_, i) => `\\item I${i + 1} stands here ${words(i + 1)}.`).join('\n');
+  const text = `\\documentclass{article}\n\\flushbottom\n\\begin{document}\n${chapter('L', 14)}\n\\vspace{30pt}\n\\begin{itemize}\\interlinepenalty10000 \\itemsep=4pt plus 30pt\n${items}\n\\end{itemize}\n\\clearpage\n${chapter('M', 4)}\\end{document}\n`;
+  const file = path.join(dir, 'main.tex'), out = path.join(dir, 'main.pdf');
+  let engine, early;
+  try {
+    writeFileSync(file, text);
+    execFileSync('lualatex', ['-interaction=batchmode', 'main.tex'], { cwd: dir, stdio: 'ignore' });
+    const pages = pageWords(execFileSync('pdftotext', ['-bbox', out, '-'], { encoding: 'utf8' }));
+    const at = (n) => { const k = pages.findIndex((page) => page.some((w) => w.text === `I${n}`)); return { sheet: k + 1, ...pages[k].find((w) => w.text === `I${n}`) }; };
+    const all = Array.from({ length: 9 }, (_, i) => at(i + 1)), first = all.filter((x) => x.sheet === all[0].sheet);
+    assert.ok(first.length >= 2 && first.length < 5, `most of it is on the second sheet (${first.length} on the first)`);
+    assert.ok(first[1].y - first[0].y > all[8].y - all[7].y + 3, `and the first is stretched (${all.map((x) => `${x.sheet}:${Math.round(x.y)}`).join(' ')})`);
+    engine = new CheckpointEngine({ workDir: path.join(dir, 'work'), docDir: dir });
+    engine.canonical.schedule = () => {};
+    early = new EarlyBlocks({ engine, pdf: out, from: 1, to: pages.length, work: engine.workDir });
+    await engine.open(text, 'main.tex');
+    for (const [i, item] of all.entries()) {
+      let why = null;
+      const made = await early.patchFor(file, text, text.replace(`I${i + 1} stands`, `I${i + 1} xi stands`), { why: (r) => { why = r; } });
+      assert.equal(made?.page, item.sheet, `item ${i + 1}: ${why}`);
+      hasLine(made.rows[0], item);
+    }
+  } finally {
+    early?.close();
+    await engine?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a line typed past the foot of a sheet is shown at the head of the next', needsTeX, async () => {
@@ -371,6 +405,8 @@ F1 begins here with a note\footnote{The first note.} and goes on for a while so 
 
 F2 begins here with a note\footnote{The second note.} and goes on for a while so that the line is broken once more, as lines are.
 
+F6 is a paragraph of its own with a note\footnote{The third note.} in it, and no heading over it.
+
 F3 stands before a sum.
 \begin{equation}a+b=c\end{equation}
 
@@ -397,7 +433,7 @@ F5 stands before two more.
   try {
     await engine.open(text, 'main.tex');
     const told = early({ file, counters: [['section', 2], ['footnote', 1], ['equation', 1]] }), untold = early(null);
-    for (const after of ['Rivers', 'F2 begins', 'F3 stands', 'F4 is', 'F5 stands']) {
+    for (const after of ['Rivers', 'F2 begins', 'F6 is', 'F3 stands', 'F4 is', 'F5 stands']) {
       let why = null;
       const made = await told.of(file, noted).patchFor(file, noted, type(after), { why: (r) => { why = r; } });
       assert.equal(made?.page, 2, `${after}: ${why}`);
@@ -412,4 +448,113 @@ F5 stands before two more.
     await engine.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// The chapter `own` of a Build that has `before` in front of it, its engine
+// opened on another: `patch(after, add)` types `add` behind `after`.
+async function chapterOf({ preamble, before = 'Before it.', own, counters = [] }, run) {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-c-')));
+  const book = (body) => `\\documentclass{article}\n${preamble}\n\\begin{document}\n${body}\n\\end{document}\n`;
+  writeFileSync(path.join(dir, 'book.tex'), book(`${before}\n\\clearpage\n${own}`));
+  for (let k = 0; k < 2; k++) execFileSync('lualatex', ['-interaction=batchmode', 'book.tex'], { cwd: dir, stdio: 'ignore' });
+  const pdf = path.join(dir, 'book.pdf'), file = path.join(dir, 'own.tex'), text = book(chapter('Z', 2));
+  // (hyperref's empty fields: tests/pdf-boxes.test.js)
+  const pages = pageWords(await boxesOf(async (args) => execFileSync('pdftotext', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }), pdf));
+  writeFileSync(path.join(dir, 'main.tex'), text);
+  // (a box that breaks is set by the real output routine)
+  const real = process.env.TDOM_ISO_REAL_FORK;
+  process.env.TDOM_ISO_REAL_FORK = '1';
+  const engine = new CheckpointEngine({ workDir: path.join(dir, 'work'), docDir: dir });
+  if (real === undefined) delete process.env.TDOM_ISO_REAL_FORK;
+  else process.env.TDOM_ISO_REAL_FORK = real;
+  engine.canonical.schedule = () => {};
+  const early = new EarlyBlocks({ engine, pdf, from: 1, to: 1, work: engine.workDir,
+    chapters: new Map([[file, { from: 2, to: pages.length, counts: { file, counters } }]]) });
+  try {
+    await engine.open(text, 'main.tex');
+    let why = null;
+    await run({ pages, why: () => why,
+      sheetOf: (word) => pages.findIndex((page) => page.some((w) => w.text === word)) + 1,
+      patch: (after, add = ' xi') => {
+        assert.equal(own.split(after).length, 2, `${after} is there once`);
+        return early.of(file, own).patchFor(file, own, own.replace(after, `${after}${add}`), { why: (r) => { why = r; } });
+      } });
+  } finally {
+    early.close();
+    await engine.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const line = (page, word) => page.find((w) => w.text === word);
+
+test('what a block names of the book has the numbers the Build gave it', needsTeX, async () => {
+  await chapterOf({
+    preamble: String.raw`\usepackage{hyperref}
+\newenvironment{sheet}[1]{\begin{center}\refstepcounter{table}Table \thetable: #1\par}{\end{center}}`,
+    before: String.raw`\section{One}\section{Two}\label{far}\begin{sheet}{First}\end{sheet}`,
+    own: String.raw`N1 names section~\ref{far} on page~\pageref{far} of this book and the work~\cite{ho} in one line.
+
+N2 stands between them.
+
+\begin{sheet}{N3 is the title of a table}\label{tab:own}a b c\end{sheet}
+
+\begin{thebibliography}{9}\bibitem{no} One. \bibitem{ho} Another.\end{thebibliography}`,
+  }, async ({ patch, why }) => {
+    for (const after of ['N1 names', 'N3 is']) assert.equal((await patch(after))?.page, 2, `${after}: ${why()}`);
+  });
+});
+
+test('the same paragraph twice is told by those beside it', needsTeX, async () => {
+  const own = `W1 is over the first.\n\n${again}\n\nW2 is under it.\n\n${NOUNS.join(' ')}\n\nW3 is over the second.\n\n${again}\n\nW4 is under that.\n`;
+  await chapterOf({ preamble: '', own }, async ({ patch, why, pages }) => {
+    for (const [over, nth] of [['W1 is over the first.', 0], ['W3 is over the second.', 1]]) {
+      const made = await patch(`${over}\n\nExactly the`);
+      assert.equal(made?.page, 2, `${over} ${why()}`);
+      hasLine(made.rows[0], pages[1].filter((w) => w.text === 'Exactly')[nth]);
+    }
+  });
+});
+
+test('a block longer than a page is set in one piece, a box in it that may break as well', needsTeX, async () => {
+  const items = (tag, n) => Array.from({ length: n }, (_, i) => `\\item ${tag}${i + 1} is said here of the ${NOUNS[(i * 7) % NOUNS.length]} ${i}.`).join('\n');
+  await chapterOf({
+    preamble: '\\usepackage[most]{tcolorbox}\\newtcolorbox{side}{breakable,enhanced,frame hidden,colback=white,boxrule=0pt,borderline west={1pt}{0pt}{blue}}',
+    own: `\\begin{itemize}\n${items('P', 50)}\n\\end{itemize}\n\n\\begin{itemize}\n${items('Q', 20)}\n\\begin{side}Q0 is in a box.\\end{side}\n${items('R', 30)}\n\\end{itemize}\n`,
+  }, async ({ patch, why, pages, sheetOf }) => {
+    assert.ok(pages.length >= 4);
+    for (const word of ['P2', 'P48', 'Q3', 'Q0', 'R28']) {
+      const made = await patch(`${word} is`);
+      assert.equal(made?.page, sheetOf(word), `${word}: ${why()}`);
+      hasLine(made.rows[0], line(pages[made.page - 1], word));
+    }
+  });
+});
+
+test('a box with a line at its side is shown on both sheets it breaks across', needsTeX, async () => {
+  const words = Array.from({ length: 160 }, (_, i) => `${NOUNS[(i * 7 + i * i) % NOUNS.length]}${i % 20 === 10 ? ` S${(i - 10) / 20 + 1} so` : ''}`).join(' ');
+  await chapterOf({
+    preamble: '\\usepackage[most]{tcolorbox}\\newtcolorbox{side}{breakable,enhanced,frame hidden,colback=white,boxrule=0pt,borderline west={1pt}{0pt}{blue}}',
+    own: `\\vspace*{470pt}\nBefore the box.\n\n\\begin{side}${words}\\end{side}\n\nAfter it.\n`,
+  }, async ({ patch, why, sheetOf }) => {
+    const all = Array.from({ length: 8 }, (_, i) => `S${i + 1}`);
+    assert.deepEqual([...new Set(all.map(sheetOf))], [2, 3], 'it breaks');
+    for (const word of all) {
+      const made = await patch(`${word} so`);
+      assert.equal(made?.page, sheetOf(word), `${word}: ${why()}`);
+    }
+  });
+});
+
+test('the one line a sheet has of a block, and what stands above a block\'s own top', needsTeX, async () => {
+  await chapterOf({
+    preamble: '\\usepackage{listings}\\lstset{basicstyle=\\ttfamily}\\clubpenalty=0 \\widowpenalty=0 ',
+    own: `\\vspace*{480pt}\nBefore it.\n\nL1 is the only line of it on this sheet:\\\\\n\\begin{minipage}{\\linewidth}\\begin{lstlisting}\n${Array.from({ length: 14 }, (_, i) => `row ${i} of it`).join('\n')}\n\\end{lstlisting}\\end{minipage}\n\nBetween them.\\vskip 320pt\n\n\\noindent\\smash{\\raise 300pt\\hbox{H1 stands high up}}low down.\n\nAnd after it.\n`,
+  }, async ({ patch, why, sheetOf, pages }) => {
+    assert.deepEqual(['L1', 'H1'].map(sheetOf), [2, 3]);
+    for (const [word, after] of [['L1', 'L1 is'], ['H1', 'H1 stands']]) {
+      const made = await patch(after);
+      assert.equal(made?.page, sheetOf(word), `${word}: ${why()}`);
+      hasLine(made.rows[0], line(pages[made.page - 1], word));
+    }
+  });
 });
