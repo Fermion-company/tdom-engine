@@ -7,7 +7,7 @@ import { runColdIsoCompile, runForkIsoCompile } from './iso-runner.js';
 
 export async function isoCompile(
   engine,
-  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false, wholeStrut = false }
+  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false, wholeStrut = false, unbroken = false }
 ) {
   // doomed-compile memo: the rescue key carries every input the compile
   // depends on, so a failure repeats deterministically — rethrow instead
@@ -39,6 +39,7 @@ export async function isoCompile(
       defsPrelude: (engine.defsPatch?.touches(block.text) ? engine.defsPatch.prelude : '') +
         (block.importDir ? importPathTeX(block.importDir) : ''),
       wholeStrut,
+      unbroken,
     });
   // a preview (noCold) never pays a cold compile: no fork runner now, none
   if (noCold && !ck0) return null;

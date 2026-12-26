@@ -601,6 +601,7 @@ export function buildIsoCompileSource({
   short = null,
   runner = ck0 ? 'fork-absorb' : 'cold',
   defsPrelude = '',
+  unbroken = false,
 }) {
   const L = [];
   if (runner === 'cold') {
@@ -1028,13 +1029,13 @@ export function buildIsoCompileSource({
     L.push('\\output={\\global\\setbox\\TDOMisoabsorbbox=\\box255\\relax' +
       '\\directlua{tdom_iso_absorb(\\number\\TDOMisoabsorbbox)}}');
     // The absorb regime is the dormant page: nothing may break a page on
-    // its own. A fork child inherits \\vsize=\\maxdimen from checkpoint 0,
-    // but the cold program ran with the class's real \\vsize, so a block
+    // its own. The cold program runs with the class's real \\vsize, and a
+    // fork child was given it above to empty the page it inherited, so a block
     // taller than the page (a long paragraph followed by a list) fired the
     // routine at the same place until the runaway cap discarded it. A first
     // rescue that fails leaves a block with no layout, and the engine then
     // holds every provisional page of the document.
-    if (runner === 'cold') L.push('\\vsize=\\maxdimen');
+    L.push('\\vsize=\\maxdimen');
   }
   // material taller than the page inside an output-hijack env (multicols'
   // own routine) ships REAL pages — count them so the harvest knows the
@@ -1042,6 +1043,9 @@ export function buildIsoCompileSource({
   // the cold program has the preamble only, not the driver's shims
   if (runner === 'cold') L.push('\\makeatletter', ...PAGE_STYLE_EVENT_SHIMS, ...MARK_EVENT_SHIMS, '\\makeatother');
   L.push('\\AddToHook{shipout/before}{\\directlua{tdom_iso_ship(\\ifdefined\\ShipoutBox\\number\\ShipoutBox\\else nil\\fi)}}');
+  // a block wanted in one piece (engine-v3.js setApart), its boxes that may
+  // break as well: no page of the run is full
+  if (unbroken && realOutput) L.push('\\makeatletter\\global\\@colht=12000pt\\global\\@colroom=\\@colht\\global\\vsize=\\@colht\\makeatother');
   // the \\@colroom and \\vsize of a page a longtable left short
   // (iso-context.js short): before the page's first box, which sets
   // \\pagegoal from \\vsize

@@ -974,7 +974,7 @@ export class CheckpointEngine {
    * beside whatever walk runs (../early-block.js): a compile as a rescue's is,
    * of which the engine keeps nothing. Null when it cannot be made so. */
   setApart(idx, text, timeout) {
-    // (at the head of a page of its own: a box that may break stays whole)
+    // (at the head of a page of its own, which has room for all of it: a box that may break stays whole)
     const block = { ...this.blocks[idx], id: `apart-${this.nApart = (this.nApart ?? 0) + 1}`, text, galley: null,
       pageOffset: 0, pageRooms: null, pageShort: null, pageTop: false };
     const aside = Object.create(this, Object.fromEntries(Object.entries({
@@ -989,6 +989,7 @@ export class CheckpointEngine {
       awaitRender: (key, most) => this.#await(key, Math.min(most, timeout)),
       isoCompileCold: () => Promise.resolve(null),
       noCold: true,
+      unbroken: true,
     });
   }
 
