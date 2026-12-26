@@ -74,9 +74,10 @@ async function until(check, what, ms = 60_000) {
   }
 }
 
-for (const typedFirst of [true, false]) test(`typed words stand on the Build's sheet while a book goes to another chapter than it opened with, ${typedFirst ? 'typed while it opens' : 'typed once it is open'}`, { skip: !texReady && 'lualatex not installed', timeout: 240_000 }, async (t) => {
+// The book built, and being opened with its first chapter as the app does it.
+async function openBook(t, readerAt, paragraphs = 9) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'tdom-early-open-')));
-  const text = { one: chapter('B', 9), two: chapter('C', 9), three: chapter('D', 3) };
+  const text = { one: chapter('B', paragraphs), two: chapter('C', 9), three: chapter('D', 3) };
   const file = (name) => path.join(dir, `${name}.tex`);
   writeFileSync(file('main'), book);
   for (const name of Object.keys(text)) writeFileSync(file(name), text[name]);
@@ -100,7 +101,7 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
   const stream = '01234567-89ab-cdef-0123-456789abcdef';
   const overlays = [{ filePath: file('two'), text: '' }, { filePath: file('three'), text: '' }];
   const opened = post('/open', { text: book, filePath: file('main'), projectRoot: dir, overlays, compactResponse: true,
-    reopen: stream, reopenState: 2, book: { ...outer(0), chapters }, reader: { filePath: file('one'), offset: text.one.indexOf('B9 begins') } });
+    reopen: stream, reopenState: 2, book: { ...outer(0), chapters }, reader: { filePath: file('one'), offset: text.one.indexOf(readerAt) } });
   const type = (name, after, add) => {
     const i = text[name].indexOf(after) + after.length;
     return text[name].slice(0, i) + add + text[name].slice(i);
@@ -114,6 +115,13 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
       await delay(50);
     }
   };
+  const says = (from) => () => JSON.stringify(events.slice(from).map((e) => [e.kind, e.surface?.seq, e.surface?.pending, e.page ?? e.surface?.patch?.page, e.rows?.length]));
+  const on = (at, from) => until(() => events.slice(from).find((e) => e.kind === 'chapter-patch' && e.page === at && e.rows.length), says(from));
+  return { base, output, events, post, surfaces, stream, opened, type, reopen, text, file, outer, sheetOf, says, on };
+}
+
+for (const typedFirst of [true, false]) test(`typed words stand on the Build's sheet while a book goes to another chapter than it opened with, ${typedFirst ? 'typed while it opens' : 'typed once it is open'}`, { skip: !texReady && 'lualatex not installed', timeout: 240_000 }, async (t) => {
+  const { base, output, events, post, surfaces, stream, opened, type, reopen, file, outer, sheetOf, says, on } = await openBook(t, 'B9 begins');
   // it is typed in the second chapter: the engine is opening with the first
   const typed = type('two', 'C4 begins', ' xi');
   assert.deepEqual(await reopen(0), { ready: true });
@@ -132,14 +140,12 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
   let seq = 1;
   if (!typedFirst) await post('/edit', { stream: editStream, seq: ++seq, edits: [{ file: file('two'), full: typed }] });
 
-  const at = sheetOf('C4'), says = (from) => () => JSON.stringify(events.slice(from).map((e) => [e.kind, e.surface?.seq, e.surface?.pending, e.page ?? e.surface?.patch?.page, e.rows?.length]));
-  const on = (from) => until(() => events.slice(from).find((e) => e.kind === 'chapter-patch' && e.page === at && e.rows.length), says(from));
-  const patch = await on(0);
+  const at = sheetOf('C4'), patch = await on(at, 0);
   assert.match(patch.rows[0].image.svg, /<svg/);
   // one more word, before the chapter's own pages are there
   const seen = events.length;
   await post('/edit', { stream: editStream, seq: ++seq, edits: [{ file: file('two'), full: typed.replace('begins xi', 'begins xi xi') }] });
-  await on(seen);
+  await on(at, seen);
   await until(() => {
     const shown = surfaces((s) => s.patch?.page === at && s.patch.rows.length);
     return shown.length >= 2 && shown.at(-1).seq > shown[0].seq;
@@ -149,4 +155,24 @@ for (const typedFirst of [true, false]) test(`typed words stand on the Build's s
   await until(() => events.some((e) => e.kind === 'reopen-end' && !e.waiting), says(0));
   const doc = await fetch(`${base}/doc`).then((r) => r.json());
   assert.ok(doc.mode === 'structured', `the chapter is served: ${JSON.stringify(doc).slice(0, 400)}`);
+});
+
+test('typed words stand on the Build\'s sheet when the book is open and its chapter is still being laid out', { skip: !texReady && 'lualatex not installed', timeout: 240_000 }, async (t) => {
+  const { base, output, events, post, surfaces, stream, opened, type, reopen, file, outer, sheetOf, says, on } = await openBook(t, 'B1 begins', 40);
+  assert.deepEqual(await reopen(0), { ready: true });
+  const { editStream } = await opened;
+  assert.ok(editStream, output());
+  await post('/outer', outer(0));
+  const doc = () => fetch(`${base}/doc`).then((r) => r.json());
+  assert.equal((await doc()).layoutUnfinished, true, 'the open is done with the first page');
+  const typed = type('one', 'B39 begins', ' xi'), at = sheetOf('B39');
+  await post('/edit', { stream: editStream, seq: 1, reader: { filePath: file('one'), offset: typed.indexOf(' xi') }, opening: { stream, seq: 0 },
+    edits: [{ file: file('one'), full: typed }] });
+  const patch = await on(at, 0);
+  assert.match(patch.rows[0].image.svg, /<svg/);
+  await until(() => surfaces((s) => s.patch?.page === at && s.patch.rows.length).length, () => `the app's own paper has them too: ${says(0)()}`, 20_000);
+  for (let left = 300; (await doc()).layoutUnfinished; left--) {
+    assert.ok(left, 'the chapter is laid out');
+    await delay(100);
+  }
 });

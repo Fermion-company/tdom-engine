@@ -845,20 +845,25 @@ function openingBook(spec, stand, file, dir) {
     .map((c) => [path.resolve(dir, c.chapter), { from: c.before + 1, to: c.afterFrom - 1, counts: countsOf(c, dir) }]));
   const pdf = path.resolve(spec.pdfPath);
   const files = bookFiles = new ChapterFiles({ docDir: dir, chapters: [...chapters.keys(), ...(typeof spec.chapter === 'string' ? [path.resolve(dir, spec.chapter)] : [])] });
-  return { stand, sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, files, counts: countsOf(spec, dir), textOf: textsOf(pdf) }) };
+  return { stand, chapter: typeof spec.chapter === 'string' ? path.resolve(dir, spec.chapter) : null,
+    sheets: new EarlyBlocks({ engine, pdf, from, to, work: engine.workDir, file, chapters, files, counts: countsOf(spec, dir), textOf: textsOf(pdf) }) };
 }
 // The same for a chapter Live moves to: the paper of the last Build is named
 // behind the edit that brings its text, and the viewer shows its sheets until
-// the chapter's pages are there.
+// the chapter's pages are there. And for the chapter the book opened with, as
+// long as it is being laid out: the open is done with its first page.
 let movedChapter = null;
 function chapterMoved(was, paper) {
-  if (paper && was?.key === paper.key) return;
+  const first = !!reopening?.book && !reopening.named && !!paper?.chapter && !!editStream && engine.layoutUnfinished &&
+    path.resolve(activeProject.sourceDir, paper.chapter) === reopening.book.chapter;
+  if (paper && reopening) reopening.named = true;
+  if (paper && was?.key === paper.key && !first) return;
   // (that chapter's own pages have been on screen: the host has no Build's PDF in front any more)
   if (movedChapter?.drawn && reopening) reopening.over = true;
   movedChapter?.close();
   movedChapter = null;
   const stream = editStream;
-  if (!paper?.chapter || !was?.chapter || was.chapter === paper.chapter || !stream) return;
+  if (!first && (!paper?.chapter || !was?.chapter || was.chapter === paper.chapter || !stream)) return;
   const texts = new Map([...stream.files].map(([file, text]) => [file, text.current()]));
   const file = path.resolve(activeProject.sourceDir, paper.chapter);
   if (!bookFiles?.chapters.includes(file)) bookFiles = new ChapterFiles({ docDir: activeProject.sourceDir, chapters: [file] });
@@ -893,7 +898,14 @@ function chapterMoved(was, paper) {
   const place = stream.reader ?? engine.reader;
   for (const [own, now] of typed) moved.typed(own, now);
   if (place) void moved.lead(place.file, place.offset).catch(() => { /* the keystroke makes its own way */ });
-  if (!stream.scheduled && !engine.updating) moved.settle();
+  if (first) {
+    const laid = setInterval(() => {
+      if (movedChapter === moved && !moved.closed && engine.layoutUnfinished) return;
+      clearInterval(laid);
+      if (movedChapter === moved) moved.settle();
+    }, 200);
+    laid.unref();
+  } else if (!stream.scheduled && !engine.updating) moved.settle();
 }
 // The edit the paper was named behind changed nothing (the host went to
 // another chapter and back before its turn): no revision is to come for it.
