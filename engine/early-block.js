@@ -16,7 +16,7 @@ import { execFile } from './proc.js';
 import { documentBounds, segmentBody } from './segmenter.js';
 import { documentBodyRange } from './checkpoint/subfile.js';
 import { trace } from './checkpoint/reopen-trace.js';
-import { countsBefore, numbered, theoremsOf } from './early-counts.js';
+import { countsBefore, countsOfLabels, namedIn, namesOf, numbered, theoremsOf } from './early-counts.js';
 import { textSplice } from './text-splice.js';
 import { boxesOf } from './pdf-boxes.js';
 import { blankRow, changedRows, decodePng, inkColumns, inkUntil, pageWords, placesOf } from './early-ink.js';
@@ -52,6 +52,22 @@ export async function sheetPicture(pdf, sheet) {
   forget.unref();
   return made;
 }
+// The names the last Build asked for defined (its .aux, and those that reads).
+let named = null;
+function buildNames(pdf) {
+  const read = async (file, depth) => {
+    const text = await readFile(file, 'utf8').catch(() => ''), out = [text];
+    if (depth < 2) for (const [, inner] of text.matchAll(/^\\@input\{([^{}]+\.aux)\}/gm)) out.push(await read(path.resolve(path.dirname(file), inner), depth + 1));
+    return out.join('\n');
+  };
+  const aux = pdf.replace(/\.pdf$/i, '.aux');
+  return stat(aux).then(({ mtimeMs, size }) => {
+    const key = `${mtimeMs} ${size} ${aux}`;
+    if (named?.key !== key) named = { key, names: read(aux, 0).then(namesOf) };
+    return named.names;
+  }).catch(() => namesOf(''));
+}
+
 const words = async (pdf, from, to, signal) => {
   const run = async (args) => (await execute('pdftotext', args, { maxBuffer: 64 * 1024 * 1024, timeout: SET_MS, signal })).stdout;
   return pageWords(await boxesOf(run, pdf, { range: ['-f', String(from), '-l', String(to)] }));
@@ -606,14 +622,15 @@ export class EarlyBlocks {
 
   // A text of `file` that prints numbers, behind what counts them: `above`, the
   // file's text up to there, as the Build read it.
-  numbered(file, above, ...texts) {
-    const real = path.resolve(file);
-    if (!this.countsFor(real)) return texts;
+  // (and what it names of the book as the Build had it).
+  async numbered(file, above, ...texts) {
+    const real = path.resolve(file), names = await buildNames(this.pdf);
     const source = this.engine.getSource();
     const theorems = this.theorems ??= theoremsOf(source.slice(0, documentBounds(source).preamble.end));
-    if (!texts.some((text) => numbered(text, theorems))) return texts;
-    const counted = countsBefore(this.files?.above(real, above) ?? above, this.counts.counters, theorems);
-    return texts.map((text) => counted + text);
+    const known = texts.some((text) => numbered(text, theorems)), labelled = known ? [] : countsOfLabels(texts[0], names);
+    const counted = this.countsFor(real) && (known || labelled.length)
+      ? countsBefore(this.files?.above(real, above) ?? above, this.counts.counters, theorems) : '';
+    return texts.map((text) => counted + countsBefore('', labelled, theorems) + namedIn(text, names) + text);
   }
 
   // The caret's block as the paper has it, before anything is typed there.
@@ -625,8 +642,8 @@ export class EarlyBlocks {
     if (!block || text.slice(block.start, block.end).trim() !== block.text.trim()) return;
     const built = await this.textOf(real);
     const since = typeof built === 'string' && built !== text ? sincePaper(engine, built, text, offset, offset) : null;
-    const [was, pages] = await Promise.all([this.set(idx, this.numbered(real, since?.above ?? text.slice(0, block.start),
-      since?.was ?? text.slice(block.start, block.end))[0], true), this.words()]);
+    const [was, pages] = await Promise.all([this.numbered(real, since?.above ?? text.slice(0, block.start),
+      since?.was ?? text.slice(block.start, block.end)).then(([one]) => this.set(idx, one, true)), this.words()]);
     const best = was && this.places(was, pages)[0];
     if (best && !this.closed) await this.page(best.sheet);
   }
@@ -707,8 +724,8 @@ export class EarlyBlocks {
     return this.placedAs({ idx: at.idx, ...at.headed }, file, current, not);
   }
 
-  async placedAs(at, file, current, not) {
-    const { geometry: geo } = this.engine, [before, after] = this.numbered(file, at.above, at.was, at.now);
+  async placedAs(at, file, current, not, under = '') {
+    const { geometry: geo } = this.engine, [before, after] = (await this.numbered(file, at.above, at.was, at.now)).map((text) => under + text);
     const [was, now, pages] = await Promise.all([this.set(at.idx, before, true), this.set(at.idx, after), this.words()]);
     if (this.closed || !current()) return not('superseded');
     if (!was || !now) return not(was ? 'after' : 'before');
@@ -737,7 +754,7 @@ export class EarlyBlocks {
   // the chapter opened with, and past the foot of a sheet.
   async framed({ around, now: source }, file, current) {
     if (!around || !this.countsFor(file) && COUNTED.test(around.now)) return null;
-    const [was, now] = await Promise.all(this.numbered(file, around.above, around.was, around.now).map((text, k) => this.set(around.idx, TALL + text, k === 0)));
+    const [was, now] = await Promise.all((await this.numbered(file, around.above, around.was, around.now)).map((text, k) => this.set(around.idx, TALL + text, k === 0)));
     if (!was || !now || this.closed || !current()) return null;
     const rows = changedRows(was.pic, now.pic);
     if (!rows) return null;

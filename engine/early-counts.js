@@ -52,5 +52,59 @@ export function countsBefore(before, counters, theorems) {
       for (const row of rows) if (row.trim() && !/\\(?:notag|nonumber|tag)(?![A-Za-z])/.test(row)) step('equation');
     }
   }
-  return out.join('');
+  return ended(out);
+}
+
+// (a letter of the text behind them, which in Japanese is any character, would
+// be read as more of the last command's name)
+const ended = (out) => (out.length ? `${out.join('')}\\relax ` : '');
+
+// Whether `value` is one group.
+function group(value) {
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '{') depth++;
+    else if (value[i] === '}' && --depth === 0) return i === value.length - 1;
+  }
+  return false;
+}
+
+/** What a Build's .aux says of its labels and its citations: { labels, cites },
+ * the name to the group TeX defines it as. */
+export function namesOf(aux) {
+  const names = { labels: new Map(), cites: new Map() };
+  for (const [, kind, name, value] of aux.matchAll(/^\\(newlabel|bibcite)\{([^{}\\#%]+)\}(\{[^#%\r\n]*\})\r?$/gm)) {
+    if (group(value)) names[kind === 'newlabel' ? 'labels' : 'cites'].set(name, value);
+  }
+  return names;
+}
+
+/** The commands that define what `text` names (\\ref{…}, \\cite{…}, a macro's
+ * own) as the Build had it: the chapter's own are not known before it is laid
+ * out, those of other chapters are not in its text. */
+export function namedIn(text, { labels, cites }) {
+  const out = new Map();
+  for (const [, name] of text.matchAll(/[{[,]\s*([^{}[\],\\#%]+?)\s*(?=[\]},])/g)) {
+    for (const at of [name, `${name}@cref`]) {
+      if (labels.has(at)) out.set(`r@${at}`, `\\expandafter\\gdef\\csname r@${at}\\endcsname${labels.get(at)}`);
+    }
+    // (by its own command, as hyperref's makes a link of it, which LaTeX ends with the preamble)
+    if (cites.has(name)) out.set(`b@${name}`, `\\def\\@newl@bel#1#2#3{\\global\\@namedef{#1@#2}{#3}}\\global\\expandafter\\let\\csname b@${name}\\endcsname\\relax\\bibcite{${name}}${cites.get(name)}`);
+  }
+  if (!out.size) return '';
+  return ended(['\\begingroup\\makeatletter', ...out.values(), '\\endgroup']);
+}
+
+/** The counters a label of `text` was the next step of (a table in an
+ * environment of the book's own): [[name, value before it]]. */
+export function countsOfLabels(text, { labels }) {
+  const found = new Map();
+  for (const [, braced, bare] of stripTexComments(text).matchAll(/label\s*(?:=\s*)?(?:\{([^{}]+)\}|(?<==\s*)([^{},\]\s]+))/g)) {
+    // {number}{page}{title}{anchor}: \newlabel{tab:a}{{4.2}{169}{…}{table.4.2}{}}
+    const value = labels.get(braced ?? bare), number = /^\{\{(?:[^{}]*\D)?(\d+)\}/.exec(value ?? '')?.[1];
+    const name = /\}\{([A-Za-z]+)\.[^{}]*\}\{[^{}]*\}\}$/.exec(value ?? '')?.[1];
+    if (number && name && !found.has(name)) found.set(name, Number(number) - 1);
+  }
+  return [...found];
 }
