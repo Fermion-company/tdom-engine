@@ -24,6 +24,9 @@ const CONTEXT_FLIPS = 3;
 // (a long table broken in the chain whose break moves what decides it, a
 // float above it or a footnote in it, is not set again without end)
 const TABLE_TRIES = 6;
+// (a splitting block compiled for the page it goes to, whose lines then break
+// on the page it was given after all, stays with that one)
+const LOST_BREAKS = 3;
 
 /**
  * The indices of the block's tabularray table boxes in TeX's galley, or null
@@ -213,6 +216,27 @@ export function owedTableRooms(block, parts) {
   return owed ? rooms : null;
 }
 
+/**
+ * Where a splitting block goes that leaves the page it was given: its own
+ * break there, one TeX chose, lost to a better one above it (pagebuilder.js
+ * #lostBreak), and the page after that one takes it. It is compiled for the
+ * position it has there: [position, page], or null where the position it was
+ * given holds. That is so again when it is given another position (the text
+ * above it changed), when it stays on the page after all, and when its
+ * commands change. Letters typed into it do not ask the first compile again.
+ */
+function landingOf(block, prov, given) {
+  const landing = prov.blockLanding?.get(block.id);
+  const lost = !!prov.blockLost?.has(block.id);
+  if (!lost && !block.breakLost) return null;
+  const sig = (block.text.match(/\\(?:begin\s*\{[^{}]*\}|[A-Za-z@]+)/g) ?? []).join('');
+  const same = block.breakLost?.sig === sig && block.breakLost.given === given ? block.breakLost : null;
+  if (lost) block.breakLost = { sig, given, lost, n: (same?.n ?? 0) + (same?.lost ? 0 : 1) };
+  else block.breakLost = same && { ...same, lost };
+  if (!block.breakLost || block.breakLost.n > LOST_BREAKS || !landing) return null;
+  return landing[1] > (prov.blockEntryPage?.get(block.id) ?? landing[1]) ? landing : null;
+}
+
 export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRescues }) {
   if (engine.mode !== 'structured') return;
   const prov = paginateNow();
@@ -346,7 +370,9 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     // 0.25bp quantum shared with the rescue key and the iso strut: a
     // want/have pair inside one quantum compiles to the same galley by
     // construction, so only a real grid step queues work
-    const want = opensOnFreshPage(block) ? 0 : Math.round((entry.get(block.id) ?? 0) * 4) / 4;
+    const given = Math.round((entry.get(block.id) ?? 0) * 4) / 4;
+    const landing = landingOf(block, prov, given);
+    const want = opensOnFreshPage(block) ? 0 : landing ? Math.round(landing[0] * 4) / 4 : given;
     // "have" is the galley's compile PROVENANCE, not block.pageOffset —
     // the latter is set optimistically when a re-rescue is queued, so a
     // compile that never lands (failed, superseded) would otherwise lock
@@ -371,14 +397,14 @@ export function queueMovedOffsets(engine, { paginateNow, rescueCacheKey, pumpRes
     // (pagebuilder.js blockShort), compiled as a shorter \vsize rather than
     // as material (iso-context.js); a galley compiled for another one is
     // re-split like one compiled at another offset
-    block.pageShort = prov.blockShort?.get(block.id) ?? null;
+    block.pageShort = landing ? null : prov.blockShort?.get(block.id) ?? null;
     const shortMoved = !sameShort(compileShort(block), block.galley?.tdomPageShort ?? null);
     const items = block.galley?.items ?? [];
     // a split one: the room the floats leave it on the pages it continues
     // on (tex64-internal #129)
     let roomsMoved = false;
     if (items.some((it) => it.k === 'eject') && th > 0) {
-      const wantRooms = continuationRooms(prov, block.id, th);
+      const wantRooms = continuationRooms(prov, block.id, th, landing?.[1]);
       const haveRooms = block.galley?.tdomPageRooms ?? [];
       if (sameRooms(wantRooms, haveRooms)) {
         block.roomRescues = null;

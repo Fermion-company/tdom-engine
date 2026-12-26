@@ -864,6 +864,27 @@ export function buildIsoCompileSource({
       'elseif not (n.id == WHl or n.id == PEl or n.id == MAl or n.id == INl) then return nil end ' +
       'n = n.next end ' +
       'return out end ' +
+      // Where TeX itself chose the first page's break: its penalty, how far
+      // short of the goal the page was, the stretch the block gave it and
+      // the shrink. In print the text above may hold a better break
+      // (pagebuilder.js #lostBreak). A forced break (\\newpage, a breakable
+      // tcolorbox's own) is none of these.
+      'function tdom_iso_nat(head, size, maxd) ' +
+      'local pen = tex.outputpenalty if pen <= -10000 then return nil end if pen >= 10000 then pen = 0 end ' +
+      'local HLn = node.id("hlist") local VLn = node.id("vlist") local RUn = node.id("rule") ' +
+      'local GLn = node.id("glue") local KEn = node.id("kern") ' +
+      'local t, d, sh, st, n = 0, 0, 0, { [0] = 0, 0, 0, 0, 0 }, head ' +
+      'while n do ' +
+      'if n.id == HLn or n.id == VLn or n.id == RUn then t = t + d + n.height d = n.depth ' +
+      'elseif n.id == GLn then t = t + d + n.width d = 0 ' +
+      'st[n.stretch_order] = st[n.stretch_order] + n.stretch if n.shrink_order == 0 then sh = sh + n.shrink end ' +
+      'elseif n.id == KEn then t = t + d + n.kern d = 0 end ' +
+      'if d > maxd then t = t + d - maxd d = maxd end ' +
+      'n = n.next end ' +
+      'local function bpn(v) return math.floor((v / 65781.76) * 1000000 + 0.5) / 1000000 end ' +
+      'local inf = (st[1] ~= 0 or st[2] ~= 0 or st[3] ~= 0 or st[4] ~= 0) and 1 or 0 ' +
+      'return \'{"pen":\' .. pen .. \',"left":\' .. bpn(size - t) .. \',"st":\' .. bpn(st[0]) .. ' +
+      '\',"inf":\' .. inf .. \',"sh":\' .. bpn(sh) .. \'}\' end ' +
       // The floats LaTeX's lists still hold when the block ends: on
       // \\@deferlist (multicol's \\end@dblfloat puts a figure* straight
       // there; the next page's \\@startcolumn places it), and on \\@toplist,
@@ -995,8 +1016,9 @@ export function buildIsoCompileSource({
   }
   if (realOutput) {
     L.push('\\directlua{if luatexbase and luatexbase.add_to_callback then ' +
-      'pcall(luatexbase.add_to_callback, "pre_output_filter", function(head) ' +
-      'if tdom_iso.ships == 0 and tdom_iso.started then tdom_iso.lead = tdom_iso_lead(head) end ' +
+      'pcall(luatexbase.add_to_callback, "pre_output_filter", function(head, group, size, pack, maxd) ' +
+      'if tdom_iso.ships == 0 and tdom_iso.started then tdom_iso.lead = tdom_iso_lead(head) ' +
+      'tdom_iso.nat = tdom_iso_nat(head, size, maxd) end ' +
       'return true end, "tdom-iso-lead") end}');
   }
   if (!realOutput) {
@@ -1110,7 +1132,7 @@ export function buildIsoCompileSource({
       'head = head or contrib ' +
       'local INS = node.id("ins") local WH = node.id("whatsit") ' +
       'local HL = node.id("hlist") local VL = node.id("vlist") ' +
-      'local GL = node.id("glue") local KE = node.id("kern") ' +
+      'local GL = node.id("glue") local KE = node.id("kern") local PE = node.id("penalty") ' +
       'local SP = node.subtype("special") ' +
       // pre-body machinery precedes the marker ONLY when no page shipped;
       // otherwise it (and the marker) left with page 1 already
@@ -1162,6 +1184,9 @@ export function buildIsoCompileSource({
       '\',"st":\' .. bp(st) .. \' ,"sto":\' .. (m.stretch_order or 0) .. ' +
       '\',"sh":\' .. bp(sh) .. \' ,"sho":\' .. (m.shrink_order or 0) .. \'}\') ' +
       'elseif m.id == KE then table.insert(items, \'{"k":"kern","a":\' .. bp(m.kern or 0) .. \'}\') ' +
+      // (what a page break here costs, or that none is allowed; a forced one
+      // has its marker, below)
+      'elseif m.id == PE then if m.penalty > -10000 then table.insert(items, \'{"k":"pen","v":\' .. m.penalty .. \'}\') end ' +
       'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 8) == "tdom:tl:" then ' +
       'table.insert(items, \'{"k":"tl","n":\' .. (tonumber(m.data:sub(9)) or 0) .. \'}\') ' +
       'elseif m.id == WH and m.subtype == SP and m.data and m.data:sub(1, 9) == "tdom:iev:" then ' +
@@ -1234,6 +1259,7 @@ export function buildIsoCompileSource({
       '(tdom_iso.p1float and \',"p1float":1\' or "") .. ' +
       '\',"floats":[\' .. table.concat(fls, ",") .. \']\' .. ' +
       '\',"lead":[\' .. table.concat(tdom_iso.lead or {}, ",") .. \']\' .. ' +
+      '(tdom_iso.nat and (\',"nat":\' .. tdom_iso.nat) or "") .. ' +
       '\',"labels":[\' .. table.concat(labs, ",") .. \'],"toclines":[\' .. table.concat(tls, ",") .. ' +
       '\'],"events":[\' .. table.concat(evs, ",") .. \'],"shipitems":[\' .. table.concat(sis, ",") .. ' +
       '\'],"refs":[\' .. table.concat(rfs, ",") .. ' +

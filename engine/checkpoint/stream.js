@@ -122,7 +122,11 @@ export function buildStream(block, chunks) {
       const f = makeFloat(it.n);
       if (f) stream.push({ t: 'fm', f, vmode: true });
     } else if (it.k === 'eject') {
-      stream.push(it.lt ? { t: 'eject', v: it.v ?? -10000, lt: 1 } : { t: 'eject', v: it.v ?? -10000 });
+      const e = { t: 'eject', v: it.v ?? -10000 };
+      if (it.lt) e.lt = 1;
+      // (a break TeX chose in the block's isolated compile: pagebuilder.js #lostBreak)
+      if (it.nat) Object.assign(e, { nat: it.nat, bid: block.id });
+      stream.push(e);
     } else if (it.k === 'fb') {
       // placeins' \FloatBarrier (pagebuilder.js #floatBarrier)
       stream.push({ t: 'fb', below: it.below ? 1 : 0, above: it.above ? 1 : 0 });

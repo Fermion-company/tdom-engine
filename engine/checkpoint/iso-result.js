@@ -88,6 +88,11 @@ export async function readIsoCompileResult(
   // break — the preview page sequence mirrors print exactly
   const longtable = splitMode && (/\\begin\{longtable\}/.test(block.text) ||
     (block.structuralSinks ?? []).includes('longtable'));
+  // Where TeX itself chose the break of the first page, that page of the
+  // document may have a better one above the block (pagebuilder.js #lostBreak).
+  // Not at the top of a page, where nothing is above it, and not for a
+  // longtable, whose own routine decides there.
+  const natural = (k) => (k === 1 && splitMode && !longtable && strut > 0.26 && st.nat ? { nat: st.nat } : null);
   for (let k = 1; k <= ships; k++) {
     const svg = readFileSync(svgPaths[k - 1], 'utf8');
     // A BLANK shipped page is a break, not content: with the real output
@@ -109,7 +114,7 @@ export async function readIsoCompileResult(
       // keeps it from being compiled again at every offset the text above
       // gives it (rescue-offsets.js); glue there falls at the page top.
       if (splitMode && k === 1 && strut > 0.26) for (const it of st.lead ?? []) items.push(it);
-      items.push({ k: 'eject', v: -10000 });
+      items.push({ k: 'eject', v: -10000, ...natural(k) });
       continue;
     }
     // real pages ship at the print origin (tex-templates.js): the text
@@ -159,7 +164,7 @@ export async function readIsoCompileResult(
       }
       items.push({ k: 'box', h, d: 0, chunk: key, coff: 0 });
       // (a longtable breaks its pages with its own output routine: pagebuilder.js ltEject)
-      items.push(longtable ? { k: 'eject', v: -10000, lt: 1 } : { k: 'eject', v: -10000 });
+      items.push(longtable ? { k: 'eject', v: -10000, lt: 1 } : { k: 'eject', v: -10000, ...natural(k) });
       continue;
     }
     const h = geo.textheight ?? st.h;

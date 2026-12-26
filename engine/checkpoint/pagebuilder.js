@@ -107,8 +107,15 @@ export function buildPages(stream, geo, incr = null) {
     for (const [k, v] of prevRun.blockEntry) {
       if (!builder.blockEntry.has(k)) builder.blockEntry.set(k, v);
     }
+    // (the pages it took over from the previous run may have another number now)
+    const now = (page) => (page > builder.splicedAt ? page + builder.splicedBy : page);
     for (const [k, v] of prevRun.blockEntryPage ?? []) {
-      if (!builder.blockEntryPage.has(k)) builder.blockEntryPage.set(k, v);
+      if (builder.blockEntryPage.has(k)) continue;
+      builder.blockEntryPage.set(k, now(v));
+      if (prevRun.blockLost?.has(k)) builder.blockLost.add(k);
+    }
+    for (const [k, [at, page]] of prevRun.blockLanding ?? []) {
+      if (!builder.blockLanding.has(k)) builder.blockLanding.set(k, [at, now(page)]);
     }
     // (part by part: a run resumed inside a table sees its later parts only)
     for (const [k, v] of prevRun.tableRooms ?? []) {
@@ -117,6 +124,8 @@ export function buildPages(stream, geo, incr = null) {
   }
   pages.blockEntry = builder.blockEntry;
   pages.blockEntryPage = builder.blockEntryPage;
+  pages.blockLanding = builder.blockLanding;
+  pages.blockLost = builder.blockLost;
   pages.blockShort = builder.blockShort;
   pages.tableRooms = builder.tableRooms;
   pages.__run = {
@@ -124,6 +133,8 @@ export function buildPages(stream, geo, incr = null) {
     pages,
     blockEntry: builder.blockEntry,
     blockEntryPage: builder.blockEntryPage,
+    blockLanding: builder.blockLanding,
+    blockLost: builder.blockLost,
     blockShort: builder.blockShort,
     tableRooms: builder.tableRooms,
     snapshots: builder.snapshots,
@@ -168,6 +179,11 @@ class PageBuilder {
     this.footruleUnit = footruleUnitFor(geo);
     this.blockEntry = new Map(); // blockId -> \pagetotal at its first node
     this.blockEntryPage = new Map(); // blockId -> the page that first node was given on
+    // blockId -> the same two where that node was given last: the page it is on
+    this.blockLanding = new Map();
+    this.blockLost = new Set(); // blocks whose own break lost to one above them (#lostBreak)
+    this.splicedAt = Infinity; // the last page before those #spliceOldPages took over
+    this.splicedBy = 0;
     // blockId -> [\@colht - \@colroom, \vsize - \@colroom] at its entry, for
     // a block that begins on a page a longtable left short ('vsize'): how
     // much of its entry offset is that page's room taken away for the
@@ -393,6 +409,15 @@ class PageBuilder {
       }
       if (best && best.pageCount <= prevRun.pages.length) {
         this.#restore(best, prevRun.pages);
+        // a block the page before the boundary was given and left to this one
+        // keeps the position it was given: a run from the start records that
+        for (const { first, bid } of this.pending) {
+          if (!first || !bid || !prevRun.blockEntry?.has(bid)) continue;
+          this.blockEntry.set(bid, prevRun.blockEntry.get(bid));
+          if (prevRun.blockEntryPage?.has(bid)) this.blockEntryPage.set(bid, prevRun.blockEntryPage.get(bid));
+          if (prevRun.blockShort?.has(bid)) this.blockShort.set(bid, prevRun.blockShort.get(bid));
+          if (prevRun.blockLost?.has(bid)) this.blockLost.add(bid);
+        }
         // resume points up to here stay valid for FUTURE edits too
         this.snapshots = prevRun.snapshots.slice(0, prevRun.snapshots.indexOf(best) + 1);
         resyncFrom = new Map();
@@ -482,6 +507,9 @@ class PageBuilder {
         if (this.ltPage) {
           this.blockShort.set(e.bid, [this.colht + this.enlargeAmount - this.colroom, this.vsizeOff]);
         }
+      }
+      if (e.first && e.bid && !pastGoal) {
+        this.blockLanding.set(e.bid, [this.textheight - this.goal + this.total + this.depth, this.pages.length + 1]);
       }
       switch (e.t) {
         case 'box':
@@ -738,6 +766,11 @@ class PageBuilder {
     // floats alone fired here, so a \clearpage after a page break printed
     // them as a text page instead of the float page \@doclearpage makes.)
     if (this.hasBox) {
+      if (e.nat && this.#lostBreak(e.nat)) {
+        this.blockLost.add(e.bid);
+        this.#firePage(this.best.index, this.best.pen, { t: 'pen', v: e.nat.pen });
+        return;
+      }
       // If an earlier breakpoint wins, TeX puts this still-unconsumed
       // penalty back after the carried material so it can end that page too.
       // (a longtable's page break, stream.js `lt`: its own output routine
@@ -748,6 +781,27 @@ class PageBuilder {
       if (!fired) this.#firePage(this.contents.length, null);
       this.ltEject = null;
     }
+  }
+
+  /**
+   * A block that breaks across pages is split by a compile of its own, below
+   * an empty space as high as the text above it. A break TeX chose there (not
+   * one the block forces) was the best of the block's own; on the page of the
+   * document TeX weighs the ones above the block too: a \needspace or the
+   * space before a heading, a page nearly as full with a penalty of -100.
+   * Whether such a one costs less, as TeX counts (tex.web §1005 to §1007). The
+   * page ends there then, and the block goes to the next with what precedes it.
+   */
+  #lostBreak({ pen, left, st, inf, sh }) {
+    if (this.best === null) return false;
+    // (the block's lines are one picture down to the foot: past the goal, the
+    // ordinary rule ends the page)
+    if (this.totalSp - sp(this.goal) > this.shrinkSp && !this.shrinkInf) return false;
+    const stretches = inf || this.stretch[1] || this.stretch[2] || this.stretch[3] || this.stretch[4];
+    const b = left > 0
+      ? stretches ? 0 : badness(sp(left), sp(this.stretch[0] + st))
+      : this.shrinkInf ? 0 : badness(sp(-left), this.shrinkSp + sp(sh));
+    return this.best.cost < (b < INF_BAD ? b + pen : DEPLORABLE);
   }
 
   /**
@@ -1117,6 +1171,8 @@ class PageBuilder {
    */
   #spliceOldPages(prevRun, oldSnap, folioDelta, suffixShift) {
     const numberDelta = this.pages.length - oldSnap.pageCount;
+    this.splicedAt = oldSnap.pageCount;
+    this.splicedBy = numberDelta;
     const tail = prevRun.pages.slice(oldSnap.pageCount);
     for (const p of tail) {
       if (numberDelta === 0 && folioDelta === 0) {
@@ -1634,13 +1690,12 @@ function clippedPart(u, avail) {
  * (\@colroom) leave of \textheight, in bp, page by page after its first.
  * Its isolated compile splits it to these (tex-templates.js, rooms).
  */
-export function continuationRooms(pages, blockId, textheight) {
+export function continuationRooms(pages, blockId, textheight, entryPage = pages.blockEntryPage?.get(blockId)) {
   const deficit = (room) => Math.max(0, Math.round((textheight - room) * 4) / 4);
   const rooms = [];
   // (its isolated compile's page k is the k-th text page from the one it was
   // given on, whether or not its first part is empty there; a float page
   // the provisional pages put between two of its parts is not one of them)
-  const entryPage = pages.blockEntryPage?.get(blockId);
   if (entryPage !== undefined) {
     for (const page of pages) {
       if (page.number <= entryPage || page.floatPage) continue;
