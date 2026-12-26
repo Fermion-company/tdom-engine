@@ -106,6 +106,13 @@ export async function bootRoot(
   // first pagination of the new tree found the same contents "unchanged",
   // wrote nothing and left every contents list empty: tex64-internal #138)
   engine.tocHash = null;
+  // (a chapter of a book: the table the Build printed, until the pages here
+  // say otherwise. Empty at first, a table of four pages put every page after
+  // it four too early while the chapter opened.)
+  if (engine.contentsAtOpen && Object.keys(engine.contentsAtOpen).length) {
+    for (const [ext, text] of Object.entries(engine.contentsAtOpen)) writeFileSync(path.join(engine.workDir, `driver.${ext}`), text);
+    engine.tocHash = `build-${fnv1a(JSON.stringify(engine.contentsAtOpen))}`;
+  }
   rmSync(path.join(engine.workDir, 'driver.pdf'), { force: true });
   const ckptReady = awaitReady('ckpt:0', bootTimeout);
   const geoReady = awaitReady('geo', bootTimeout);

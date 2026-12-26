@@ -126,6 +126,7 @@ export function initializeEngineState(
   engine.backendName = 'checkpoint';
   engine.diagnostics = [];
   engine.tocHash = null;
+  engine.contentsAtOpen = null; // the last Build's contents files, for a chapter of a book (server.js, boot-root.js)
   engine.tocOwed = false; // an edit left the table of contents for the settle pass (update-typeset-phase.js)
   engine.includes = new Map(); // path -> {mtime, readPath, text, announcedText} (include-cache.js)
   engine.resourceReads = new Map(); // read path -> {mtime, size, hash, announcedHash} (include-cache.js)

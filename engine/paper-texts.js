@@ -3,6 +3,7 @@
 // Build is told from the one its sheet has (early-block.js sincePaper), in
 // this session or in a later one. A file saved after the Build is not kept:
 // what the Build read of it is not known any more.
+import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fnv1a } from './hash.js';
@@ -34,4 +35,32 @@ export async function dropOlderPapers(dir) {
   for (const other of await readdir(path.dirname(dir))) {
     if (pdf && other !== name && other.startsWith(pdf)) await rm(path.join(path.dirname(dir), other), { recursive: true, force: true });
   }
+}
+
+/**
+ * The contents files (.toc, .lof, .lot) the Build `pdf` left beside it, for
+ * the chapter that prints them: as it opens, its table is as long as in the
+ * book, not empty until its headings are laid out (boot-root.js). A file a
+ * Build is writing now, or a broken one, is left out: { ext: text }.
+ */
+export function paperContents(pdf) {
+  const found = {};
+  for (const ext of ['toc', 'lof', 'lot']) {
+    let text;
+    try { text = readFileSync(pdf.replace(/\.pdf$/i, `.${ext}`), 'utf8'); } catch { continue; }
+    const whole = text.endsWith('\n') && !/[\0-\x08\x0b-\x1f\ufffd]/.test(text) &&
+      text.split('\n').every((line) => !line.trim() || /^\s*\\/.test(line) && balanced(line));
+    if (whole) found[ext] = text;
+  }
+  return found;
+}
+
+function balanced(line) {
+  let depth = 0;
+  for (let i = 0; i < line.length && depth >= 0; i++) {
+    if (line[i] === '\\') i++;
+    else if (line[i] === '{') depth++;
+    else if (line[i] === '}') depth--;
+  }
+  return depth === 0;
 }

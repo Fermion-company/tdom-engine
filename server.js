@@ -68,7 +68,7 @@ import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
 import { EarlyBlocks, MovedChapter, aroundText } from './engine/early-block.js';
-import { dropOlderPapers, keepPaperTexts, paperText } from './engine/paper-texts.js';
+import { dropOlderPapers, keepPaperTexts, paperContents, paperText } from './engine/paper-texts.js';
 import { ReopenKeeper } from './engine/reopen-keep.js';
 import { textSplice } from './engine/text-splice.js';
 import { fnv1a } from './engine/hash.js';
@@ -4877,6 +4877,7 @@ const server = http.createServer(async (req, res) => {
             force: true,
           });
           engine.canonical.partOfBook = !!body.book;
+          engine.contentsAtOpen = typeof body.book?.pdfPath === 'string' && path.isAbsolute(body.book.pdfPath) ? paperContents(body.book.pdfPath) : null;
           // (its chapter by name: what /outer says after the open is no news)
           if (typeof body.book?.chapter === 'string') engine.canonical.noteWindow(body.book.chapter, engine.srcRev + 1, Number(body.book.before) || 0);
           // another document's Build paper is not this one's; the host names it again

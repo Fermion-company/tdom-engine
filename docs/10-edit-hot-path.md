@@ -550,6 +550,8 @@ label が動いたとき、後方で定義された label を前方 block が参
 
 `toc` は provisional pagination から `.toc` 内容を合成し、hash が動けば toc consumer block を再組版する。最大 3 pass である。chain work が pending のときは、`#chainAfterPass()` 側で同じ処理を行う。編集（boot・reboot・retry 以外）で目次が動いたときは、編集した block が目次そのものでなければ、この場で組み直さず `engine.tocOwed` を立てる（`deferToc`）。見出しの打鍵はその場で出し、目次のページは後から追いつく（目次と同じページの見出しの打鍵が、目次の組み直し 74〜128 ms を毎回待っていた）。scheduler は打鍵が止まって quiet gate を過ぎてから目次の block から settle を積み、`#chainAfterPass()` が同じ固定点を回して公開する。すぐ積まないのは、編集 block より前から始まる chain work が pending だと、以後の打鍵が prose keystroke として扱われず、後ろの block の検証を待ってから見せることになるため。非同期の再ページ割りが見つけた目次のずれも同じく owed にする。`#chainAfterPass()` は目次の block を組み直し終えてから `tocHash` を更新する（途中で打鍵に止められたら、次の pass がもう一度組む）。打鍵が止まって積まれた目次だけの settle（`tocOnly`）は、終わる前に打鍵が来れば owed に戻す（積まれたままだと、以後の打鍵はまた後ろの段落の検証を待つ）。打鍵が続いている間（最後の打鍵から 300 ms 以内）に期限切れで始まった pass も、目次は組まずに owed にして残す（目次の組み直しは本で 0.5 s かかり、打鍵の合間ごとに始まっては次の打鍵に止められていた）。prose keystroke の判定は、labels の無い after 段の settle（残りは目次だけで、`plainBlockId` が残っていれば後ろの段落は変わらなかった）を妨げにしない。72 ページの本で行が 1 行増える打鍵は、見出しが次のページへ移って目次の組み直しに 0.5〜3.7 s かかり、後ろの打鍵もそれを待っていた。
 
+長い本の章を開くとき（`/open` の `book`）は、最初の組版の前に Build の `.toc`・`.lof`・`.lot` を置く（`paper-texts.js` の `paperContents`、`boot-root.js`。書きかけや壊れた file は使わない）。目次を持つ章は、最初の一覧から目次のページ数が Build と同じになる。ほかの章の項目は、ホストが窓の中の `\addtocontents` で渡す。
+
 ## 10.7a 柱とノンブル
 
 見出しが別のページへ移る、ページ数が変わる、といった編集のあとは、柱とノンブルを組む job（`header-scheduler.js`）が走り、届くと `asyncRepaginate` が display list を作り直す。作り直すのは、**そのページ自身の柱・ノンブルが変わったページだけ**である（`engine-v3.js` の `furnitureSig`：頭と脚のそれぞれについて、描く帯の版か描く entry の枠の署名 `pageHfSig`、それに仮の folio を描くかどうか。`buildPagePatches` はそれが変わったページだけを組み直す）。以前は map 全体の署名で比べていたため、job が届くたびに全ページの display list を、打鍵を受けるスレッドの上で一度に作り直していた（72 ページの本で 20〜45 ms）。
