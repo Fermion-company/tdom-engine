@@ -65,7 +65,8 @@ function singleChapterEdit(engine, changes) {
 function chainReady(engine) {
   const ship = engine.shipping;
   return !!ship && !engine.shipBooting && engine.shipBootedFor === engine.preHash &&
-    !engine.shipStale && !ship.err && !!ship.info?.().baselineReady;
+    !engine.shipStale && !ship.err && !!ship.info?.().baselineReady &&
+    engine.shipHeldBaseline?.chain !== ship; // (finished, not settled: shipping-manager.js releaseHeldBaseline)
 }
 
 // These surfaces paint a complete physical PDF. Its neighboring paragraphs

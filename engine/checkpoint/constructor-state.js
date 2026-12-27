@@ -181,6 +181,10 @@ export function initializeEngineState(
   engine.shipUnpaintedBlock = null;
   engine.shippingIncludeTrace = []; // static read order for certified literal child replay
   engine.shipPendingInputChanges = null;
+  // a finished baseline waiting for the update in flight to end:
+  // { chain, settle } (shipping-manager.js releaseHeldBaseline)
+  engine.shipHeldBaseline = null;
+  engine.sourceUpdating = false; // the update in flight changes the source (not a cold resume)
   engine.shipBootedFor = null; // preamble hash the chain booted with
   // A replay lineage is authoritative only when it starts from the aux
   // family of a converged production compile.  Provisional TOC/label seeds

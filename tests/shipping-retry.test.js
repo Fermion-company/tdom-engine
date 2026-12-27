@@ -12,7 +12,9 @@ import {
   bootShipping,
   makeShippingChain,
   queueShipBoot,
+  releaseHeldBaseline,
   settleShippingBaseline,
+  shippingBaselineInFlight,
   shippingBootDelay,
   shippingInputState,
   shippingInputSnapshot,
@@ -671,6 +673,108 @@ test('a replay started with its key is bound to the revision its update becomes,
     assert.equal(resumes, 3);
     assert.equal(queued, 0);
     assert.equal(engine.shipEarly, null);
+  } finally {
+    await cleanup(engine, chain);
+  }
+});
+
+// The key is in the store before the update that makes it a revision has
+// finished. A baseline that settles in between was replayed to the typed text
+// under the revision before it, and its wave was dropped as an old one.
+for (const where of ['waits for the lock', 'is being set']) {
+  test(`a baseline that finishes while a key ${where} settles when the key is a revision, and its wave is shown`, async () => {
+    const engine = fakeEngine('alpha prose');
+    engine.canonical = { last: null, sourceMatches: () => false, releaseAuthorityDeferral() {} };
+    engine.mode = 'structured';
+    engine.shipBootedFor = engine.preHash;
+    engine.shipDisabledFor = null;
+    engine.keystrokePending = 0;
+    engine.sourceUpdating = false;
+    const chain = attachChain(engine);
+    const attempt = begin(engine, chain);
+    chain.info = () => ({ baselineReady: true });
+    let resumes = 0;
+    chain.resume = () => { resumes++; chain.gen++; return { mode: 'resumed' }; };
+    const waves = [];
+    engine.onShipWave = (wave) => waves.push(wave);
+    try {
+      engine.setSource('alpha prose typed');
+      engine.srcRev--;
+      if (where === 'is being set') engine.sourceUpdating = true; else engine.keystrokePending = 1;
+      chain.onBaselineOutcome(event(attempt));
+      assert.equal(resumes, 0, 'not replayed to a text that is no revision yet');
+      assert.equal(engine.shipRetry.activeAttemptId, attempt.bootAttemptId);
+      assert.equal(shippingBaselineInFlight(engine), true, 'the update leaves its text for the baseline');
+      releaseHeldBaseline(engine);
+      assert.equal(resumes, 0, 'the key is still not a revision');
+
+      // the update ends
+      engine.srcRev++;
+      shipUpdate(engine, engine.store.get(engine.file), null, () => assert.fail('no reboot'));
+      assert.equal(resumes, 0);
+      engine.sourceUpdating = false;
+      engine.keystrokePending = 0;
+      releaseHeldBaseline(engine);
+      assert.equal(engine.shipRetry.lastOutcome, 'certified-behind');
+      assert.equal(resumes, 1);
+      assert.equal(engine.shipGenRev.get(chain.gen), engine.srcRev);
+      assert.equal(shippingBaselineInFlight(engine), false);
+      chain.onWave({ gen: chain.gen, snapshotId: engine.shipGenSnapshot.get(chain.gen), pages: [1], changedPages: [1], deadlineAt: Date.now() + 5000 });
+      assert.deepEqual(waves.map((wave) => wave.srcRev), [engine.srcRev]);
+      releaseHeldBaseline(engine);
+      assert.equal(resumes, 1, 'settled once');
+    } finally {
+      await cleanup(engine, chain);
+    }
+  });
+}
+
+test('a key in an included file does not cost the baseline that finishes while it is being set', async () => {
+  const engine = fakeEngine('root source');
+  const file = path.join(engine.docDir, 'child.tex');
+  engine.shippingIncludeTrace = [{ actualPath: file, command: 'input', depth: 0, rootUnit: 1 }];
+  engine.includes.set(file, { mtime: 1, text: 'before' });
+  engine.canonical = { last: null, sourceMatches: () => false, releaseAuthorityDeferral() {} };
+  engine.mode = 'structured';
+  engine.shipBootedFor = engine.preHash;
+  engine.shipDisabledFor = null;
+  const chain = makeShippingChain(engine, () => assert.fail('unexpected reboot'));
+  engine.shipping = chain;
+  const attempt = begin(engine, chain);
+  chain.info = () => ({ baselineReady: true });
+  const asked = [];
+  chain.resume = (text, state) => { asked.push(state); chain.gen++; return { mode: 'resumed' }; };
+  try {
+    engine.sourceUpdating = true;
+    engine.includes.set(file, { mtime: 2, text: 'after' });
+    chain.onBaselineOutcome(event(attempt));
+    assert.equal(asked.length, 0);
+    engine.srcRev++;
+    shipUpdate(engine, 'root source', { changed: [file], removed: [], unknown: false }, () => assert.fail('unexpected reboot'));
+    engine.sourceUpdating = false;
+    releaseHeldBaseline(engine);
+    assert.equal(engine.shipRetry.lastOutcome, 'certified-behind');
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].changes.changed.length, 1, 'the chain is told which file changed');
+    assert.equal(engine.shipGenRev.get(chain.gen), engine.srcRev);
+  } finally {
+    await cleanup(engine, chain);
+  }
+});
+
+test('a baseline that finishes with nothing being typed settles at once', async () => {
+  const engine = fakeEngine('alpha prose');
+  engine.keystrokePending = 0;
+  engine.sourceUpdating = false;
+  const chain = attachChain(engine);
+  const attempt = begin(engine, chain);
+  try {
+    // (a cold resume of the engine's own changes no source: nothing to wait for)
+    engine.updating = true;
+    engine.editPending = 1;
+    chain.onBaselineOutcome(event(attempt));
+    assert.equal(engine.shipRetry.lastOutcome, 'certified-current');
+    assert.equal(engine.shipHeldBaseline, null);
   } finally {
     await cleanup(engine, chain);
   }

@@ -309,7 +309,28 @@ export function shippingBaselineInFlight(engine) {
   return !!engine.shipping && !engine.shipStale && !engine.shipping.err &&
     engine.shipBootedFor === engine.preHash &&
     retry?.activeAttemptId != null && retry.activeChainId === engine.shipping.chainId &&
-    !engine.shipping.info?.().baselineReady;
+    (!engine.shipping.info?.().baselineReady || engine.shipHeldBaseline?.chain === engine.shipping);
+}
+
+/**
+ * Settle a finished baseline, or leave it for the end of the update in
+ * flight. From the key until its update ends, the store (or the include
+ * cache) holds the typed text and engine.srcRev is still the revision before
+ * it. Settled in between, the baseline was replayed to the typed text under
+ * the old revision: its wave came in after the update had made the text the
+ * next revision and was dropped as an old one, and asking again with the same
+ * text answered 'unchanged', so nothing but the next compile brought the
+ * exact pages (5-9 s instead of 0.2 s). For a key in an included file the
+ * chain, whose evidence of the change comes with the end of the update, was
+ * thrown away. Until it is settled the baseline counts as in flight: the
+ * update leaves its text and its evidence for it (shipUpdate).
+ */
+export function releaseHeldBaseline(engine) {
+  const held = engine.shipHeldBaseline;
+  if (!held) return;
+  if (!engine.closed && held.chain === engine.shipping && (engine.sourceUpdating || engine.keystrokePending > 0)) return;
+  engine.shipHeldBaseline = null;
+  if (!engine.closed) held.settle();
 }
 
 function clearActive(retry, attempt) {
@@ -639,12 +660,14 @@ export function makeShippingChain(engine, queueShipBoot) {
   };
   chain.retryState = engine.shipRetry;
   chain.onBaselineOutcome = (event) => {
-    settleShippingBaseline(engine, chain, event, queueShipBoot, () => {
+    const settle = () => settleShippingBaseline(engine, chain, event, queueShipBoot, () => {
       const pending = engine.shipPendingInputChanges;
       engine.shipPendingInputChanges = null;
       if (restoreCurrentPagination(engine, chain, queueShipBoot)) return;
       shipUpdate(engine, engine.store.get(engine.file), pending?.projectInputChanges ?? null, queueShipBoot);
     });
+    engine.shipHeldBaseline = { chain, settle };
+    releaseHeldBaseline(engine);
   };
   return chain;
 }

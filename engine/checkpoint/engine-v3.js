@@ -146,6 +146,7 @@ import {
   queueShipBoot as queueShipBootHelper,
   shippingBaselineInFlight,
   shippingPageCountChanged,
+  releaseHeldBaseline,
   requestCanonicalBaseline,
   shipUpdate as shipUpdateHelper,
   plantForReader,
@@ -2733,6 +2734,7 @@ export class CheckpointEngine {
         // between an update's prevHashes capture and its patch computation
         // would mark unrelated pages dirty
         this.updating = true;
+        this.sourceUpdating = keystroke;
         this.bgAbort = false;
         this.updateSeq++;
         // A table of contents queued while the typing paused goes back to
@@ -2748,6 +2750,8 @@ export class CheckpointEngine {
           return await this.#updateInner({ ...args, announceDocumentReset });
         } finally {
           this.updating = false;
+          this.sourceUpdating = false;
+          releaseHeldBaseline(this);
           this.foregroundRenderIds = null;
           this.progress = null; // /status liveness marker
           wakeRescues(this);
@@ -2763,6 +2767,7 @@ export class CheckpointEngine {
       if (!lockHeld) {
         this.editPending--;
         if (keystroke) this.#keystrokeWaiting(-1);
+        releaseHeldBaseline(this);
       }
     }
   }
