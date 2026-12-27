@@ -35,6 +35,7 @@ export class CompileAhead {
     this.state = 'preamble'; // -> 'gate' -> 'body', or 'ended'
     this.ms = null; // what the preamble took
     this.spare = false; // whether there is memory for another like it
+    this.held = false; // stopped while the paper of the run beside it is taken up
     this.arrival = new Promise((resolve) => {
       let said = '';
       const listen = (data) => {
@@ -71,8 +72,9 @@ export class CompileAhead {
   /** Gives the names of the files this run has open to one of the same text
    * that `begin` starts beside it. Null when it cannot; else what gives them
    * back, to be waited for when this run is over: called with whether the
-   * other is needed after all, and with what drops it. A chapter of a page or two is set long
-   * before that one's preamble is read: it is then dropped, not waited for. */
+   * other is needed now. A chapter of a few pages is set before that one's
+   * preamble is read: it is then held where it is, until the paper of this run
+   * is taken up (the renderer's #releaseAhead). It reads on for the next edit. */
   makeWay(begin) {
     const { writes } = this, at = (name, end = '') => path.join(this.dir, name + end);
     if (!writes?.includes('canon.log') || !writes.every((name) => BY_HANDLE.has(name))) return null;
@@ -94,11 +96,11 @@ export class CompileAhead {
     }
     // where the other's file of this name is, once it has opened it
     const its = (name) => [name, ...(name === BUSY ? [DONE] : [])].map((now) => at(now)).find((now) => existsSync(now));
-    return async (needed, drop) => {
+    return async (needed) => {
       // (until it has opened its own: it would take these for them)
       const opening = () => other.state === 'preamble' && !other.stopping && !writes.every(its);
-      if (!needed && opening()) await drop();
-      while (opening()) await delay(10);
+      if (!needed && opening()) await other.hold();
+      while (opening() && !other.held) await delay(10);
       if (other.stopping) await other.arrival;
       else if (other.state !== 'ended') {
         for (const name of writes) if (its(name)) renameSync(its(name), at(name, '.ahead'));
@@ -108,7 +110,21 @@ export class CompileAhead {
     };
   }
 
-  /** The names the files of this run have when it is the only one. */
+  /** It opens no file more until the renderer lets it go on. */
+  async hold() {
+    this.held = true;
+    this.child.kill('SIGSTOP');
+    // (it is not there yet when the signal is sent)
+    for (let tries = 0; tries < 50 && this.state !== 'ended'; tries++) {
+      const state = await new Promise((resolve) => {
+        execFile('ps', ['-o', 'state=', '-p', String(this.child.pid)], (_error, out) => resolve(String(out).trim()));
+      });
+      if (!state || state.startsWith('T')) return;
+    }
+  }
+
+  /** The names the files of this run have when it is the only one. (Those it
+   * was held before are its own already.) */
   takeNames() {
     for (const name of this.aside ?? []) try { renameSync(path.join(this.dir, `${name}.ahead`), path.join(this.dir, name)); } catch { /* it was gone */ }
     this.aside = null;

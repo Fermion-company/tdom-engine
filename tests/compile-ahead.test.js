@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { CanonicalRenderer } from '../engine/checkpoint/canonical.js';
+import { CompileAhead } from '../engine/checkpoint/compile-ahead.js';
 
 const tex = spawnSync('which', ['lualatex'], { encoding: 'utf8' }).stdout?.trim();
 const opts = tex && process.platform !== 'win32' ? {} : { skip: 'lualatex not installed' };
@@ -333,7 +334,7 @@ test('a first compile gives way to newer text between two passes', opts, async (
 });
 
 test('a chapter Live moves to gives way to what is typed there, once, while its second pass is not begun', opts, async (t) => {
-  const { c, at, runs, type, says, lands } = await book(t, { two: '\\label{there}On page \\pageref{there}.' });
+  const { c, at, runs, dropped, type, says, lands } = await book(t, { two: '\\label{there}On page \\pageref{there}.' });
   // (a preamble of a second, and a file it opens last)
   writeFileSync(at('doc', 'style.tex'), '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}\\makeindex\n');
   c.idleMs = 0;
@@ -358,6 +359,60 @@ test('a chapter Live moves to gives way to what is typed there, once, while its 
   assert.match(says(), /Typed on page 1/);
   assert.equal(c.last.passes, 1, 'it goes on from the pass that was made');
   assert.ok(runs() - before <= 3, 'and from the preamble read for the second');
+  assert.equal(dropped(), 0, 'none was read for nothing');
+});
+
+test('a preamble half read when the paper is there is read on for the next edit, and writes over nothing', opts, async (t) => {
+  const { c, at, runs, dropped, type, says, lands } = await book(t);
+  writeFileSync(at('doc', 'style.tex'), '\\directlua{local e = os.clock() + 1.5; while os.clock() < e do end}\\newwrite\\late\\makeindex\n');
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  let held = null, stopped = null;
+  const { hold } = CompileAhead.prototype;
+  t.mock.method(CompileAhead.prototype, 'hold', async function () {
+    await hold.call(this);
+    held = this;
+    stopped = execFileSync('ps', ['-o', 'state=', '-p', String(this.child.pid)], { encoding: 'utf8' }).trim();
+  });
+  type(2, 'one.tex', '\\index{kept}The first chapter, typed in.');
+  await until(() => c.last?.rev === 2 && !c.running);
+  assert.match(stopped, /^T/);
+  assert.equal(held, c.ahead, 'it is still the next one');
+  assert.equal(held.held, false);
+  assert.match(readFileSync(at('work', 'canon.ind'), 'utf8'), /kept/, 'the index is of what the run wrote');
+  assert.match(says(), /typed in/);
+  await until(() => held.state === 'gate');
+  const before = runs();
+  type(3, 'one.tex', '\\index{kept}Typed again.');
+  await lands(3);
+  assert.match(says(), /Typed again/);
+  assert.equal(runs(), before + 1);
+  assert.equal(dropped(), 0);
+  assert.deepEqual(readdirSync(at('work')).filter((name) => /\.pass$/.test(name)), []);
+});
+
+test('what was typed while Live moved to a chapter does not wait out the cost of its first compile', opts, async (t) => {
+  const slow = '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}';
+  const { c, type, says } = await book(t);
+  c.noteWindow('one.tex', 1);
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.last?.rev === 1 && !c.running);
+  Object.assign(c, { pressure: 'authority', cooldownFactor: 60 });
+  c.baselineGaveWay = true;
+  c.noteWindow('two.tex', 2);
+  c.baselineGaveWay = true; // (it has given way once: this text lands)
+  type(2, 'two.tex', `${slow}The second chapter.`);
+  await until(() => c.runningJob?.rev === 2);
+  type(3, 'two.tex', 'The second chapter, typed in.');
+  const landed = [];
+  await until(() => {
+    if (landed.at(-1)?.rev !== c.last.rev) landed.push(c.last);
+    return c.last.rev === 3 && !c.running;
+  });
+  assert.equal(c.openingCatchupSpent, landed.find(({ rev }) => rev === 2)?.id);
+  assert.match(says(), /second chapter, typed in/);
 });
 
 test('a chapter of an earlier session settles in one pass', opts, async (t) => {
@@ -444,6 +499,25 @@ test('a run typing holds goes on once a viewer waits for its page', opts, async 
   c.compileAhead(root, { background: false });
   assert.equal(c.authorityPausedPids.size, 0);
   await until(() => c.ahead?.state === 'gate');
+});
+
+test('a run held for the paper beside it does not go on because typing is over, and can be ended', opts, async (t) => {
+  const { c, at } = await book(t);
+  writeFileSync(at('doc', 'style.tex'), '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}\n');
+  c.schedule(root, 1, { firstPaper: true });
+  await until(() => c.last?.rev === 1 && !c.running);
+  await c.ahead?.stop();
+  c.ahead = null;
+  c.pressure = 'authority';
+  const ahead = c.compileAhead(`${root}%\n`), stopped = () => /^T/.test(execFileSync('ps', ['-o', 'state=', '-p', String(ahead.child.pid)], { encoding: 'utf8' }));
+  await ahead.hold();
+  assert.ok(stopped());
+  c.deferAuthority(100);
+  assert.equal(c.authorityPausedPids.size, 1);
+  await until(() => !c.authorityPausedPids.size);
+  assert.ok(stopped(), 'typing is over, the paper is not there');
+  await ahead.stop();
+  assert.equal(ahead.state, 'ended');
 });
 
 test('a work directory that takes no file: the compile says so, nothing is thrown', opts, async (t) => {

@@ -1199,8 +1199,22 @@ export class CanonicalRenderer {
     this.buildHeavyChildren.add(child);
     const asGroup = this.authorityPausedPids.get(child.pid);
     if (asGroup === undefined) return;
-    try { process.kill(asGroup ? -child.pid : child.pid, 'SIGCONT'); } catch { /* already gone */ }
+    this.#continue(child.pid, asGroup);
     this.authorityPausedPids.delete(child.pid);
+  }
+
+  #continue(pid, asGroup = false) {
+    if (this.ahead?.held && this.ahead.child.pid === pid) return; // (#releaseAhead)
+    try { process.kill(asGroup ? -pid : pid, 'SIGCONT'); } catch { /* already gone */ }
+  }
+
+  // The run begun beside this compile goes on, unless typing or a Build stops it.
+  #releaseAhead() {
+    const { ahead } = this;
+    if (!ahead?.held) return;
+    ahead.held = false;
+    const { pid } = ahead.child;
+    if (!this.authorityPausedPids.has(pid) && !this.buildPausedPids.has(pid)) this.#continue(pid);
   }
 
   #resumeAuthority() {
@@ -1215,7 +1229,7 @@ export class CanonicalRenderer {
     }
     this.authorityPausedUntil = 0;
     for (const [pid, asGroup] of [...this.authorityPausedPids]) {
-      try { process.kill(asGroup ? -pid : pid, 'SIGCONT'); } catch { /* already gone */ }
+      this.#continue(pid, asGroup);
       this.authorityPausedPids.delete(pid);
     }
   }
@@ -1223,7 +1237,7 @@ export class CanonicalRenderer {
   #resumeBuildHeavy() {
     if (this.buildLease) return;
     for (const pid of [...this.buildPausedPids]) {
-      try { process.kill(pid, 'SIGCONT'); } catch { /* already gone */ }
+      this.#continue(pid);
       this.buildPausedPids.delete(pid);
     }
     this.#resumeAuthority();
@@ -1340,6 +1354,11 @@ export class CanonicalRenderer {
 
   #windowOf(rev) {
     return this.windows.findLast((window) => window.rev <= rev)?.chapter ?? null;
+  }
+
+  // No compile of the document, or of the chapter in front, has landed.
+  #noPaperYet() {
+    return !this.last || this.last.rev < (this.windows.at(-1)?.rev ?? 0);
   }
 
   // The first compile of a chapter the reader went to: there is no exact page
@@ -2473,7 +2492,7 @@ export class CanonicalRenderer {
       this.#reconcile(job.source, job.rev);
       return;
     }
-    const startedWithoutCanonical = !this.last;
+    const startedWithoutCanonical = !this.last, startedFirst = this.#noPaperYet();
     if (this.failedBehindRev !== null && job.rev > this.failedBehindRev) {
       this.failureWaiverUsed = true;
       this.failedBehindRev = null;
@@ -2556,18 +2575,21 @@ export class CanonicalRenderer {
     // still converges promptly for exports/tests (it clears the timer and
     // drains directly).
     if (this.pendingJob && !this.disposed) {
-      const landedFirstBaseline = startedWithoutCanonical &&
+      const landedFirst = startedFirst &&
         this.last?.rev === job.rev && this.last?.inputEpoch === job.inputEpoch;
-      if (landedFirstBaseline && this.pendingJob.rev > job.rev) {
-        this.coldBaselineCatchup = {
-          baselineId: this.last.id,
-          rev: this.pendingJob.rev,
-          inputEpoch: this.pendingJob.inputEpoch,
-          source: this.pendingJob.source,
-        };
-        // What was typed while the document opened has waited through its
-        // first compile already: the paper of it follows within
-        // openingCatchupMs of the typing, not a cost cooldown later.
+      if (landedFirst && this.pendingJob.rev > job.rev) {
+        if (startedWithoutCanonical) {
+          this.coldBaselineCatchup = {
+            baselineId: this.last.id,
+            rev: this.pendingJob.rev,
+            inputEpoch: this.pendingJob.inputEpoch,
+            source: this.pendingJob.source,
+          };
+        }
+        // What was typed while the document opened, or while Live moved to
+        // the chapter, has waited through its first compile already: the
+        // paper of it follows within openingCatchupMs of the typing, not a
+        // cost cooldown later.
         if (this.openingCatchupMs >= 0 && this.pendingJob.inputEpoch === this.inputEpoch) {
           this.openingCatchup = { baselineId: this.last.id, inputEpoch: this.inputEpoch, since: this.pendingJob.scheduledAt };
         }
@@ -2603,7 +2625,7 @@ export class CanonicalRenderer {
       if (projectSeeded) this.#dropProjectSeeds();
       if (windowSeeded) this.#dropWindowSeed(job);
       return this.#compileOnce(job);
-    }
+    } finally { this.#releaseAhead(); }
   }
 
   async #compileOnce({ source, rev, inputEpoch = this.inputEpoch, background = false,
@@ -2665,8 +2687,7 @@ export class CanonicalRenderer {
       // A chapter's first page can be of the newer text as well: the compile
       // of that one goes on from here (once: the page must come while typing
       // goes on).
-      const first = !this.last || this.last.rev < (this.windows.at(-1)?.rev ?? 0);
-      if (first && !this.baselineGaveWay && this.pendingJob?.rev > rev && children) {
+      if (this.#noPaperYet() && !this.baselineGaveWay && this.pendingJob?.rev > rev && children) {
         this.baselineGaveWay = true;
         leave();
       }
@@ -2682,6 +2703,7 @@ export class CanonicalRenderer {
       passes++;
       if (passes > 1 && this.ahead) {
         // (what was typed while its preamble was read finds it read)
+        this.#releaseAhead();
         await this.ahead.arrival;
         giveWay();
         ahead = await this.#takeAhead(text);
@@ -2695,7 +2717,7 @@ export class CanonicalRenderer {
       try {
         log = await run;
         needed = !settled(before, auxTexts());
-      } finally { await alone?.(needed, () => this.#dropAhead()); }
+      } finally { await alone?.(needed); }
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');
