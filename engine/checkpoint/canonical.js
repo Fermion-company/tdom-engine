@@ -2717,7 +2717,10 @@ export class CanonicalRenderer {
       try {
         log = await run;
         needed = !settled(before, auxTexts());
-      } finally { await alone?.(needed); }
+      } finally {
+        await alone?.(needed);
+        if (this.ahead?.stopping) await this.#dropAhead(); // (it could not be held)
+      }
       if (furnitureWatch) furnitureMs += Number(/^TDOMHF T (\d+)$/m.exec(log)?.[1] ?? 0) / 1000;
       if (this.disposed) throw new Error('renderer disposed');
       if (compileEpoch !== this.compileEpoch) throw new Error('canonical compile superseded');

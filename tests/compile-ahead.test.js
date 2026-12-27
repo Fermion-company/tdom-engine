@@ -393,6 +393,36 @@ test('a preamble half read when the paper is there is read on for the next edit,
   assert.deepEqual(readdirSync(at('work')).filter((name) => /\.pass$/.test(name)), []);
 });
 
+test('where a run cannot be stopped (Windows), a preamble half read is dropped and the paper lands', opts, async (t) => {
+  const { c, at, type, says, lands } = await book(t);
+  writeFileSync(at('doc', 'style.tex'), '\\directlua{local e = os.clock() + 1.5; while os.clock() < e do end}\\newwrite\\late\\makeindex\n');
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.schedule(root, 1, { firstPaper: true });
+  await lands(1);
+  let asked = null;
+  const { hold } = CompileAhead.prototype;
+  t.mock.method(CompileAhead.prototype, 'hold', async function () {
+    asked = this;
+    const { child } = this, kill = child.kill.bind(child);
+    child.kill = (signal) => {
+      if (signal === 'SIGSTOP') throw Object.assign(new TypeError('Unknown signal: SIGSTOP'), { code: 'ERR_UNKNOWN_SIGNAL' });
+      return kill(signal);
+    };
+    await hold.call(this);
+  });
+  type(2, 'one.tex', '\\index{kept}The first chapter, typed in.');
+  await until(() => c.last?.rev === 2 && !c.running);
+  assert.equal(asked?.state, 'ended');
+  assert.notEqual(asked, c.ahead);
+  assert.equal(c.lastError ?? null, null);
+  assert.match(says(), /typed in/);
+  assert.match(readFileSync(at('work', 'canon.ind'), 'utf8'), /kept/);
+  type(3, 'one.tex', '\\index{kept}Typed again.');
+  await lands(3);
+  assert.match(says(), /Typed again/);
+});
+
 test('what was typed while Live moved to a chapter does not wait out the cost of its first compile', opts, async (t) => {
   const slow = '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}';
   const { c, type, says } = await book(t);

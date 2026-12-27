@@ -110,10 +110,11 @@ export class CompileAhead {
     };
   }
 
-  /** It opens no file more until the renderer lets it go on. */
+  /** It opens no file more until the renderer lets it go on. Where nothing
+   * stops a process (Windows has no such signal), it is ended. */
   async hold() {
+    try { this.child.kill('SIGSTOP'); } catch { return this.stop(); }
     this.held = true;
-    this.child.kill('SIGSTOP');
     // (it is not there yet when the signal is sent)
     for (let tries = 0; tries < 50 && this.state !== 'ended'; tries++) {
       const state = await new Promise((resolve) => {
