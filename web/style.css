@@ -1122,6 +1122,7 @@ body.no-inspector #insp-reopen { display: none; }
   inset: 0;
   z-index: 45;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto auto;
   outline: none;
   background: var(--host-bg);
@@ -1142,6 +1143,7 @@ body.no-inspector #insp-reopen { display: none; }
   filter: drop-shadow(0 1px 1px rgba(0,0,0,.16)) drop-shadow(0 3px 7px rgba(0,0,0,.09));
 }
 .slide-stage:has(canvas:not([hidden])) img { display: none; }
+.slide-controls { flex-wrap: wrap; }
 .slide-controls, .slide-strip {
   display: flex;
   align-items: center;

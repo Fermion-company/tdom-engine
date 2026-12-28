@@ -18,7 +18,10 @@
   const channel = 'BroadcastChannel' in window ? new BroadcastChannel('tdom-present') : null;
 
   const paper = $(audience ? 'audience-only' : 'now');
-  const motion = window.TdomMotion(paper, audience);
+  const motion = window.TdomMotion(paper, audience, document, page => {
+    const f = map.frames.find(f => f.from <= page && page <= f.to);
+    if (f) go({ frame: f.index, step: page - f.from + 1 });
+  }, () => channel?.postMessage({ type: 'motion', motion: motion.capture() }));
   window.addEventListener('pagehide', () => motion.dispose());
 
   let map = null;          // the slide map of the generation shown
@@ -241,7 +244,7 @@
     if (audience) return;
     const after = core.move(map, pos, 'next');
     show($('next'), after ? core.pageOf(map, after) : null);
-    $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次（次のスライド）';
+    $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次のスライド';
     const frame = map.frames.find((f) => f.index === pos.frame);
     $('place').textContent = `スライド ${pos.frame} / ${map.frames.length}`;
     $('step').textContent = frame.steps > 1 ? `${pos.step} / ${frame.steps} 手目` : '';

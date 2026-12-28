@@ -5955,6 +5955,16 @@ const editorSlides = embeddedHost && window.TdomSlideSteps.createDeck(document.g
     updateSlideToolbar();
   },
   present: openSlidePresenter,
+  editMotion(doc, patch) {
+    if (Number(doc.documentEpoch) !== documentReset.adoptedEpoch || Number(doc.srcRev) !== Number(appliedSrcRev)) return false;
+    window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
+      documentEpoch: documentReset.adoptedEpoch, action: 'edit',
+      sessionId: 'slide-motion-' + Date.now() + '-' + ++slideMoveSeq, regionId: 'slide-move', kind: 'text',
+      file: doc.file, start: patch.start, end: patch.end, baseValue: patch.baseValue,
+      value: patch.replacement, replacement: patch.replacement, cancel: false, finish: true,
+      sourceRev: appliedSrcRev, sourceText: doc.text }, '*');
+    return true;
+  },
   source(file, line) {
     window.parent.postMessage({ source: 'tdom-embed', activationId: embedActivationId,
       documentEpoch: documentReset.adoptedEpoch, action: 'source', file, line, column: 1 }, '*');

@@ -212,14 +212,41 @@
 
   // A rehearsal inside the editor has its own controls and clock. In
   // particular its arrow keys never drive an audience on another screen.
-  function createDeck(root, { changed, present, source, picture }) {
+  function createDeck(root, { changed, present, source, picture, editMotion }) {
     const core = window.TdomPresent;
     const stage = root.querySelector('.slide-stage');
     const image = stage.querySelector('img');
     const strip = root.querySelector('.slide-strip');
     const place = root.querySelector('#slide-place');
     const jump = root.querySelector('#slide-source');
-    const motion = window.TdomMotion(stage, false, root);
+    const motion = window.TdomMotion(stage, false, root, n => go(locate(n)));
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.id = 'slide-edit-motion';
+    edit.hidden = true;
+    jump.before(edit);
+    edit.onclick = async () => {
+      const n = page(), id = map.id;
+      const stale = '原稿が更新されました。組版後に編集を開き直してください。';
+      async function read() {
+        const result = await fetch('/slides/source', {cache:'no-store'});
+        if (!result.ok || id !== map?.id || n !== page()) throw Error(stale);
+        const doc = await result.json();
+        if (doc.slides?.id !== id || !doc.slides.sourcePaired) throw Error(stale);
+        return doc;
+      }
+      try {
+        const doc = await read();
+        await motion.edit(n, { source: doc.text, range: frame(),
+          goto(line) { source(map.file, line); },
+          async apply(edits, patch) {
+            const latest = await read();
+            if (latest.documentEpoch !== doc.documentEpoch || latest.srcRev !== doc.srcRev ||
+                latest.text !== doc.text || !editMotion?.(doc, patch)) throw Error(stale);
+          },
+        });
+      } catch (error) { root.querySelector('#motion-status').textContent = error.message; }
+    };
     let map = null, pos = null, selected = null, shown = null;
     const active = () => !root.hidden;
     const page = () => active() ? core.pageOf(map, pos) : null;
@@ -264,6 +291,8 @@
       const label = pos.frame + ' / ' + map.frames.length + (f.steps > 1 ? '  ·  ' + pos.step + '/' + f.steps : '');
       if (place.value !== label) place.value = label;
       jump.hidden = !map.sourcePaired || !map.file || !Number.isInteger(f.fromLine);
+      edit.hidden = !map.kkbeamer || !map.sourcePaired || !editMotion || !src.startsWith('/canonical/');
+      edit.textContent = root.lang === 'en' ? 'Edit motion' : '動きを編集';
       const button = strip.children[pos.frame - 1];
       if (selected !== button) {
         selected?.removeAttribute('aria-current');

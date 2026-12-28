@@ -1,6 +1,6 @@
 // Only a canonical PDF carries kkbeamer's marked content. A ship wave or a
 // different generation invalidates every page, including any work in flight.
-window.TdomMotion = function (paper, audience, controls = document) {
+window.TdomMotion = function (paper, audience, controls = document, navigate, sync) {
   const canvas = document.createElement('canvas');
   canvas.hidden = true;
   paper.append(canvas);
@@ -9,14 +9,16 @@ window.TdomMotion = function (paper, audience, controls = document) {
   const replay = controls.querySelector('#motion-replay');
   let deck = null, current = null, incoming = null;
 
+  let returns = [], pending, drag, moved;
   function hide() {
     canvas.hidden = true;
     status.textContent = '';
     replay.hidden = true;
   }
   function dispose() {
-    current = null;
+    current = pending = drag = null; returns = [];
     if (!deck) return;
+    incoming = null;
     delete canvas.dataset.page;
     delete canvas.dataset.playing;
     deck.abort.abort();
@@ -54,6 +56,22 @@ window.TdomMotion = function (paper, audience, controls = document) {
     });
     const pdf = await d.task.promise;
     if (pdf.numPages !== d.pages.length) throw Error('Slide map and PDF disagree');
+    d.abort.signal.throwIfAborted();
+    if (controls === document && replay) {
+      d.tools = animation.presenterTools({ deck: d, audience, replay, capture, receive,
+        async reload() {
+          if (deck !== d || !current) return;
+          const n = current.page;
+          current = null;
+          d.player?.destroy();
+          d.player = null;
+          for (const entry of d.cache.values()) entry.abort.abort();
+          d.cache.clear();
+          d.pages.fill(undefined);
+          await show({ id: d.id, file: d.file, kkbeamer: true }, n, true);
+        },
+      });
+    }
     return { pdf, pdfjs, layers, animation };
   }
 
@@ -70,13 +88,17 @@ window.TdomMotion = function (paper, audience, controls = document) {
       try {
         signal.throwIfAborted();
         const data = await layers.extractPage(page, pdfjs, {
-          width: 1920, direct: true, signal, onFallback(error) { throw error; },
+          doc: pdf, width: 1920, direct: true, signal, onFallback(error) { throw error; },
           beforeCrop() {
             if (current?.page === n || !d.player?.state().playing || !window.requestIdleCallback) return;
             return new Promise(resolve => requestIdleCallback(resolve, { timeout: 20 }));
           },
         });
         signal.throwIfAborted();
+        if (d.tools?.files.size && data.timing?.media.length) {
+          await animation.loadMedia([data], {}, { files: d.tools.files, muted: audience });
+          signal.throwIfAborted();
+        }
         const prepared = await animation.preparePage(data);
         signal.throwIfAborted();
         d.pages[n - 1] = prepared;
@@ -109,6 +131,13 @@ window.TdomMotion = function (paper, audience, controls = document) {
     const d = deck, here = { page, ready: false };
     current = here;
     d.player?.pause();
+    // The static image contains all answers. Keep it behind the player
+    // until the initial state (or the explicit static fallback) is ready.
+    if (canvas.hidden) {
+      canvas.hidden = false;
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    }
+    delete canvas.dataset.page;
     for (const [n, entry] of d.cache) {
       if (Math.abs(n - page) <= 1) continue;
       entry.abort.abort();
@@ -129,7 +158,19 @@ window.TdomMotion = function (paper, audience, controls = document) {
       }
       here.ready = true;
       canvas.dataset.page = String(page);
-      canvas.hidden = !(data.transition || data.cues?.length || data.layers.some(l => l.fx));
+      canvas.hidden = !(data.transition || data.cues?.length || data.links?.length ||
+        data.timing?.media?.length || data.layers.some(l => l.fx));
+      d.tools?.update(data);
+      if (pending?.page === page) {
+        d.player.restore(pending.state);
+        pending = null;
+        sync?.();
+      }
+      if (!audience) {
+        const issues = d.player.inspect().warnings;
+        status.title = issues.join('\n');
+        if (issues.length) status.textContent = page + '　' + issues.join(' ／ ');
+      }
       if (incoming?.id === d.id && incoming.page === page) receive(incoming);
       else incoming = null;
       // Let the first frame reach the compositor before PDF.js uses the
@@ -141,29 +182,75 @@ window.TdomMotion = function (paper, audience, controls = document) {
       if (current !== here) return;
       console.warn('kkbeamer: showing the static page', error);
       hide();
+      if (!audience) status.textContent = page + (controls.lang === 'en' ? ' · Static page, all content visible' : ' ページ　静止画で全内容が表示されます');
       d.player?.destroy();
       d.player = null;
     }
   }
 
+  function point(event) {
+    const rect = canvas.getBoundingClientRect();
+    const s = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    return [(event.clientX - rect.left - (rect.width - canvas.width * s) / 2) / s,
+      (event.clientY - rect.top - (audience || controls !== document ? (rect.height - canvas.height * s) / 2 : 0)) / s];
+  }
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', e => {
+    moved = false;
+    if (!current?.ready || e.button !== 0) return;
+    const start = point(e), p = deck.player, id = p.hitTest(...start);
+    const offset = p.dragOffset(id), angles = p.rotation(id);
+    if (!offset && !angles) return;
+    drag = { start, id, offset, angles };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag || !current?.ready) return;
+    const { start, id, offset, angles } = drag, [x, y] = point(e);
+    if (Math.hypot(x - start[0], y - start[1]) < 2 && !moved) return;
+    moved = true;
+    const dx = (x - start[0]) / canvas.width, dy = (y - start[1]) / canvas.width;
+    if (angles) deck.player.rotateModel(id, angles[0] + 480 * dy, angles[1] + 480 * dx);
+    else deck.player.drag(id, offset[0] + dx, offset[1] + dy);
+    sync?.();
+  });
+  canvas.addEventListener('lostpointercapture', () => { drag = null; });
+  function goBack() {
+    pending = returns.pop();
+    if (pending) navigate(pending.page);
+    return true;
+  }
   function command(how, event) {
     if (!current?.ready || canvas.hidden) return false;
     const player = deck.player, state = player.state();
     if (event?.target === canvas) {
-      // object-fit: contain, with the presenter aligned to the top.
-      const rect = canvas.getBoundingClientRect();
-      const s = Math.min(rect.width / canvas.width, rect.height / canvas.height);
-      const x = (event.clientX - rect.left - (rect.width - canvas.width * s) / 2) / s;
-      const y = (event.clientY - rect.top - (audience || controls !== document ? (rect.height - canvas.height * s) / 2 : 0)) / s;
-      const id = player.hitTest(x, y);
+      if (moved) { moved = false; return true; }
+      const id = player.hitTest(...point(event));
+      const dest = player.destination(id);
+      if (dest != null && navigate) {
+        if (dest === 'return') return goBack();
+        if (dest < deck.pages.length && dest + 1 !== current.page) {
+          returns.push(capture());
+          navigate(dest + 1);
+        }
+        return true;
+      }
       if (id && player.trigger(id)) return true;
     }
     if (how === 'replay') { player.replay(); return true; }
     if (how === 'prev' && state.group) return player.back();
+    if (how === 'prev' && returns.length) return goBack();
     if (how !== 'next') return false;
     if (state.playing && !state.looping) { player.finish(); return true; }
     if (state.group + 1 < state.groups) return player.next();
     return false;
   }
-  return { show, command, capture, receive, dispose };
+  async function edit(page, settings) {
+    if (!current?.ready || current.page !== page) throw Error('組版を待ってからもう一度お試しください。');
+    const d = deck, { animation } = await d.opened;
+    d.player.pause();
+    return animation.openMotionEditor({ animation, page: d.pages[page - 1], previous: d.pages[page - 2],
+      number: page, close() { if (deck === d && current?.page === page) d.player?.resume(); }, ...settings });
+  }
+  return { show, command, capture, receive, dispose, edit };
 };
