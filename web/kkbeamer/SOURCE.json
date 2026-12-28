@@ -1,0 +1,8 @@
+{
+  "note": "Written by kkbeamer's tools/tex64-sync.mjs. Change viewer/ in kkbeamer, not these files.",
+  "sha256": {
+    "animation.mjs": "687d414b42da6528087b97a839c882e9cf6f2b07cabe143d535c1c1f9d6c84eb",
+    "pdf-layers.mjs": "1d9dbc2923bebbeda319b8ef63c4d73ad660a33e79aa0a7b2dd744dab44f407e",
+    "LICENSE.md": "6ca87efd72599c19129e3d7b42e8bb1b5c8b07dc2d3c8401fa20baba4d959fcb"
+  }
+}

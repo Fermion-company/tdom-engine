@@ -213,6 +213,8 @@ embed 表示では、表示中の手にポインタを乗せると、つかむ�
 
 `GET /present` は発表者の画面、`GET /present?view=audience` は聴衆に見せる画面（`web/present.html`、`web/present.js`、純関数は `web/present-core.js`）。発表の位置は page ではなく frame と手で持ち、いまの canonical の slide map に当てて page を読む。だからリハーサル中に前の slide へ行を足しても、発表は同じ slide の同じ手に留まる。発表者の画面は、いまの手、次の手（同じ slide の続きか次の slide か）、その frame の `\note{...}` の本文（`/slides/source` の本文から読む。組版はしない）、経過時間を出す。絵は正確な紙面の `/canonical/N.svg` で、1 秒ごとに `/canonical/slides` を聞いて世代が変わったら差し替える。その間の打鍵は shipping の page（`/ship/N.svg`）で先に出す：`GET /present/events` は完全な wave が来たことだけ（gen、srcRev、page 数）を知らせる stream で、発表の画面は `/events` の viewer にはならない（打鍵ごとの display list を受けない）。wave の page 数が slide map と同じで、map より新しい revision のときだけその page を使う。page 数が違う wave は手か slide の増減なので、どの page がどの手かは次の map が来るまで分からない。そのあいだは正確な紙面のまま待つ。
 
+kkbeamer の動きの再生と編集は `web/kkbeamer/` の部品が行い、`web/present-motion.js` がそれを slide の表示と発表の画面につなぐ。`web/kkbeamer/` は写しで、元は別のリポジトリ kkbeamer（非公開）の `viewer/` にある。ここでは直さず、kkbeamer を直して `tools/tex64-sync.mjs` で書き出す。書き出しは各ファイルの SHA-256 を `SOURCE.json` に残し、`tests/kkbeamer-copy.test.js` が写しと比べる。
+
 発表者の画面の「一覧」（G）は、全 slide を完成した姿（最後の手）で並べ、番号・手数・リハーサルの時間を添える。選んだ slide の最初の手へ発表が移り、ほかの窓もそれに従う。開いているあいだも時計は止めない。
 
 発表者の画面のメモ（`\note{...}`）は Markdown として読み、数式（`$…$`・`$$…$$`・`\(…\)`・`\[…\]`）は KaTeX で組む。数式は Markdown に渡す前に抜き出して印に置き換え（present-core.js `liftMath`）、あとで組んだものに戻す。メモに書かれた HTML は実行せず文字として出す。marked と KaTeX は `web/notes-vendor/` に同梱している（どちらも MIT）。
