@@ -371,6 +371,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
         message: err.message,
         ...(err.code === 'TDOM_SHIM_UNAVAILABLE' ? {
           platform: err.platform, arch: err.arch, sourceHash: err.sourceHash, attempts: err.attempts,
+          ...(err.reason ? { reason: err.reason } : {}),
         } : {}),
       };
       engine.opaqueStickyPre = preHash;

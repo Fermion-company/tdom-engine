@@ -15,13 +15,22 @@ const CHECKED = new Map();
 
 export class ShimUnavailableError extends Error {
   constructor(ctx) {
-    super(ctx.attempts.at(-1)?.error || 'tdomfork.so unavailable');
+    // A Windows user has no compiler: that gcc, clang and cc are not there
+    // says nothing about why the packaged library could not be used.
+    const failures = ctx.attempts.filter(({ error }) => error);
+    const told = ctx.platform === 'win32'
+      ? failures.findLast(({ kind }) => kind !== 'compile') ?? failures.at(-1) : failures.at(-1);
+    super(ctx.luatexBits === 32
+      ? 'The real-time preview needs the 64-bit LuaTeX of TeX Live 2023 or later; this TeX has the 32-bit one.'
+      : told?.error || 'tdomfork.so unavailable');
     this.name = 'ShimUnavailableError';
     this.code = 'TDOM_SHIM_UNAVAILABLE';
     this.platform = ctx.platform;
     this.arch = ctx.arch;
     this.sourceHash = ctx.sourceHash;
     this.attempts = ctx.attempts;
+    // why, for a host that tells it in the user's language
+    this.reason = ctx.luatexBits === 32 ? 'luatex-32bit' : null;
   }
 }
 
@@ -65,9 +74,28 @@ function timeout(ctx, limit) {
 }
 
 async function verify(ctx, so) {
-  const result = await ctx.exec('lualatex', ['--luaonly', path.join(ctx.sourceDir, 'forkshim-probe.lua'), so], {
-    env: ctx.env, timeout: timeout(ctx, 5000), killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
-  });
+  let probe = path.join(ctx.sourceDir, 'forkshim-probe.lua');
+  // Windows: like the library, the probe is read from the work directory. In
+  // a Store package it lies under WindowsApps, which a TeX that is no part of
+  // the package may not be let into.
+  const copied = ctx.platform === 'win32' ? `${so}.probe.lua` : null;
+  if (copied) {
+    ctx.fs.copyFileSync(probe, copied);
+    probe = copied;
+  }
+  let result;
+  try {
+    result = await ctx.exec('lualatex', ['--luaonly', probe, so], {
+      // (the first LuaTeX after a start of Windows waits for the virus scan)
+      env: ctx.env, timeout: timeout(ctx, copied ? 20_000 : 5000), killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
+    });
+  } catch (error) {
+    // TeX Live for Windows was 32-bit up to 2022, and no 64-bit library loads there.
+    if (/^TDOM_SHIM_LUATEX_BITS 32\r?$/m.test(String(error.stdout ?? ''))) ctx.luatexBits = 32;
+    throw error;
+  } finally {
+    if (copied) ctx.fs.rmSync(copied, { force: true });
+  }
   if (!String(result.stdout).split(/\r?\n/).includes('TDOM_SHIM_OK')) {
     throw new Error(`tdomfork.so load verification failed: ${result.stdout || result.stderr || so}`);
   }
@@ -133,6 +161,8 @@ async function* sdkCandidates(ctx) {
 // A Windows user has no C compiler: the packaged library is the normal case
 // there, and this build serves packaging and development machines (MinGW).
 async function compileWindows(ctx, pending, validate) {
+  // (whatever a compiler here makes is for this machine, not for a 32-bit TeX)
+  if (ctx.luatexBits === 32) throw new ShimUnavailableError(ctx);
   for (const compiler of ['gcc', 'clang', 'cc']) {
     try {
       await attempt(ctx, 'compile', compiler, async () => {

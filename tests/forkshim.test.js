@@ -135,6 +135,51 @@ test('unloadable prebuilt falls back and invalid compiler output is never publis
   assert.ok(!f.files.has(cached + '.sha256'));
 });
 
+const windows = (options = {}) => {
+  const f = fixture(options);
+  Object.assign(f.options, { platform: 'win32', arch: 'x64' });
+  for (const name of ['tdomfork-win.c', 'forkshim-probe.lua']) {
+    f.files.set(path.join(sourceDir, name), fs.readFileSync(path.join(sourceDir, name)));
+  }
+  const stamp = createHash('sha256').update(fs.readFileSync(path.join(sourceDir, 'tdomfork-win.c'))).digest('hex');
+  f.put(path.join(sourceDir, 'prebuilt/tdomfork-win32-x64.so'), 'prebuilt', stamp);
+  const exec = f.options.exec;
+  f.options.exec = async (cmd, args, opts) => {
+    if (!['gcc', 'clang', 'cc'].includes(cmd)) return exec(cmd, args, { ...opts, timeout: Math.min(opts.timeout, 15000) });
+    f.calls.push({ cmd, args, opts });
+    throw Object.assign(new Error(`spawn ${cmd} ENOENT`), { code: 'ENOENT' });
+  };
+  return f;
+};
+
+test('Windows with a 32-bit LuaTeX is told so, and no compiler is looked for', async () => {
+  const f = windows({ probe: () => {
+    throw Object.assign(new Error('Command failed'), {
+      stdout: 'TDOM_SHIM_LUATEX_BITS 32\r\n', stderr: '%1 is not a valid Win32 application.\r\n' });
+  } });
+  await assert.rejects(ensureShim('/work', f.options), error => {
+    assert.equal(error.code, 'TDOM_SHIM_UNAVAILABLE');
+    assert.equal(error.reason, 'luatex-32bit');
+    assert.match(error.message, /64-bit LuaTeX of TeX Live 2023/);
+    return true;
+  });
+  assert.ok(f.calls.every(c => c.cmd === 'lualatex'));
+  assert.ok(![...f.files.keys()].some(p => p.startsWith('/work')));
+});
+
+test('Windows tells why the packaged library did not load, not that there is no compiler', async () => {
+  const f = windows({ probe: () => { throw Object.assign(new Error('Command failed'), { stderr: 'Access is denied.' }); } });
+  await assert.rejects(ensureShim('/work', f.options), { code: 'TDOM_SHIM_UNAVAILABLE', message: 'Access is denied.', reason: null });
+  assert.deepEqual(f.calls.map(c => c.cmd), ['lualatex', 'gcc', 'clang', 'cc']);
+});
+
+test('Windows reads the probe from the work directory and leaves no copy of it', async () => {
+  const f = windows();
+  const so = await ensureShim('/work', f.options);
+  assert.equal(path.dirname(f.calls[0].args[1]), '/work');
+  assert.deepEqual([...f.files.keys()].filter(p => p.startsWith('/work')).sort(), [so, `${so}.sha256`]);
+});
+
 test('compile and SDK discovery share a bounded total deadline', async () => {
   let now = 0;
   const f = fixture({ compile: () => { now += 60_000; throw new Error('timed out'); } });

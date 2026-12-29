@@ -1,5 +1,10 @@
 -- Run in LuaTeX's Lua-only mode: the same ABI as the daemon, without TeX or forks.
 local loader, err = package.loadlib(arg[1], 'luaopen_tdomfork')
+if not loader then
+  -- told on stdout: the text of a load error is in the language of Windows
+  local size = string.pack and #string.pack('T', 0) or (#tostring(print):match('%x+$') > 8 and 8 or 4)
+  print('TDOM_SHIM_LUATEX_BITS ' .. size * 8)
+end
 assert(loader, err)
 local shim = loader()
 for _, name in ipairs({
