@@ -21,7 +21,7 @@
   const motion = window.TdomMotion(paper, audience, document, page => {
     const f = map.frames.find(f => f.from <= page && page <= f.to);
     if (f) go({ frame: f.index, step: page - f.from + 1 });
-  }, () => channel?.postMessage({ type: 'motion', motion: motion.capture() }));
+  }, () => channel?.postMessage({ type: 'motion', motion: motion.capture() }), audience ? null : atRest => { showNext(); if (atRest) lookAhead(); });
   window.addEventListener('pagehide', () => motion.dispose());
 
   let map = null;          // the slide map of the generation shown
@@ -233,6 +233,22 @@
     picked = Number(tiles[to].dataset.frame);
   }
 
+  function showNext() {
+    const after = core.move(map, pos, 'next');
+    show($('next'), after ? core.pageOf(map, after) : null);
+    $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次のスライド';
+  }
+
+  // The slide after the next one, parsed while nothing moves: after the next
+  // move, showNext then has it at hand and no frame of a drawing is dropped.
+  let ahead = null;
+  function lookAhead() {
+    const next = core.move(map, pos, 'next'), after = next && core.move(map, next, 'next');
+    if (!after) return;
+    ahead = new Image();
+    ahead.src = pictureOf(core.pageOf(map, after));
+  }
+
   function render(how) {
     const at = core.clamp(map, pos);
     if (!at) return;
@@ -242,9 +258,9 @@
     show(paper, page);
     void motion.show(map, page, pictureOf(page).startsWith('/canonical/'), how);
     if (audience) return;
-    const after = core.move(map, pos, 'next');
-    show($('next'), after ? core.pageOf(map, after) : null);
-    $('next-label').textContent = !after ? '次' : after.frame === pos.frame ? '次（同じスライドの続き）' : '次のスライド';
+    // Parsing the next slide's SVG can block the first frames of a fade.
+    // For animated pages the player calls showNext when the fade is over.
+    if (!map.kkbeamer || !pictureOf(page).startsWith('/canonical/')) showNext();
     const frame = map.frames.find((f) => f.index === pos.frame);
     $('place').textContent = `スライド ${pos.frame} / ${map.frames.length}`;
     $('step').textContent = frame.steps > 1 ? `${pos.step} / ${frame.steps} 手目` : '';

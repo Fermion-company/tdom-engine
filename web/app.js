@@ -13621,6 +13621,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
           Math.abs(paperPx / Number(d.fitPx) - zoom) < 1e-6;
         if (!same || ranged) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
       }
+      else if (d.action === 'prepare-slides' && ev.source === window.parent) {
+        editorSlides?.prepare(Number(d.page));
+      }
       else if (d.action === 'toggle-slides' && ev.source === window.parent) {
         slideMoveBar.hidden = true;
         editorSlides?.toggle(Number(d.page), d.locale);

@@ -264,6 +264,7 @@
         button.dataset.frame = String(f.index);
         const thumb = new Image();
         thumb.loading = 'lazy';
+        thumb.fetchPriority = 'low';
         thumb.decoding = 'async';
         thumb.alt = '';
         thumb.src = exact(f.to);
@@ -312,6 +313,7 @@
     }
     function setMap(next) {
       if (map === next) return;
+      if (!active()) motion.dispose();
       if (!next?.frames?.length || (map && next.file && map.file && next.file !== map.file)) {
         if (active()) close();
       }
@@ -373,6 +375,9 @@
       else move(how);
     });
     return { setMap, toggle, page, active, close, render,
+      prepare(n) {
+        if (!active() && map?.kkbeamer && locate(n) && !picture(n, map)) motion.prepare(map, n);
+      },
       goto(n) { if (active()) go(locate(n), n === page() + 1 ? 'next' : undefined); },
       snapshot() { return map ? { active: active() } : null; },
     };

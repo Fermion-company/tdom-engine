@@ -1,6 +1,6 @@
 // Only a canonical PDF carries kkbeamer's marked content. A ship wave or a
 // different generation invalidates every page, including any work in flight.
-window.TdomMotion = function (paper, audience, controls = document, navigate, sync) {
+window.TdomMotion = function (paper, audience, controls = document, navigate, sync, settled) {
   const canvas = document.createElement('canvas');
   canvas.hidden = true;
   paper.append(canvas);
@@ -32,6 +32,7 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
   function changed(state) {
     canvas.dataset.group = String(state.group);
     canvas.dataset.playing = String(state.playing);
+    if (!state.playing || state.looping) prefetch();
     if (audience) return;
     replay.hidden = reduced.matches || !(state.duration || state.group === 0 && state.transition);
     const en = controls.lang === 'en';
@@ -75,8 +76,51 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
     return { pdf, pdfjs, layers, animation };
   }
 
-  // Keep the preceding page for overlay identities and the next for quick
-  // advances. A jump cancels extractions outside that window.
+  // Both the current page and its predecessor need the preceding overlay
+  // identities. Retain one more completed page for Back, but never start
+  // a new extraction for it or hold on to unusually large layer sets.
+  function select(map, page) {
+    if (!deck || deck.id !== map.id || deck.file !== map.file) {
+      dispose();
+      deck = { id: map.id, file: map.file, abort: new AbortController(), cache: new Map(), pages: Array(map.pages) };
+      deck.opened = open(deck);
+    }
+    for (const [n, entry] of deck.cache) {
+      if (Math.abs(n - page) <= 1) continue;
+      if (n === page - 2 && entry.pixels <= 4 * canvas.width * canvas.height) continue;
+      entry.abort.abort();
+      deck.cache.delete(n);
+      delete deck.pages[n - 1];
+    }
+    return deck;
+  }
+
+  // Hover/focus on the editor's Slides button only prepares layers. Never
+  // start playback, reveal the answers, or notify the projector here.
+  function prepare(map, page) {
+    if (current) return;
+    const d = select(map, page);
+    for (const n of [page, page - 1]) {
+      const ready = read(d, n);
+      ready?.catch(() => {
+        if (deck === d && !current && d.cache.get(n)?.ready === ready) dispose();
+      });
+    }
+  }
+
+  function prefetch() {
+    const here = current;
+    if (!here?.ready || here.prefetched) return;
+    requestAnimationFrame(() => {
+      if (current !== here) return;
+      const state = deck.player.state();
+      if (here.prefetched || (state.playing && !state.looping)) return;
+      here.prefetched = true;
+      settled?.(true);
+      read(deck, here.page + 1)?.catch(() => {});
+    });
+  }
+
   function read(d, n) {
     if (n < 1 || n > d.pages.length) return;
     if (d.cache.has(n)) return d.cache.get(n).ready;
@@ -101,6 +145,7 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
         }
         const prepared = await animation.preparePage(data);
         signal.throwIfAborted();
+        d.cache.get(n).pixels = prepared.layers.reduce((sum, layer) => sum + (layer.image ? layer.w * layer.h : 0), 0);
         d.pages[n - 1] = prepared;
         return prepared;
       } finally { page.cleanup(); }
@@ -122,13 +167,9 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
   }
   async function show(map, page, canonical, how) {
     if (!canonical || !map.kkbeamer) { dispose(); return; }
-    if (!deck || deck.id !== map.id || deck.file !== map.file) {
-      dispose();
-      deck = { id: map.id, file: map.file, abort: new AbortController(), cache: new Map(), pages: Array(map.pages) };
-      deck.opened = open(deck);
-    }
+    const d = select(map, page);
     if (current?.page === page) return;
-    const d = deck, here = { page, ready: false };
+    const here = { page, ready: false };
     current = here;
     d.player?.pause();
     // The static image contains all answers. Keep it behind the player
@@ -138,12 +179,6 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
       canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     }
     delete canvas.dataset.page;
-    for (const [n, entry] of d.cache) {
-      if (Math.abs(n - page) <= 1) continue;
-      entry.abort.abort();
-      d.cache.delete(n);
-      delete d.pages[n - 1];
-    }
     try {
       const [data, , { animation }] = await Promise.all([read(d, page), read(d, page - 1), d.opened]);
       if (current !== here) return;
@@ -173,11 +208,12 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
       }
       if (incoming?.id === d.id && incoming.page === page) receive(incoming);
       else incoming = null;
-      // Let the first frame reach the compositor before PDF.js uses the
-      // following refreshes to prepare successive layers of the next page.
-      requestAnimationFrame(() => {
-        if (current === here) read(d, page + 1)?.catch(() => {});
-      });
+      // PDF.js renders and reads back whole layers on this same thread.
+      // During a fade or reveal, changed() will resume this at the end.
+      prefetch();
+      // The presenter's view of the next slide waits for the change of page
+      // only: a drawing can run on for seconds after it.
+      setTimeout(() => { if (current === here) settled?.(false); }, d.player.state().transitionSeconds * 1000);
     } catch (error) {
       if (current !== here) return;
       console.warn('kkbeamer: showing the static page', error);
@@ -185,6 +221,7 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
       if (!audience) status.textContent = page + (controls.lang === 'en' ? ' · Static page, all content visible' : ' ページ　静止画で全内容が表示されます');
       d.player?.destroy();
       d.player = null;
+      settled?.(true);
     }
   }
 
@@ -192,7 +229,7 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
     const rect = canvas.getBoundingClientRect();
     const s = Math.min(rect.width / canvas.width, rect.height / canvas.height);
     return [(event.clientX - rect.left - (rect.width - canvas.width * s) / 2) / s,
-      (event.clientY - rect.top - (audience || controls !== document ? (rect.height - canvas.height * s) / 2 : 0)) / s];
+      (event.clientY - rect.top - (audience || controls !== document || document.fullscreenElement ? (rect.height - canvas.height * s) / 2 : 0)) / s];
   }
   canvas.style.touchAction = 'none';
   canvas.addEventListener('pointerdown', e => {
@@ -252,5 +289,5 @@ window.TdomMotion = function (paper, audience, controls = document, navigate, sy
     return animation.openMotionEditor({ animation, page: d.pages[page - 1], previous: d.pages[page - 2],
       number: page, close() { if (deck === d && current?.page === page) d.player?.resume(); }, ...settings });
   }
-  return { show, command, capture, receive, dispose, edit };
+  return { show, prepare, command, capture, receive, dispose, edit };
 };
