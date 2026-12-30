@@ -197,7 +197,7 @@ resident の TeX は、どの block も高さ `\maxdimen` の 1 枚の page（do
 13. dirty block の high-fidelity render と deferred chain を schedule する。
 14. `canonical.schedule(source, srcRev)` で正本 compile を予約する。
 
-beamer class は frame ごとに実ページ高と output routine を使うため、dormant galley のページ割りを表示できない。safety gate は `shipping-exact` 表示を選び、編集時は直前の canonical slides を保持する。差し替えには完成した Shipping 出力、または新しい canonical を使う。
+beamer class は frame ごとに実ページ高と output routine を使うため、dormant galley のページ割りを表示できない。safety gate は `shipping-exact` 表示を選び、編集時は直前の canonical slides を保持する。差し替えには完成した Shipping 出力、または新しい canonical を使う。開くときの walk も、この表示の文書では frame の単独の組版（boot rescue）を待たない。測っても画面に出ず、`/open` の応答だけが遅れるため。その分は開いたあとの pump が行う。
 
 beamer は overlay の 1 手ごとに 1 ページを出すので、PDF のページ数は frame の数と一致しない。どのページがどの frame の何手目かは、その run の `.nav` にある `\beamer@framepages` だけが持っている。`slide-map.js` がこれを読み、canonical の世代に `slides`（frame ごとの `from` / `to` / `steps`）として残す。`GET /canonical/slides` がそれを返し、beamer でない紙面では 404 になる。frame の行範囲（`fromLine` / `toLine`）は、root の source にある `frame` 環境の数が `.nav` の frame 数と一致するときだけ順番で対応づけ、`sourcePaired` で有無を示す（`\againframe`、マクロで作った frame、読み込んだファイルの中の frame があると数が合わず、行は付かない）。build-import で取り込んだ世代は `slides` を持たない。
 

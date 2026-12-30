@@ -1262,6 +1262,28 @@ test('a boot walk with the fork runners up measures first-ever rescues before /o
   }
 });
 
+test('a deck opens without waiting for the measure of its frames, which are never shown', opts, async () => {
+  const work = WORK + '-boot-rescue-deck';
+  rmSync(work, { recursive: true, force: true });
+  process.env.TDOM_ISO_REAL_FORK = '1';
+  let deck;
+  try { deck = new CheckpointEngine({ workDir: work }); } finally { delete process.env.TDOM_ISO_REAL_FORK; }
+  try {
+    const opened = deck.open([
+      '\\documentclass{beamer}', '\\begin{document}',
+      '\\begin{frame}{First}', 'Words of the first slide.', '\\end{frame}', '',
+      '\\begin{frame}{Second}', 'Words of the second slide.', '\\end{frame}',
+      '\\end{document}', '',
+    ].join('\n'));
+    await opened;
+    assert.ok(deck.realRoot?.pid > 0);
+    assert.equal(deck.previewPolicy, 'shipping-exact');
+    assert.deepEqual(deck.rescueLog.filter((r) => /^boot/.test(r.outcome)), [], 'no frame was compiled on the walk');
+  } finally {
+    await deck.close();
+  }
+});
+
 // --- real-output rescue root (TDOM_ISO_REAL_FORK) -------------------------
 //
 // Splitting environments used to be rescued COLD (a standalone lualatex,

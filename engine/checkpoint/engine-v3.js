@@ -2020,6 +2020,9 @@ export class CheckpointEngine {
    */
   async #bootIsoCompile(idx, cacheKey) {
     if (!(this.bootRescueBudgetMs > 0) || !this.realRoot?.pid || !this.checkpoints.get(0)) return null;
+    // Pages measured here are never shown under this policy (a deck's slides
+    // are the canonical ones): waiting for them only holds back /open.
+    if (this.previewPolicy === 'shipping-exact') return null;
     // the walk holds the chain lock: never behind another isolated compile
     // (a preview or an async rescue; #isoCompile runs one at a time)
     if ((this.isoQueued ?? 0) > 0) return null;
