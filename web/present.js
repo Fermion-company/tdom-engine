@@ -359,6 +359,9 @@
     if (ev.target instanceof HTMLButtonElement && (ev.key === ' ' || ev.key === 'Enter')) return;
     if (KEYS[ev.key]) { ev.preventDefault(); step(KEYS[ev.key]); return; }
     if (ev.key === 'r' || ev.key === 'R') { step('replay'); return; }
+    // (Escape leaves the slide show here as well: not every shell that shows this
+    // page ends the full screen on Escape by itself)
+    if (ev.key === 'Escape' && document.fullscreenElement) { ev.preventDefault(); void document.exitFullscreen().catch(() => {}); return; }
     if (!audience && ev.key === 'F5') { ev.preventDefault(); startShow(); return; }
     if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
