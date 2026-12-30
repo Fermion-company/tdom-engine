@@ -76,7 +76,7 @@ npm start
 | `GET /chunk/:id.svg` | exact chunk SVG |
 | `GET /font/:key` | TeX が使った font file |
 | `POST /font-fail` | browser font load failure の報告 |
-| `GET /canonical.pdf` | 最後に成功した canonical PDF |
+| `GET /canonical.pdf` | 最後に成功した canonical PDF。`?opening=<openRequestId>` はその open が開いている文書の最初の canonical だけ（第13章 §13.4） |
 | `GET /pdf` | 現 source を canonical layer で ensure して PDF を返す |
 | `GET /events` | SSE |
 | `GET /status` | queue/canonical/mode の軽量 status |

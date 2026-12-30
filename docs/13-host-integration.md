@@ -103,6 +103,8 @@ Electron ホストは `execPath: process.execPath` と `extraEnv: { ELECTRON_RUN
 
 長い本の 1 章だけを開く `/open` には、`POST /outer` と同じ中身の `book: { pdfPath, pages, before, afterFrom, chapter }` を付けられる。`reopen` と一緒に渡すと、章が組み上がるまでの間に打った段落を、Build の紙面に重ねる絵として返す（第10章 §10.4v）。章の canonical の始め方も変わる（§10.7b）。絵の行は `image: { svg, x, y, width, height }` を持ち、`cut` より下の行はそのページに入りきらない。
 
+`/open` に `openRequestId` を付けたホストは、その `/open` が答える前から `GET /canonical.pdf?opening=<openRequestId>[&max=<bytes>]` を尋ねられる。その open が開いている文書の最初の canonical が全 pass を終えていれば PDF が、まだなら 404 が返る。`max` を超える PDF は 413。返事の `X-Tdom-Opening` が尋ねた名前と同じであることを確かめる（この引数を知らない版は、別の文書の紙面を名前なしで返す。`/status` の `openingPaper: 1` で見分けられる）。見せる紙面を何も持たない文書で、live 面が出るまでの間に置く紙面として使う。Build を取り込む open と `book` 付きの open には答えない（第10章 §10.4w）。
+
 `focus({ offset })` は `POST /warm` を叩き、カーソル位置周辺の常駐チェーンを投機的に温める。文書が開かれる前は意味がないので `ok: false` を返す。
 
 ## 13.5 ライブドライバ
