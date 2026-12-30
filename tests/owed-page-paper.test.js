@@ -1619,6 +1619,167 @@ test('a sheet laid out again under the same source keeps its ink until its new l
   assert.deepEqual([v.front(2), v.front(3)], [[2], [3, 4]]);
 });
 
+// A long chapter opened for the first time, typed into before its first exact
+// paper: the resident count is the only one, and a late cut changes it under
+// the same source (19 sheets, 20, 19 again within a second). Both sheets in
+// sight went blank at 20 and came back at 19.
+// `carried`: as it was then. The typed sheet fills the pane, the reader's line
+// on it, and the top of the next one shows below; that one still owes a
+// picture of its own, as most sheets of such a chapter do, so its stage is the
+// older one and the next delivery builds it before the typed sheet.
+function firstOpening(carried = false) {
+  const v = reflow(pairs, { exact: false, anchor: 2, height: carried ? 900 : 1620 });
+  v.canonical = { rev: 0, pageCount: 0 };
+  v.committedCanonicalGeneration = null;
+  const edited = pairs.map(([id, h]) => [id, h, 'Edited ' + id]);
+  v.send(edited, [1, 2, 3, 4, 5, 6, 7, 8]);
+  // the keystroke: sheet 2 is of the newest source, sheet 3 of the one before
+  v.appliedSrcRev = 3;
+  const typed = edited.map(([id, h, text]) => [id, h, id === 3 ? 'Typed 3' : text]);
+  v.send(typed, carried ? [3, 2] : [2], carried ? [3] : []);
+  assert.deepEqual([v.pageDivs.get(2).dataset.provRev, v.pageDivs.get(3).dataset.provRev], ['3', '2']);
+  assert.deepEqual([...v.provisionalStages.keys()], carried ? [3] : []);
+  v.texts = () => [2, 3].map(n => v.frontRows(n).map(c => c.text));
+  v.typed = typed;
+  return v;
+}
+const openedSpread = [['Typed 3', 'Edited 4'], ['Edited 5', 'Edited 6']];
+const taller = typed => [[1, 8, 'Edited 1'], [2, 8, 'Edited 2'], ...typed.slice(2)];
+
+for (const carried of [false, true]) {
+  const when = 'before the first exact paper' + (carried ? ', the next sheet owing a picture and built first' : '');
+  test(when + ': a page count that grows keeps the sheets in sight until their new lists are ready', () => {
+    const v = firstOpening(carried);
+    const after = taller(v.typed);
+    v.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+    assert.equal(v.pageTopologyCount, 9);
+    assert.deepEqual(v.texts(), openedSpread, 'the ink in sight stays');
+    assert.equal(v.presentationPending([...v.pageDivs].slice(1, 3)), true);
+    v.advance(1200); // (past the reading line's own allowance)
+    assert.deepEqual(v.texts(), openedSpread);
+    // (kept for the swap only: not the sheet's own paper, so no place to read from or click into)
+    for (const n of [2, 3]) assert.equal(v.viewAnchorList(v.pageDivs.get(n)), null);
+    // one of the two is ready first: it does not stand beside the other's old lines
+    v.send(after, [3]);
+    assert.deepEqual(v.texts(), openedSpread, 'no sheet of the new layout beside one of the old');
+    v.send(after, [2]);
+    assert.deepEqual(v.texts(), [['Edited 2'], ['Typed 3', 'Edited 4']], 'both change together');
+    assert.ok(!v.pageDivs.get(2).heldBody && !v.pageDivs.get(3).heldBody);
+    assert.equal(v.presentationPending([...v.pageDivs].slice(1, 3)), false);
+  });
+
+  test(when + ': a page count that grows and comes back never blanks the sheets in sight', () => {
+    const v = firstOpening(carried);
+    const after = taller(v.typed);
+    v.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+    assert.deepEqual(v.texts(), openedSpread);
+    v.advance(120);
+    v.send(after, [3]);
+    assert.deepEqual(v.texts(), openedSpread);
+    v.advance(900);
+    assert.deepEqual(v.texts(), openedSpread);
+    // the count comes back, every sheet ready
+    v.send(v.typed, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(v.pageDivs.size, 8);
+    assert.deepEqual(v.texts(), openedSpread);
+    for (const n of [2, 3]) {
+      const page = v.pageDivs.get(n);
+      assert.ok(!page.heldBody, 'sheet ' + n + ' is its own paper again');
+      assert.equal(page.dataset.provRev, '3');
+      assert.equal(v.pagePainted(n), true);
+    }
+    assert.equal(v.presentationPending([...v.pageDivs].slice(1, 3)), false);
+  });
+
+  test(when + ': a page count that shrinks keeps the sheets in sight until their new lists are ready', () => {
+    const v = firstOpening(carried);
+    const after = v.typed.map(([id, h, text]) => [id, id <= 4 ? 2 : h, text]);
+    v.send(after, [1, 2, 3, 4, 5, 6, 7], [2, 3]);
+    assert.equal(v.pageTopologyCount, 7);
+    assert.deepEqual(v.texts(), openedSpread);
+    v.advance(1200);
+    assert.deepEqual(v.texts(), openedSpread);
+    v.send(after, [3]);
+    assert.deepEqual(v.texts(), openedSpread, 'no sheet of the new layout beside one of the old');
+    v.send(after, [2]);
+    assert.deepEqual(v.texts(), [['Edited 5', 'Edited 6'], ['Edited 7', 'Edited 8']]);
+    assert.equal(v.pageDivs.size, 7);
+  });
+}
+
+test('before the first exact paper, ink kept through a page-count change goes when its sheet can only wait for the exact page', () => {
+  // the engine says only the exact page can paint the sheet: nothing is kept for a swap that is minutes away
+  const waiting = firstOpening();
+  const after = taller(waiting.typed);
+  waiting.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+  waiting.send(after, [2], [2], 'canon');
+  assert.deepEqual(waiting.front(2), []);
+  assert.ok(!waiting.pageDivs.get(2).heldBody);
+
+  // the first exact paper lands meanwhile: the sheet is that page
+  const landed = firstOpening();
+  landed.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+  landed.canonical = { id: 3, rev: 3, pageCount: 9 };
+  landed.updateCanonState(2);
+  const page = landed.pageDivs.get(2);
+  assert.ok(page.classList.contains('is-final') && page.querySelector('img.canon'));
+  assert.equal(page.dataset.canonPresentedRev, '3');
+  assert.ok(!page.heldBody && !page.provisionalDl);
+
+  // the pictures do not come: after its allowance a sheet waits empty, as one that kept nothing, and
+  // the sheet that was ready beside it no longer waits for it
+  const late = firstOpening();
+  late.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2, 3]);
+  late.advance(1100);
+  late.send(after, [3]);
+  late.advance(1800);
+  assert.deepEqual(late.texts(), openedSpread, 'within the allowance');
+  late.advance(200);
+  assert.deepEqual(late.texts(), [[], ['Typed 3', 'Edited 4']]);
+  assert.ok(!late.pageDivs.get(2).heldBody && !late.pageDivs.get(3).heldBody);
+  late.advance(120000);
+  // (and a later list that still owes its picture has no old ink to bring back)
+  late.send(after, [2], [2]);
+  assert.deepEqual(late.front(2), []);
+  late.send(after, [2]);
+  assert.deepEqual(late.texts(), [['Edited 2'], ['Typed 3', 'Edited 4']]);
+
+  // scrolled away from: the sheets that are ready take the pane, and nothing kept comes back with the reader
+  const away = firstOpening();
+  away.send(after, [1, 2, 3, 4, 5, 6, 7, 8, 9], [2]);
+  assert.deepEqual(away.front(2), [3, 4]);
+  away.pagesEl.scrollTop = 4 * 820;
+  away.advance(50);
+  away.send(after, [9]);
+  away.pagesEl.scrollTop = 820;
+  assert.deepEqual(away.front(2), []);
+  assert.deepEqual(away.front(3), [3, 4]);
+});
+
+test('before the first exact paper, ink is not kept beside a sheet that already shows its lines in the new layout', () => {
+  const v = firstOpening();
+  const after = taller(v.typed);
+  // the lists from sheet 3 on come first, and those sheets change: sheet 3 has the rows sheet 2 still shows
+  v.send(after, [3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(v.texts(), [['Typed 3', 'Edited 4'], ['Typed 3', 'Edited 4']]);
+  // a keystroke on sheet 1 later, sheet 2's own list comes, owing a picture
+  v.appliedSrcRev = 4;
+  v.send(after.map(([id, h, text]) => [id, h, id === 1 ? 'Typed 1' : text]), [1, 2], [2]);
+  v.advance(1200);
+  assert.ok(!v.pageDivs.get(2).heldBody);
+  assert.deepEqual(v.texts(), [[], ['Typed 3', 'Edited 4']]);
+});
+
+test('before the first exact paper, lines an edit took away are not kept where the page count stays', () => {
+  const v = firstOpening();
+  // two rows of sheet 2 replaced by two others of the same height: eight sheets as before
+  const after = v.typed.map(([id, h, text]) => id === 3 || id === 4 ? [id + 20, h, 'New ' + id] : [id, h, text]);
+  v.appliedSrcRev = 4;
+  v.send(after, [2], [2], 'pending-exact', new Set(['b3', 'b4', 'b23', 'b24']));
+  assert.deepEqual(v.front(2), []);
+  assert.deepEqual(v.front(3), [5, 6]);
+});
+
 test('the first exact page of a sheet that nothing covers keeps its body when its head is already out of date', () => {
   const v = viewerOf(2), page = v.pageDivs.get(2);
   Object.assign(v.geometry, { topmargin: 0, headheight: 12, headsep: 24, textheight: 600, footskip: 30 });

@@ -1818,6 +1818,7 @@ function tryCommitProvisionalStages() {
       if (onlyRejectedInkChanged(prior.dl, dl, rejected)) {
         div.dataset.provNativeHold = '1';
         delete div.dataset.provPending;
+        div.provisionalPages = pageTopologyCount;
         continue;
       }
     }
@@ -1852,6 +1853,8 @@ function tryCommitProvisionalStages() {
     retirePendingFormulas(div);
     div.provisionalSnapshot = snapshot;
     div.provisionalDl = dl;
+    // (the page count of the layout this paper is a sheet of: canHoldBody)
+    div.provisionalPages = pageTopologyCount;
     div.dataset.prov = '1';
     div.dataset.provRev = String(sourceRev);
     delete div.dataset.provPending;
@@ -2643,6 +2646,7 @@ function dropProvisionalPaper(div) {
   div.querySelectorAll(':scope > .chunkwin').forEach(e => e.remove());
   div.provisionalSvgParts = null;
   div.provisionalDl = null;
+  div.provisionalPages = null;
   div.provisionalSnapshot = null;
   div.provisionalEpoch = (div.provisionalEpoch ?? 0) + 1;
   div.provisionalDropped = true;
@@ -2678,6 +2682,34 @@ function waitForDisplacedReadingLine(div, dl, paper) {
   return true;
 }
 
+// Before the first exact paper no exact page is on its way to take a sheet
+// over (the first compile of a long book takes minutes), and the sheets that
+// share lines with ink kept through a change of the page count wait for it
+// (provisionalCommitGroups). Such ink has this long, once: then its sheet
+// waits empty, as one that kept nothing, and the others go on.
+const RECOUNT_HOLD_MS = 3000;
+const recountHolds = new WeakMap(); // sheet -> { paper, deadline }
+function keepThroughRecount(div, paper, page) {
+  if (typeof setTimeout !== 'function') return false;
+  const before = recountHolds.get(div);
+  if (before?.paper === paper) return viewClock() < before.deadline;
+  const epoch = documentReset.adoptedEpoch;
+  const hold = { paper, deadline: viewClock() + RECOUNT_HOLD_MS };
+  recountHolds.set(div, hold);
+  const timer = setTimeout(() => {
+    if (!div.isConnected || pageDivs.get(page) !== div || recountHolds.get(div) !== hold || documentReset.pending ||
+        documentReset.adoptedEpoch !== epoch || div.heldBody !== 'provisionalDl' || div.provisionalDl !== paper) return;
+    // (a tail is being removed, or an exact paper has come, meanwhile: the sheet goes with that transaction)
+    if (provisionalRemovedPages.size ||
+        currentCanonicalPageCount(canonical, committedCanonicalGeneration, epoch, appliedSrcRev) !== null) return;
+    releaseHeldBody(div);
+    updateCanonState(page);
+    tryCommitProvisionalStages();
+  }, RECOUNT_HOLD_MS);
+  timer?.unref?.();
+  return true;
+}
+
 // Keep only the pixels that would otherwise disappear before a page-count
 // swap. The announced count can grow before the last list has arrived.
 function canHoldBody(div, dl, rev, exact) {
@@ -2695,7 +2727,13 @@ function canHoldBody(div, dl, rev, exact) {
     }
   }
   const count = currentCanonicalPageCount(canonical, committedCanonicalGeneration, documentReset.adoptedEpoch, rev);
-  if (!provisionalRemovedPages.size && (count === null || count === pageTopologyCount)) return false;
+  // Before the first exact paper the resident count is the only one, and a
+  // late cut changes it under the reader: the swap is from the count this
+  // sheet's paper was committed under (19 sheets became 20 and 19 again
+  // within a second, and both sheets in sight were blank meanwhile).
+  const laidOut = count === null && !exact && div.provisionalPages ? div.provisionalPages : null;
+  const recount = laidOut !== null && laidOut !== pageTopologyCount;
+  if (!provisionalRemovedPages.size && !recount && (count === null || count === pageTopologyCount)) return false;
   const old = exact ? div.exactListDl : div.provisionalDl;
   if (!old || div.classList.contains('awaiting-canonical')) return false;
   // A picture (even one with source hit boxes) is not a line of text.
@@ -2712,7 +2750,10 @@ function canHoldBody(div, dl, rev, exact) {
     if (other === div || other.heldBody) continue;
     const final = other.classList.contains('is-final');
     const shown = Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev);
-    if (shown > oldRev && sight.has(n)) {
+    // (in such a recount a sheet still of the layout this one is of has not
+    // switched, newer as its source may be: the one typed on, beside it)
+    const together = recount && !final && other.provisionalDl && other.provisionalPages === laidOut;
+    if (shown > oldRev && sight.has(n) && !together) {
       // A prior word edit may be newer than this sheet. Its replacement
       // in the same pending shrink has not yet received the moving text.
       const next = provisionalDisplayLists.get(n);
@@ -2720,11 +2761,14 @@ function canHoldBody(div, dl, rev, exact) {
           !pageListRev.has(n) || pageListRev.get(n) !== pageListRev.get(dl.page) ||
           paperOfAnotherPage(old, next)) return false;
     }
-    if (shown !== rev) continue;
+    // (and one that has left that layout may show these lines already, at any revision)
+    if (shown !== rev && (!recount || together)) continue;
     const painted = final ? other.exactListDl : other.provisionalDl;
     if (painted && !paperOfAnotherPage(old, painted)) return false;
   }
-  return true;
+  // (kept on that ground alone: a tail being removed, or an exact paper's
+  // other count, ends with its own transaction)
+  return !recount || provisionalRemovedPages.size > 0 || keepThroughRecount(div, old, dl.page);
 }
 function releaseHeldBody(div, { keepExact = false } = {}) {
   const body = div.heldBody;
