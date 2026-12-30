@@ -331,6 +331,21 @@
 
   const KEYS = { ArrowRight: 'next', ' ': 'next', PageDown: 'next', Enter: 'next', ArrowLeft: 'prev', PageUp: 'prev', Backspace: 'prev',
     ArrowDown: 'next-slide', ArrowUp: 'prev-slide', Home: 'first', End: 'last' };
+  // ---- the slide show on this very screen ----
+  // The presenter's own slide is taken to the whole screen, from the slide
+  // the talk is on; the talk's keys and a click go on as before, and Escape
+  // (the browser's own way out of the full screen) brings the presenter's
+  // screen back where the talk then stands.
+  function startShow() {
+    if (audience || !map) return;
+    if (overviewOpen()) setOverview(false);
+    const slide = $('now');
+    if (document.fullscreenElement === slide) return;
+    const enter = () => slide.requestFullscreen?.().catch(() => { $('message').textContent = 'この画面を全画面にできませんでした'; });
+    if (document.fullscreenElement) void document.exitFullscreen().then(enter, enter);
+    else void enter();
+  }
+
   window.addEventListener('keydown', (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     if (overviewOpen()) {
@@ -339,10 +354,12 @@
       else if (ev.key.startsWith('Arrow')) { ev.preventDefault(); pickInOverview(ev.key); }
       return;
     }
-    if (!audience && (ev.key === 'g' || ev.key === 'G')) { ev.preventDefault(); setOverview(true); return; }
+    // (not over the slide show: the overview would open unseen beneath it and take the keys)
+    if (!audience && (ev.key === 'g' || ev.key === 'G')) { ev.preventDefault(); if (document.fullscreenElement !== $('now')) setOverview(true); return; }
     if (ev.target instanceof HTMLButtonElement && (ev.key === ' ' || ev.key === 'Enter')) return;
     if (KEYS[ev.key]) { ev.preventDefault(); step(KEYS[ev.key]); return; }
     if (ev.key === 'r' || ev.key === 'R') { step('replay'); return; }
+    if (!audience && ev.key === 'F5') { ev.preventDefault(); startShow(); return; }
     if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
       if (document.fullscreenElement) void document.exitFullscreen();
@@ -380,6 +397,7 @@
     fetch('/present/timings', { cache: 'no-store' }).then((res) => res.json()).then((doc) => {
       for (const slide of doc.slides ?? []) before.set(slide.key, slide.ms);
     }).catch(() => {});
+    $('start-show').addEventListener('click', (ev) => { ev.currentTarget.blur(); startShow(); });
     $('open-audience').addEventListener('click', () => {
       window.open(`/present?view=audience#frame=${pos.frame}&step=${pos.step}`, 'tdom-audience', 'popup,width=1280,height=720');
     });

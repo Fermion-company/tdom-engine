@@ -215,6 +215,8 @@ embed 表示では、表示中の手にポインタを乗せると、つかむ�
 
 kkbeamer の動きの再生と編集は `web/kkbeamer/` の部品が行い、`web/present-motion.js` がそれを slide の表示と発表の画面につなぐ。`web/kkbeamer/` は写しで、元は別のリポジトリ kkbeamer（非公開）の `viewer/` にある。ここでは直さず、kkbeamer を直して `tools/tex64-sync.mjs` で書き出す。書き出しは各ファイルの SHA-256 を `SOURCE.json` に残し、`tests/kkbeamer-copy.test.js` が写しと比べる。
 
+発表者の画面の「この画面でスライドショー」（F5）は、発表者の画面の slide そのものを画面いっぱいに黒地で出す（`#now` の全画面）。送り戻しのキーとクリックはそのまま効き、時計も進む。Esc で発表者の画面に戻る。
+
 発表者の画面の「一覧」（G）は、全 slide を完成した姿（最後の手）で並べ、番号・手数・リハーサルの時間を添える。選んだ slide の最初の手へ発表が移り、ほかの窓もそれに従う。開いているあいだも時計は止めない。
 
 発表者の画面のメモ（`\note{...}`）は Markdown として読み、数式（`$…$`・`$$…$$`・`\(…\)`・`\[…\]`）は KaTeX で組む。数式は Markdown に渡す前に抜き出して印に置き換え（present-core.js `liftMath`）、あとで組んだものに戻す。メモに書かれた HTML は実行せず文字として出す。marked と KaTeX は `web/notes-vendor/` に同梱している（どちらも MIT）。

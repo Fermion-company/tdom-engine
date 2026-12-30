@@ -122,6 +122,12 @@
   #main { display: grid; grid-template-rows: minmax(0, 1.9fr) auto minmax(72px, 1fr); gap: 6px; min-width: 0; min-height: 0; padding: 20px 20px 16px; }
   #main .label { margin-top: 10px; }
   #now { cursor: pointer; }
+  /* The slide show on this very screen (present.js startShow): the slide of
+     the presenter's screen itself, taken to the whole screen on black, as
+     the audience's window shows it. The clock and the notes go on beneath. */
+  #now:fullscreen { padding: 0; border-radius: 0; background: #000; cursor: none; }
+  #now:fullscreen :is(img, canvas) { background: #000; object-position: 50% 50%; filter: none; }
+  #now:fullscreen::backdrop { background: #000; }
   #side { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 16px 20px; border-left: 1px solid var(--panel-border); overflow: auto; }
   #next { flex: none; aspect-ratio: 16 / 9.6; }
   /* the notes: the host's settings card, a muted fill without an edge */
@@ -208,6 +214,7 @@
     <button id="go-next" type="button" title="次へ（→）　スライド単位は ↓　最後へは End" aria-label="次へ"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
   <div id="rail">
+    <button id="start-show" type="button" title="この画面でスライドショーを始める（F5）　いまのスライドから。Esc で戻る" aria-label="この画面でスライドショー"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M10 8v5l4.5-2.5z" fill="currentColor"/><path d="M8 21h8M12 17v4"/></svg></button>
     <button id="open-overview" type="button" title="すべてのスライドを並べて、選んだスライドへ移る（G）" aria-label="スライド一覧"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="7" rx="1"/><rect x="13.5" y="4" width="7" height="7" rx="1"/><rect x="3.5" y="13" width="7" height="7" rx="1"/><rect x="13.5" y="13" width="7" height="7" rx="1"/></svg></button>
     <button id="open-audience" type="button" title="聴衆用の画面を開く（プロジェクター側へ移して F で全画面）" aria-label="聴衆用の画面を開く"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7M21 3l-9 9M10 5H4v15h15v-6"/></svg></button>
   </div>

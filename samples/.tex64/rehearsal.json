@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "files": {
+    "stress-test-ja.tex": {
+      "slides": {
+        "\\begin{frame}{スライド 2 の見出し}#1": 565
+      }
+    }
+  }
+}
