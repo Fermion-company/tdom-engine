@@ -7,7 +7,7 @@ import { runColdIsoCompile, runForkIsoCompile } from './iso-runner.js';
 
 export async function isoCompile(
   engine,
-  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false, wholeStrut = false, unbroken = false }
+  { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold = false, wholeStrut = false, unbroken = false, interactive = false }
 ) {
   // doomed-compile memo: the rescue key carries every input the compile
   // depends on, so a failure repeats deterministically — rethrow instead
@@ -79,6 +79,7 @@ export async function isoCompile(
       pdf,
       isoTex,
       awaitRender,
+      interactive,
     });
     if (!forked) {
       rmSync(jobdir, { recursive: true, force: true }); // the retry (if any) makes its own
@@ -123,7 +124,7 @@ export async function isoCompile(
     if ((st?.ships ?? 0) > 0 && !restored) {
       if (!process.env.TDOM_ISO_KEEP) rmSync(jobdir, { recursive: true, force: true });
       if (st.p1restore !== 1) {
-        return isoCompile(engine, { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold, wholeStrut: true });
+        return isoCompile(engine, { block, idx, why, forceCold, rescueCacheKey, needsRescue, awaitRender, isoCompileCold, noCold, wholeStrut: true, interactive });
       }
       const msg = `isolated rescue of ${block.id}: a float changed the room a longtable left on a page it split`;
       if (engine.isoFailCache.size > 200) engine.isoFailCache.clear();

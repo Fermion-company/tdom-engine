@@ -27,6 +27,7 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #ifdef __APPLE__
+#include <pthread.h>
 #include <pthread/qos.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -80,15 +81,77 @@ static int l_fork(lua_State *L) {
   return 1;
 }
 
+#ifdef __APPLE__
+/* How far QOS_CLASS_USER_INITIATED (37) stands above the default (31): the
+ * precedence that stands in for the class. */
+#define INTERACTIVE_PRECEDENCE 6
+
+/* The base priority the scheduler holds for this thread; -1 when it does
+ * not say. */
+static int thread_base_priority(thread_act_t thread) {
+  struct thread_extended_info info;
+  mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+  if (thread_info(thread, THREAD_EXTENDED_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS) return -1;
+  return info.pth_priority;
+}
+
+/* The thread's precedence in its task: 0 unless one was set. */
+static int thread_precedence(thread_act_t thread) {
+  thread_precedence_policy_data_t policy = { 0 };
+  mach_msg_type_number_t count = THREAD_PRECEDENCE_POLICY_COUNT;
+  boolean_t is_default = FALSE;
+  if (thread_policy_get(thread, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&policy, &count, &is_default) != KERN_SUCCESS) return 0;
+  return policy.importance;
+}
+
+static int set_thread_precedence(thread_act_t thread, int importance) {
+  thread_precedence_policy_data_t policy = { importance };
+  return thread_policy_set(thread, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&policy,
+    THREAD_PRECEDENCE_POLICY_COUNT) == KERN_SUCCESS;
+}
+#endif
+
+/* set_interactive(1): this thread does what the reader is waiting for.
+ * set_interactive(0): it does not. Returns whether the request was taken
+ * and, on macOS, the base priority the thread has now. Every job says
+ * which it is, and a waited-for one says 0 when it ends (daemon.lua,
+ * shipd.lua): the two calls alternate.
+ *
+ * macOS: QOS_CLASS_USER_INITIATED, where the kernel lets the class raise
+ * the thread. It does not for a program that an application started, as
+ * the engine and its TeX processes are: the request succeeds and the thread
+ * stays where it was, at priority 31 (in the application itself it goes to
+ * 37; macOS 27). There the thread takes the same distance as a precedence
+ * in its task, which asks for no class. A nice value of the process lowers
+ * either as before, and a task the system holds down stays held down.
+ * A thread that has had a precedence is refused a class from then on
+ * (EPERM, and so is a fork of it), so the precedence is also what brings
+ * it back. A fork inherits no precedence: its thread starts at the task's
+ * priority. */
 static int l_set_interactive(lua_State *L) {
-  int result = 0;
 #ifdef __APPLE__
   int interactive = lua_tointegerx(L, 1, NULL) != 0;
-  result = pthread_set_qos_class_self_np(
-    interactive ? QOS_CLASS_USER_INITIATED : QOS_CLASS_DEFAULT, 0);
-#endif
-  lua_pushboolean(L, result == 0);
+  thread_act_t self = pthread_mach_thread_np(pthread_self());
+  int ok;
+  if (interactive) {
+    int before = thread_base_priority(self);
+    int granted = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) == 0;
+    int after = thread_base_priority(self);
+    if (granted && after > before) ok = 1; /* the class raised it */
+    else ok = thread_precedence(self) == INTERACTIVE_PRECEDENCE || set_thread_precedence(self, INTERACTIVE_PRECEDENCE);
+  } else if (thread_precedence(self) != 0) {
+    ok = set_thread_precedence(self, 0);
+  } else {
+    int result = pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+    ok = result == 0 || result == EPERM; /* (EPERM: it has had a precedence, and is at the task's priority) */
+  }
+  lua_pushboolean(L, ok);
+  lua_pushinteger(L, thread_base_priority(self));
+  return 2;
+#else
+  lua_pushboolean(L, 1);
   return 1;
+#endif
 }
 
 /* Each resident continuation owns its PDF bytes as well as the backend's

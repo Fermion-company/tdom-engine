@@ -8,7 +8,7 @@ import { withProjectInputs } from '../project-inputs.js';
 
 const execFileP = promisify(execFile);
 
-export async function runForkIsoCompile(engine, { ck0, block, jobdir, pdf, isoTex, awaitRender }) {
+export async function runForkIsoCompile(engine, { ck0, block, jobdir, pdf, isoTex, awaitRender, interactive = false }) {
   // fork path: the ISO child chdir's to the jobdir, its lazily-opened
   // PDF (\jobname = driver) and state.json land there, and DONE fires
   // from stop_run after the PDF has been finalized
@@ -34,7 +34,8 @@ export async function runForkIsoCompile(engine, { ck0, block, jobdir, pdf, isoTe
   try {
     // jobdir percent-encoded: control-line tokens split on whitespace,
     // and macOS userData paths contain spaces ("Application Support")
-    ck0.send(`ISO ${isoId} ${encodeURIComponent(jobdir)} ${body.length}\n`);
+    // F: the reader waits for it (daemon.lua iso_fork)
+    ck0.send(`ISO ${isoId} ${encodeURIComponent(jobdir)} ${body.length}${interactive ? ' F' : ''}\n`);
     ck0.sendRaw(body);
     await done;
     if (!existsSync(pdf)) {

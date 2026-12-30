@@ -246,6 +246,37 @@ test('a file copied for a fork is written on where the copy ends, wherever the p
     'no gap is left in the copy where the parent\'s later bytes would have been');
 });
 
+test('a thread the reader waits for runs above the rest of its process, and a fork of it does not', {
+  skip: process.platform !== 'darwin' && 'only macOS has a priority to give',
+}, async t => {
+  const run = promisify(execFile);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tdom-shim-priority-')));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const env = { ...process.env, TDOM_MAX_CHECKPOINTS: '8' };
+  fs.writeFileSync(path.join(dir, 'cc.c'), 'int main(void) { return 0; }\n');
+  try {
+    await run('cc', [path.join(dir, 'cc.c'), '-o', path.join(dir, 'cc')], { env, timeout: 15000 });
+    await run('lualatex', ['--version'], { env, timeout: 5000 });
+  } catch (error) { t.skip(`cc/LuaTeX unavailable: ${error.message}`); return; }
+  fs.copyFileSync(src, path.join(dir, 'tdomfork.c'));
+  fs.copyFileSync(path.join(sourceDir, 'forkshim-probe.lua'), path.join(dir, 'forkshim-probe.lua'));
+  const so = await ensureShim(dir, { sourceDir: dir, env });
+  const { stdout } = await run('lualatex', ['--luaonly', path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/forkshim-interactive.lua'), so],
+    { env, cwd: dir, timeout: 15000 });
+  const [own, fork] = stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+  const [rest, waited, again, back, last] = own;
+  // A task the system holds down (taskpolicy -c utility, a background
+  // launch) keeps every thread at its ceiling: nothing to tell there.
+  if (rest !== 31 - os.getPriority()) { t.skip(`the test process is held at priority ${rest}`); return; }
+  // (the distance of QOS_CLASS_USER_INITIATED from the default: a program
+  // an application started is not granted the class itself)
+  assert.equal(waited, rest + 6, 'the request alone leaves the thread where it was');
+  assert.equal(again, waited, 'asked twice, raised once');
+  assert.equal(back, rest);
+  assert.equal(last, waited, 'raised again after a rest');
+  assert.deepEqual(fork, [rest, waited, rest], 'a fork starts at rest, and can be raised and brought back like its parent');
+});
+
 test('real compile, LuaTeX load, prebuilt install and missing-flush cache repair', async t => {
   const run = promisify(execFile);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdom-shim-smoke-'));

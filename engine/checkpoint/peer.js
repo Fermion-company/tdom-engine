@@ -82,7 +82,7 @@ export class Peer {
             chargeKb: Number(parts[5]) || 0 });
           break;
         case 'DONE':
-          this.engine._onMessage(this, { kind: 'DONE', id: parts[1] });
+          this.engine._onMessage(this, { kind: 'DONE', id: parts[1], ...(TRACE_JOB && parts[2] ? { priority: Number(parts[2]) } : {}) });
           break;
         case 'FORKED':
           this.engine._onMessage(this, { kind: 'FORKED', id: parts[1], pid: Number(parts[2]) });

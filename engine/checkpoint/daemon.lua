@@ -3093,6 +3093,8 @@ function tdom_report()
       doneFrac = os.gettimeofday and (TR1 - math.floor(TR1)) * 1000 or nil,
       gcFloorKb = TDOM_GC_FLOOR,
       interactive = JOB.interactive,
+      -- the base priority the scheduler gave the job (macOS; tdomfork.c set_interactive)
+      priority = JOB.priority,
     }
   end
   local capture = nil
@@ -3201,6 +3203,8 @@ function tdom_report()
   -- (Windows: and the private memory a clone of this checkpoint is charged)
   conn:send('CKPT ' .. CKPT .. ' ' .. fk.getpid() .. ' ' .. (TDOM_GC_FLOOR or 0) .. ' ' .. gc_ms ..
     (fk.commit and ' ' .. fk.commit() or '') .. '\n')
+  -- (the reader waited for the job, not for what this checkpoint does while it rests)
+  if JOB.interactive then fk.set_interactive(0) end
   local keystroke, list = JOB.keystroke, JOB.fontList
   JOB = nil
   SPARE.touched, SPARE.ms, SPARE.ahead, SPARE.base, SPARE.warmMs = nil, nil, nil, nil, nil
@@ -3954,7 +3958,7 @@ function tdom_wait()
           furniture.last, furniture.prior = nil, nil
         end
         SPARE.pid, SPARE.due, SPARE.owed = nil, false, false
-        fk.set_interactive(JOB.interactive and 1 or 0)
+        JOB.priority = select(2, fk.set_interactive(JOB.interactive and 1 or 0))
         gc_base_kb = tonumber(live_floor) or 0
         gc_guard_kb, gc_guard_ms = nil, 0
         -- Collected only by checkpoint_gc and gc_guard. A running collector
@@ -4130,7 +4134,7 @@ function tdom_wait()
       local jobdir = pctdecode(b)
       local len = tonumber(c) or 0
       local body = len > 0 and recv_exact(len) or ''
-      if iso_fork(id, jobdir, body) then
+      if iso_fork(id, jobdir, body, d == 'F') then
         return -- the ISO child: TeX now runs the injected program
       end
     end
@@ -4141,8 +4145,9 @@ end
 -- real-output root (pre-dormant, real \output). Parent: announces FORKED
 -- and returns false. Child: reconnects as 'iso', privatizes its PDF,
 -- injects the program and returns true so the caller hands control back
--- to TeX.
-function iso_fork(id, jobdir, body)
+-- to TeX. `interactive`: the reader waits for this compile (the block that
+-- is being typed in), as for a JOB of mode F.
+function iso_fork(id, jobdir, body, interactive)
   local wedge = take_wedge_fault()
   local pid = fork_for(id)
   if pid == 0 then
@@ -4155,6 +4160,7 @@ function iso_fork(id, jobdir, body)
     collectgarbage('restart')
     drop_capture()
     JOB = { id = id, ckpt = -1, body = body }
+    local priority = select(2, fk.set_interactive(interactive and 1 or 0))
     RENDER_MODE = false
     reconnect('iso', 0)
     assert(fk.publish_pdf(PDF_FD, jobdir .. '/driver.pdf'), 'cannot publish isolated PDF')
@@ -4165,7 +4171,8 @@ function iso_fork(id, jobdir, body)
     local notify = function()
       fk.flush()
       pcall(function()
-        conn:send('DONE ' .. id .. '\n')
+        -- (TDOM_TRACE_JOB: with the base priority the compile ran at)
+        conn:send('DONE ' .. id .. (TRACE_USAGE and priority and ' ' .. priority or '') .. '\n')
       end)
     end
     if luatexbase and luatexbase.add_to_callback then
@@ -4237,7 +4244,7 @@ function tdom_real_wait()
     if not line then
       fk._exit(0) -- orchestrator went away
     end
-    local cmd, a, b, c = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)')
+    local cmd, a, b, c, d = line:match('^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)%s*(%S*)')
     if cmd == 'DIE' then
       fk._exit(0)
     elseif cmd == 'PING' then
@@ -4253,7 +4260,7 @@ function tdom_real_wait()
       local jobdir = pctdecode(b)
       local len = tonumber(c) or 0
       local body = len > 0 and recv_exact(len) or ''
-      if iso_fork(id, jobdir, body) then
+      if iso_fork(id, jobdir, body, d == 'F') then
         return
       end
     else

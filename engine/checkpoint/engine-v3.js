@@ -991,6 +991,7 @@ export class CheckpointEngine {
       isoCompileCold: () => Promise.resolve(null),
       noCold: true,
       unbroken: true,
+      interactive: true, // (what was just typed, shown before the chapter stands)
     });
   }
 
@@ -1894,9 +1895,9 @@ export class CheckpointEngine {
     const cached = this.#isoCacheGet(key);
     const compiled = cached != null ? Promise.resolve(cached)
       // (the pump compiles as it always did, inside the preview job it holds)
-      : (pump ? this.#isoCompile(block, idx, 'async exact rescue', false, { expectKey: key })
+      : (pump ? this.#isoCompile(block, idx, 'async exact rescue', false, { expectKey: key, interactive: true })
         : withReplaceablePreviewJob(this, 'cold-rescue-preview',
-          () => this.#isoCompile(block, idx, 'cold preview', false, { noCold: true, expectKey: key })))
+          () => this.#isoCompile(block, idx, 'cold preview', false, { noCold: true, expectKey: key, interactive: true })))
         .then((iso) => {
           if (iso) this.#isoCacheSet(key, iso, baseKey);
           return iso;
@@ -2164,7 +2165,8 @@ export class CheckpointEngine {
     return run;
   }
 
-  async #isoCompileNow(block, idx, why, forceCold = false, { noCold = false, expectKey = null } = {}) {
+  // `interactive`: the compile of the block that is being typed in (#startColdRescueCompile)
+  async #isoCompileNow(block, idx, why, forceCold = false, { noCold = false, expectKey = null, interactive = false } = {}) {
     if (expectKey != null) {
       // The caller keyed its result when it queued the compile; the inputs
       // are read now, after the serial wait (a preview, a Build lease), in
@@ -2184,13 +2186,13 @@ export class CheckpointEngine {
     // rescues for the session either
     const forkBroken = this.isoForkBroken.has(block.id);
     try {
-      return await this.#isoCompileHelperCall(block, idx, why, forceCold, noCold, expectKey);
+      return await this.#isoCompileHelperCall(block, idx, why, forceCold, noCold, expectKey, interactive);
     } finally {
       if (noCold && !forkBroken) this.isoForkBroken.delete(block.id);
     }
   }
 
-  #isoCompileHelperCall(block, idx, why, forceCold, noCold, expectKey) {
+  #isoCompileHelperCall(block, idx, why, forceCold, noCold, expectKey, interactive = false) {
     return isoCompileHelper(this, {
       block,
       idx,
@@ -2204,6 +2206,7 @@ export class CheckpointEngine {
       // it checks the key again too.
       isoCompileCold: () => (noCold ? Promise.resolve(null) : this.#isoCompileNow(block, idx, why, true, { expectKey })),
       noCold,
+      interactive,
     });
   }
 
