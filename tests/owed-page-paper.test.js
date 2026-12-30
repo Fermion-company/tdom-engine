@@ -1757,17 +1757,31 @@ test('before the first exact paper, ink kept through a page-count change goes wh
 });
 
 test('before the first exact paper, ink is not kept beside a sheet that already shows its lines in the new layout', () => {
-  const v = firstOpening();
-  const after = taller(v.typed);
-  // the lists from sheet 3 on come first, and those sheets change: sheet 3 has the rows sheet 2 still shows
-  v.send(after, [3, 4, 5, 6, 7, 8, 9]);
-  assert.deepEqual(v.texts(), [['Typed 3', 'Edited 4'], ['Typed 3', 'Edited 4']]);
-  // a keystroke on sheet 1 later, sheet 2's own list comes, owing a picture
-  v.appliedSrcRev = 4;
-  v.send(after.map(([id, h, text]) => [id, h, id === 1 ? 'Typed 1' : text]), [1, 2], [2]);
-  v.advance(1200);
-  assert.ok(!v.pageDivs.get(2).heldBody);
-  assert.deepEqual(v.texts(), [[], ['Typed 3', 'Edited 4']]);
+  // the reader's line on sheet 4, the top of sheet 5 below it
+  const v = reflow(pairs, { exact: false, anchor: 4, height: 900 });
+  v.canonical = { rev: 0, pageCount: 0 };
+  v.committedCanonicalGeneration = null;
+  const edited = pairs.map(([id, h]) => [id, h, 'Edited ' + id]);
+  v.send(edited, [1, 2, 3, 4, 5, 6, 7, 8]);
+  // a late cut, ten sheets: rows 7 and 8 leave sheet 4, row 7 for sheet 5. Sheet 5 changes with its list;
+  // sheet 4, the reader's line on it, is left out of that commit (keepViewAnchorLine)
+  const cut = edited.map(([id, h, text]) => [id, id === 2 || id === 3 ? 8 : h, text]);
+  v.send(cut, [1, 2, 3]);
+  v.advance(60);
+  v.send(cut, [4, 5, 6, 7, 8, 9, 10], [6, 7, 8, 9]);
+  assert.deepEqual([v.front(4), v.front(5)], [[7, 8], [6, 7]]);
+  assert.deepEqual([4, 5].map(n => v.pageDivs.get(n).provisionalPages), [8, 10]);
+  v.advance(500);
+  // a keystroke elsewhere, and sheet 4's list comes again, owing a picture now: its paper is of the count
+  // before, but sheet 5, of the new count and of the revision before, shows row 7 already
+  v.appliedSrcRev = 3;
+  const typed = cut.map(([id, h, text]) => [id, h, id === 1 ? 'Typed 1' : text]);
+  v.send(typed, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [1, 3, 4, 7]);
+  v.advance(1100); // (past the reading line's own allowance)
+  assert.ok(!v.pageDivs.get(4).heldBody, 'rows 7 and 8 are not kept beside row 7');
+  assert.deepEqual([v.front(4), v.front(5)], [[], [6, 7]]);
+  v.send(typed, [4]);
+  assert.deepEqual([v.front(4), v.front(5)], [[4, 5], [6, 7]]);
 });
 
 test('before the first exact paper, lines an edit took away are not kept where the page count stays', () => {
@@ -1779,6 +1793,35 @@ test('before the first exact paper, lines an edit took away are not kept where t
   assert.deepEqual(v.front(2), []);
   assert.deepEqual(v.front(3), [5, 6]);
 });
+
+// The same once an exact paper is in hand, its count the one the resident count is compared with. The sheet typed
+// on shows resident paper of the newest source and of the page count before; the sheet beside it shows its exact
+// page, or older resident paper. That neighbour went blank when the count changed: a newer sheet in sight was
+// taken for one that had switched to the new layout, whichever of the two the delivery built first.
+for (const exact of [true, false]) for (const carried of [false, true]) for (const grows of [true, false]) {
+  test('with an exact paper, exact=' + exact + (carried ? ', the next sheet owing a picture and built first' : '') +
+      ': a page count that ' + (grows ? 'grows' : 'shrinks') + ' keeps the sheet beside the one typed on', () => {
+    const v = reflow(pairs, { exact, anchor: 2, height: carried ? 900 : 1620 });
+    const typed = pairs.map(([id, h]) => [id, h, id === 3 ? 'Typed 3' : 'Text ' + id]);
+    v.send(typed, carried ? [3, 2] : [2], carried ? [3] : []);
+    const texts = () => [2, 3].map(n => v.frontRows(n).map(c => c.text));
+    const spread = [['Typed 3', 'Text 4'], ['Text 5', 'Text 6']];
+    assert.deepEqual(texts(), spread);
+    assert.equal(v.pageDivs.get(2).dataset.provRev, '2');
+    const after = grows ? [[1, 8, 'Text 1'], [2, 8, 'Text 2'], ...typed.slice(2)]
+      : typed.map(([id, h, text]) => [id, id <= 4 ? 2 : h, text]);
+    v.send(after, Array.from({ length: grows ? 9 : 7 }, (_, i) => i + 1), [2, 3]);
+    assert.deepEqual(texts(), spread, 'the ink in sight stays');
+    v.advance(1200); // (past the reading line's own allowance)
+    assert.deepEqual(texts(), spread);
+    v.send(after, [3]);
+    assert.deepEqual(texts(), spread, 'no sheet of the new layout beside one of the old');
+    v.send(after, [2]);
+    assert.deepEqual(texts(), grows ? [['Text 2'], ['Typed 3', 'Text 4']] : [['Text 5', 'Text 6'], ['Text 7', 'Text 8']]);
+    assert.ok(!v.pageDivs.get(2).heldBody && !v.pageDivs.get(3).heldBody);
+    assert.equal(v.pageDivs.size, grows ? 9 : 7);
+  });
+}
 
 test('the first exact page of a sheet that nothing covers keeps its body when its head is already out of date', () => {
   const v = viewerOf(2), page = v.pageDivs.get(2);

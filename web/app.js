@@ -2710,6 +2710,15 @@ function keepThroughRecount(div, paper, page) {
   return true;
 }
 
+// The page count of the layout the paper a sheet shows is a sheet of: the
+// count its resident paper was committed under, or its exact page's
+// generation's. Null where that is not known.
+function sheetLayoutPages(div, exact) {
+  if (!exact) return div.provisionalDl && div.provisionalPages || null;
+  const generation = canonicalGenerations.get(Number(div.dataset.canonPresentedId));
+  return generation?.epoch === documentReset.adoptedEpoch && generation.pageCount || null;
+}
+
 // Keep only the pixels that would otherwise disappear before a page-count
 // swap. The announced count can grow before the last list has arrived.
 function canHoldBody(div, dl, rev, exact) {
@@ -2731,8 +2740,9 @@ function canHoldBody(div, dl, rev, exact) {
   // late cut changes it under the reader: the swap is from the count this
   // sheet's paper was committed under (19 sheets became 20 and 19 again
   // within a second, and both sheets in sight were blank meanwhile).
-  const laidOut = count === null && !exact && div.provisionalPages ? div.provisionalPages : null;
-  const recount = laidOut !== null && laidOut !== pageTopologyCount;
+  const laidOut = sheetLayoutPages(div, exact);
+  const moved = laidOut !== null && laidOut !== pageTopologyCount;
+  const recount = count === null && !exact && moved;
   if (!provisionalRemovedPages.size && !recount && (count === null || count === pageTopologyCount)) return false;
   const old = exact ? div.exactListDl : div.provisionalDl;
   if (!old || div.classList.contains('awaiting-canonical')) return false;
@@ -2750,9 +2760,10 @@ function canHoldBody(div, dl, rev, exact) {
     if (other === div || other.heldBody) continue;
     const final = other.classList.contains('is-final');
     const shown = Number(final ? other.dataset.canonPresentedRev : other.dataset.provRev);
-    // (in such a recount a sheet still of the layout this one is of has not
-    // switched, newer as its source may be: the one typed on, beside it)
-    const together = recount && !final && other.provisionalDl && other.provisionalPages === laidOut;
+    // (a sheet still of the layout this one is of has not switched, newer as
+    // its source may be: the one typed on, beside it. With an exact paper in
+    // hand too: the sheet beside the typed one went blank alone.)
+    const together = moved && sheetLayoutPages(other, final) === laidOut;
     if (shown > oldRev && sight.has(n) && !together) {
       // A prior word edit may be newer than this sheet. Its replacement
       // in the same pending shrink has not yet received the moving text.
