@@ -111,7 +111,7 @@ Second paragraph.
     assert.ok(!segs.some((seg) => /documentclass|never-loaded/.test(seg.text)), 'the chapter preamble is not typeset');
     // the group \subfile opens around the chapter, with its folder on the paths
     assert.ok(subfileOpenTeX(chapter[0]).startsWith('\\begingroup'));
-    assert.ok(subfileOpenTeX(chapter[0]).includes(`\\import@path{${chapter[0].importDir}}`));
+    assert.ok(subfileOpenTeX(chapter[0]).includes(`\\import@path{\\detokenize{${chapter[0].importDir}}}`));
     assert.equal(subfileOpenTeX(chapter[1]), '');
     assert.match(subfileCloseTeX(chapter.at(-1)), /\\endgroup\s*$/);
     assert.equal(subfileCloseTeX(chapter[0]), '');

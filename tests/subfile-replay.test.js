@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { documentBounds, segmentBody } from '../engine/segmenter.js';
 import { expandIncludes } from '../engine/checkpoint/include-expander.js';
@@ -206,7 +208,7 @@ test('a chapter opened on its own names its book from the project', async (t) =>
 
   const one = '% note\n' + chapter('One.');
   assert.equal(bookOfChapter(head(one), at), path.join(docDir, 'main.tex'));
-  assert.match(run(one), /^% note\n\\documentclass\[main\]\{subfiles\}\\makeatletter\\edef\\input@path\{\{parts\/\}\\input@path\}\\AtBeginDocument\{.*\\Ginput@path\}\}\}\\makeatother $/m);
+  assert.match(run(one), /^% note\n\\documentclass\[main\]\{subfiles\}\\makeatletter\\edef\\input@path\{\{\\detokenize\{parts\/\}\}\\input@path\}\\AtBeginDocument\{.*\\Ginput@path\}\}\}\\makeatother $/m);
   assert.equal(run(one).split('\n').length, head(one).split('\n').length, 'the lines stay');
   assert.equal(run(one, { docDir, sourceDir: docDir }), head(one), 'a document at the top is left alone');
   // The packages and boxes the book declares are the chapter's, not its body.
@@ -218,6 +220,38 @@ test('a chapter opened on its own names its book from the project', async (t) =>
   assert.match(run(one), /\\documentclass\[parts\/\.\.\/main\.tex\]\{subfiles\}/, 'not the file of that name beside the chapter');
 
   const plain = (name) => `\\documentclass{article}\n\\begin{document}\n\\input{${name}}\n\\end{document}\n`;
-  assert.match(run(plain('../macros')), /^\\makeatletter\\edef\\input@path\{\{parts\/\}\}\\AtBeginDocument\{.*\}\\makeatother \\documentclass\{article\}/);
+  assert.match(run(plain('../macros')), /^\\makeatletter\\edef\\input@path\{\{\\detokenize\{parts\/\}\}\}\\AtBeginDocument\{.*\}\\makeatother \\documentclass\{article\}/);
   for (const name of ['macros', '../gone', './macros']) assert.equal(run(plain(name)), head(plain(name)), name);
+});
+
+// A chapter names its pictures from its own folder (\subfix), and that
+// folder is wherever the reader keeps the book.
+test('a folder named with a space or a tilde stays on the input and graphics paths', async (t) => {
+  const { folderTeX, subfileGroupOpen, subfileGroupClose } = await import('../engine/checkpoint/subfile.js');
+  assert.equal(folderTeX('C:\\My Books\\one\\', '\\'), '\\detokenize{C:/My Books/one/}', 'a Windows folder, as TeX names it');
+  for (const name of ['', 'a%b/', 'a{b/', 'a#b/', 'a  b/', 'a^^b/', 'a"b/']) assert.equal(folderTeX(name, '/'), null, name);
+
+  const run = promisify(execFile);
+  if (!await run('lualatex', ['--version'], { timeout: 15_000 }).then(() => true, () => false)) { t.skip('lualatex not installed'); return; }
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-folder-name-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const chapters = ['My Book/tex', 'com~apple~CloudDocs/本 & notes_1/tex', 'plain/tex'];
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const read = chapters.map((name, i) => {
+    const folder = path.join(dir, name), figures = path.join(folder, '../figures');
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(figures);
+    writeFileSync(path.join(figures, `picture${i}.png`), pixel);
+    writeFileSync(path.join(folder, `part${i}.tex`), `\\typeout{part ${i} read}`);
+    return `${subfileGroupOpen(folder + '/')}\\setbox0\\hbox{\\includegraphics[width=${i + 7}pt]{\\subfix{../figures/picture${i}}}}` +
+      `\\typeout{picture ${i}: \\the\\wd0}\\input{part${i}}${subfileGroupClose()}\n`;
+  });
+  mkdirSync(path.join(dir, 'work'));
+  writeFileSync(path.join(dir, 'work/t.tex'), `\\documentclass{article}\\usepackage{graphicx,subfiles}\\begin{document}\n${read.join('')}Text.\\end{document}\n`);
+  const { stdout } = await run('lualatex', ['-interaction=nonstopmode', 't.tex'], { cwd: path.join(dir, 'work'), timeout: 60_000 })
+    .catch((error) => ({ stdout: error.stdout }));
+  chapters.forEach((name, i) => {
+    assert.ok(stdout.includes(`picture ${i}: ${i + 7}.0pt`), `the picture of ${name}`);
+    assert.ok(stdout.includes(`part ${i} read`), `the file beside ${name}`);
+  });
 });

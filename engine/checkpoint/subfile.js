@@ -24,15 +24,27 @@ export function documentBodyRange(text) {
   return end >= start ? { start, end } : { start, end: text.length };
 }
 
-// A folder name TeX would misread goes without the path entry: the group
-// still opens and closes, and files are found through the project root.
-const texSafe = (dir) => typeof dir === 'string' && dir !== '' && !/[\\%#{}~^&$\s]/.test(dir);
+/** A folder as TeX reads it on \input@path, or null. \detokenize makes
+ * every character of the name a plain one, the ~ of iCloud Drive's
+ * com~apple~CloudDocs too, and a space stays a space. A name the line itself
+ * would not carry (a comment sign, a brace, two spaces in a row) goes
+ * without the path entry: the group still opens and closes, and files are
+ * found through the project root. */
+export function folderTeX(dir, sep = path.sep) {
+  if (typeof dir !== 'string' || dir === '') return null;
+  const name = sep === '\\' ? dir.replaceAll(sep, '/') : dir;
+  return /[\\%#{}"\t\r\n]|\^\^| {2}|^ /.test(name) ? null : `\\detokenize{${name}}`;
+}
+
+// \documentclass drops the spaces of its option and reads it as TeX does.
+const optionSafe = (name) => name !== '' && !/[\\%#{}~^&$,=\[\]\s]/.test(name);
 
 /** The paths \subimport sets for the body of a chapter in `dir`. */
 export function importPathTeX(dir) {
-  if (!texSafe(dir)) return '';
+  const folder = folderTeX(dir);
+  if (!folder) return '';
   return '\\makeatletter' +
-    `\\protected@xdef\\import@path{${dir}}` +
+    `\\protected@xdef\\import@path{${folder}}` +
     '\\protected@edef\\input@path{{\\import@path}\\@ifundefined{input@path}{}{\\input@path}}' +
     '\\protected@edef\\Ginput@path{{\\import@path}\\@ifundefined{Ginput@path}{}{\\Ginput@path}}' +
     '\\makeatother ';
@@ -88,17 +100,18 @@ export function bookOfChapter(preamble, { docDir, sourceDir = docDir } = {}) {
 export function preambleFromFolder(preamble, source, { docDir, sourceDir = docDir } = {}) {
   if (!docDir || path.resolve(sourceDir) === path.resolve(docDir) || !isPathInside(docDir, sourceDir)) return preamble;
   const folder = path.relative(docDir, sourceDir).split(path.sep).join('/');
-  if (!texSafe(folder)) return preamble;
+  const searched = folderTeX(`${folder}/`);
+  if (!searched) return preamble;
   // (\graphicspath in the preamble sets a list of its own)
-  const search = (rest) => `\\makeatletter\\edef\\input@path{{${folder}/}${rest}}` +
-    `\\AtBeginDocument{\\@ifundefined{Ginput@path}{}{\\edef\\Ginput@path{{${folder}/}\\Ginput@path}}}\\makeatother `;
+  const search = (rest) => `\\makeatletter\\edef\\input@path{{${searched}}${rest}}` +
+    `\\AtBeginDocument{\\@ifundefined{Ginput@path}{}{\\edef\\Ginput@path{{${searched}}\\Ginput@path}}}\\makeatother `;
   const book = bookOfChapter(preamble, { docDir, sourceDir });
   if (book) {
     const name = path.relative(docDir, book).split(path.sep).join('/').replace(/\.tex$/, '');
-    if (!texSafe(name)) return preamble;
+    // (a file of that name beside the chapter would be found first)
+    const own = existsSync(path.join(sourceDir, `${name}.tex`));
+    if (!optionSafe(own ? folder : name)) return preamble;
     return preamble.replace(CHAPTER_CLASS, (_all, head, named, tail) => {
-      // (a file of that name beside the chapter would be found first)
-      const own = existsSync(path.join(sourceDir, `${name}.tex`));
       return `${head}${own ? `${folder}/${named}` : name}${tail}${search('\\input@path')}`;
     });
   }
