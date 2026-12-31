@@ -1126,6 +1126,11 @@ function adoptDoc(doc, replayingUpdate = false) {
   endChapterMove();
   outerUnplaced = true;
   layoutUnfinished = doc.layoutUnfinished === true;
+  // (before a sheet is made: the observer's turn can come after the first
+  // pages are put on theirs. And before the pane is emptied: asked of an empty
+  // pane, its width would cost the reader's place, which the pages put back
+  // before anything else asks would have kept)
+  keepOwnFitWidth();
   pagesEl.textContent = '';
   // the outer paper's sheets are not this document's pages: they stay
   pagesEl.append(outerBeforeEl, outerAfterEl);
@@ -12534,6 +12539,35 @@ function setHostPaperRange(min, max) {
   return changed;
 }
 
+// The paper's width at zoom 1 where no host names one (style.css #pages
+// --fit-width: 92% of the pane, 640px at most), kept as a length. As a share
+// of the pane every sheet takes its width from the pane's box, and once the
+// pane has its scrollbar inside this page's grid the browser lays every sheet
+// out again whenever one sheet got its ink and the next thing asked is where
+// a sheet stands (seen with both; with neither alone). The commit of a
+// document's first pages does that a sheet at a time: on a 102-page book a
+// fifth to a third of a second a sheet, during which this frame answers
+// nothing, and a host with no paper of the document to name a width from (a
+// first open) kept an empty pane for twenty seconds after the engine had
+// every page. A length costs a few milliseconds a sheet.
+const OWN_FIT = { share: 0.92, most: 640 };
+let ownFit = null; // { room, px }: the room the pane had without a scrollbar when the length was taken
+function keepOwnFitWidth() {
+  if (hostFitPx > 0) return;
+  const box = getComputedStyle(pagesEl);
+  const pad = (parseFloat(box.paddingLeft) || 0) + (parseFloat(box.paddingRight) || 0);
+  const inner = pagesEl.clientWidth - pad;
+  // (a pane with no box yet: the stylesheet's rule stands until it has one)
+  if (!(inner > 0)) return;
+  const room = pagesEl.offsetWidth - pad;
+  const px = Math.min(inner * OWN_FIT.share, OWN_FIT.most);
+  // (narrower sheets are shorter, and a scrollbar that went for that would
+  // come back with the wider ones: in a pane of one size the paper only narrows)
+  if (ownFit && ownFit.room === room && px >= ownFit.px) return;
+  ownFit = { room, px };
+  pagesEl.style.setProperty('--fit-width', `${px}px`);
+}
+
 // The paper point at the viewport centre, noted at rest (after a scroll, a
 // zoom, a restore), put back at the centre after a resize that draws the
 // paper at another width (a narrow pane: the paper is 92% of it). The page
@@ -12633,10 +12667,12 @@ pagesEl.addEventListener('scroll', () => {
 // (a pane that was hidden or resized brings other pages near, and keeps the
 // paper point the reader had at its centre: keepResizeAnchor)
 if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+  keepOwnFitWidth();
   keepResizeAnchor();
   stageDeferredNearSight();
   syncDocResyncVisibility();
 }).observe(pagesEl);
+keepOwnFitWidth();
 document.addEventListener('visibilitychange', syncDocResyncVisibility);
 // A same-origin embed can hide its iframe with CSS without resizing it.
 // Use the observer to wake recovery; the visibility check ignores covers.
@@ -13672,7 +13708,8 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         const ranged = setHostPaperRange(d.minPaperPx, d.maxPaperPx);
         const paperPx = Number(d.paperPx) > 0 ? Number(d.paperPx) : Number(d.fitPx) * zoom;
         // (the same widths again, as a held frame is told on each of its moves: nothing to do)
-        const same = pagesEl.style.getPropertyValue('--fit-width') === `${Number(d.fitPx)}px` &&
+        const same = hostFitPx === Number(d.fitPx) &&
+          pagesEl.style.getPropertyValue('--fit-width') === `${Number(d.fitPx)}px` &&
           Math.abs(paperPx / Number(d.fitPx) - zoom) < 1e-6;
         if (!same || ranged) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
       }

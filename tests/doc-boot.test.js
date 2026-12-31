@@ -23,7 +23,7 @@ function viewer(t) {
   Object.assign(v, {
     AbortController, shipWaveBatch: null, serverBootId: 'server', bootComplete: true, reads, synced, reports,
     navigator: { deviceMemory: 1 }, window: { parent: { postMessage() {} } }, embedActivationId: 'live',
-    embeddedViewport() {}, cancelDirectOpenings() {}, cancelObsoleteOpaqueBatches() {},
+    embeddedViewport() {}, cancelDirectOpenings() {}, cancelObsoleteOpaqueBatches() {}, keepOwnFitWidth() {},
     deferredDirectPresentationCommits: new Set(), directEditRevisits: [], shipGlyphCache: new Map(),
     statusEl: {}, editor: {}, outerBeforeEl: {}, outerAfterEl: {}, outerPaper: null, endChapterMove() {}, syncUnfinishedLayout() {}, syncEditorHighlight() {},
     syncCanonical() { synced.push(v.appliedSrcRev); }, renderInspector(r) { reports.push(r.rev); },
