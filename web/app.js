@@ -88,8 +88,20 @@ function applyOuterPaper(next) {
   // another: its pages stood for the sheets of the one still to come)
   const moved = otherChapter(outerPaper, next);
   const behind = !moved && outerUnplaced && pageDivs.size > 0 && appliedSrcRev > 0 && next?.srcRev > appliedSrcRev;
-  if (sameSheets && aspect === outerAspect && !behind) return;
-  const place = behind || moved ? sheetInView() ?? { sheet: next.before + 1, dy: 0 } : null;
+  // (the sheets before the chapter were put when the pane had no page: it has
+  // stood at its top since, on the Build's cover, which nobody chose. The
+  // reader starts on the chapter, as when its pages came first; a host that
+  // knows the reader's place takes them there.)
+  const unread = chapterUnread(next);
+  if (sameSheets && aspect === outerAspect && !behind) {
+    if (unread) startOnChapter();
+    // (pages in this paper with the pane where someone put it: read from here
+    // on, so that a reader who goes up to the cover later stays on it)
+    else if (next && pageDivs.size) outerUnplaced = false;
+    return;
+  }
+  const first = next && { sheet: next.before + 1, dy: 0 };
+  const place = behind || moved ? (unread ? first : sheetInView() ?? first) : null;
   if (moved && !outerPictureHere(next, place.sheet)) return;
   if (next && pageDivs.size) outerUnplaced = false;
   // the live page on screen stays where it is while sheets appear above it
@@ -111,9 +123,39 @@ function applyOuterPaper(next) {
   for (const div of pageDivs.values()) showBuildFrame(div);
   if (place) return beginChapterMove(place);
   if (layoutUnfinished && !chapterMove && next && pageDivs.size) beginChapterMove(null);
+  if (unread) return startOnChapter();
   if (anchor?.isConnected && Number.isFinite(anchorTop)) {
     pagesEl.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
   }
+}
+function chapterUnread(paper) {
+  return Boolean(paper) && outerUnplaced && pageDivs.size > 0 && pagesEl.scrollTop < 1 && outerBeforeEl.childElementCount > 0;
+}
+// The host's width (paper-width), which it sends before it shows this paper,
+// finds the pane on an edge where nobody reads: at its very top ('top'); the
+// Build's cover on top of a chapter still unread ('unread', which a status a
+// second on would start: the host showed the cover first); or the top of the
+// chapter's first page, where the pane was put ('chapter'). The pane is held
+// to that edge, not to the line at its centre like a reader's place: there a
+// short document opened a little way down its first page, and the chapter
+// with the top of its first page at the centre of the pane (the zoom took the
+// nearest page of its own for the cover's), where a place handed back later
+// was the edge of a sheet.
+function paneOnEdge() {
+  if (chapterUnread(outerPaper)) return 'unread';
+  if (pagesEl.scrollTop < 1) return 'top';
+  const first = outerPaper ? pageDivs.get(1) : null;
+  return first && Math.abs(first.getBoundingClientRect().top - pagesEl.getBoundingClientRect().top) <= 1 ? 'chapter' : null;
+}
+function keepPaneEdge(edge) {
+  if (edge === 'top' || edge === 'unread') pagesEl.scrollTop = 0;
+  if (edge === 'unread') applyOuterPaper(outerPaper);
+  else if (edge === 'chapter') startOnChapter();
+}
+function startOnChapter() {
+  outerUnplaced = false;
+  const page = pageDivs.get(1) ?? pagesEl.querySelector('.page');
+  if (page && !viewAnchorHeld()) pagesEl.scrollTop += page.getBoundingClientRect().top - pagesEl.getBoundingClientRect().top;
 }
 
 // The host moved Live to another chapter: the outer paper names the new range
@@ -13713,7 +13755,10 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
         const same = hostFitPx === Number(d.fitPx) &&
           pagesEl.style.getPropertyValue('--fit-width') === `${Number(d.fitPx)}px` &&
           Math.abs(paperPx / Number(d.fitPx) - zoom) < 1e-6;
+        // (a pane on an edge where nobody reads is held to the edge: paneOnEdge)
+        const edge = paneOnEdge();
         if (!same || ranged) setZoom(paperPx / Number(d.fitPx), null, { fitPx: Number(d.fitPx), quiet: true });
+        keepPaneEdge(edge);
       }
       else if (d.action === 'prepare-slides' && ev.source === window.parent) {
         editorSlides?.prepare(Number(d.page));

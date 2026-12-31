@@ -55,7 +55,7 @@ function viewer(extra = {}) {
     document: { createElement: () => new Element() }, pagesEl, pageDivs: new Map(), appliedSrcRev: 1, canonical: null,
     provisionalDisplayLists: new Map(), pageTopologyCount: 0, activePaperGeometry: () => ({ width: 600, height: HEIGHT }), viewAnchorHeld: () => false, showBuildFrame() {}, ...extra,
   };
-  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout; this.typed = takeChapterPatch;`, state);
+  vm.runInNewContext(`${SECTION}\nthis.applyOuterPaper = applyOuterPaper; this.paneOnEdge = paneOnEdge; this.keepPaneEdge = keepPaneEdge; this.moved = () => (chapterMove ? syncChapterMove() : holdOuterPlace()); this.moving = () => chapterMove !== null; this.unfinished = syncUnfinishedLayout; this.typed = takeChapterPatch;`, state);
   const settle = () => { state.moved(); };
   // what the reader sees: a page's own text, or the Build's sheet
   const face = (div) => (div.classes.has('outer-page') ? `Build ${div.dataset.sheet}`
@@ -64,6 +64,7 @@ function viewer(extra = {}) {
     // the sheets with something typed on them
     typed: (patch) => state.typed(patch),
     dressed: () => sheets().map((e) => (e.classes.has('outer-page') ? e : e.chapterCover)).filter((e) => e?.children.some((c) => c.classes.has('chapter-patch'))).map((e) => Number(e.dataset.sheet)),
+    edge: () => state.paneOnEdge(), keep: (edge) => state.keepPaneEdge(edge),
     pagesEl, outer: (paper) => state.applyOuterPaper(paper), moving: state.moving, unfinished: (left) => state.unfinished(left),
     sheets: () => sheets().map(face),
     // the layout of `total` pages, the lists of the first `count` of them
@@ -249,10 +250,108 @@ test('the same when the host\'s paper is known before the document is', () => {
   v.outer(paper('b.tex', 20, 40, 2)); // (adoptDoc, once its pages are in)
   assert.ok(v.moving());
   assert.equal(v.on(1), 'Build 21');
+  assert.equal(v.shows(), 'Build 21', 'on the chapter, as when the pages came first');
   v.scrollTo('Build 34'); // (the host's handoff)
   v.lists(2, 19);
   v.page(14, 'b14', 2);
   assert.equal(v.shows(), 'b14');
+});
+
+// A chapter of a long book opened beside its Build came up on the Build's
+// cover whenever the host's paper was known before the first page was: the
+// sheets before the chapter went into an empty pane, which stood at its top
+// from then on, with the chapter being typed in far below.
+test('pages put into a paper whose sheets were there first: the reader starts on the chapter, not on the cover', () => {
+  const v = viewer();
+  v.outer(paper('b.tex', 20, 40, 1));
+  assert.equal(v.shows(), 'Build 1'); // (nothing else is there yet)
+  v.lists(1, 3);
+  for (let n = 1; n <= 3; n++) v.page(n, `b${n}`, 1);
+  v.outer(paper('b.tex', 20, 40, 1)); // (adoptDoc, once its pages are in)
+  assert.equal(v.shows(), 'b1');
+  assert.equal(v.moving(), false);
+  // once: a reader who goes up to the cover afterwards stays there
+  v.scrollTo('Build 1');
+  v.outer(paper('b.tex', 20, 40, 1)); // (the next status poll)
+  assert.equal(v.shows(), 'Build 1');
+});
+
+test('a reader who went to a sheet before the pages came stays on it', () => {
+  const v = viewer();
+  v.outer(paper('b.tex', 20, 40, 1));
+  v.scrollTo('Build 7'); // (the reader, or the host's handoff)
+  v.lists(1, 3);
+  for (let n = 1; n <= 3; n++) v.page(n, `b${n}`, 1);
+  v.outer(paper('b.tex', 20, 40, 1));
+  assert.equal(v.shows(), 'Build 7');
+  // and is not taken to the chapter when they go up to the cover later
+  v.scrollTo('Build 1');
+  v.outer(paper('b.tex', 20, 40, 1));
+  assert.equal(v.shows(), 'Build 1');
+});
+
+// The host's width (paper-width) comes before it shows the paper. The zoom it
+// brings holds a reader to the line at the pane's centre; for a pane on an
+// edge that nobody reads at, that line was the wrong thing to hold: the
+// chapter came up with the top of its first page at the centre of the pane
+// (the zoom took the nearest page of its own for the cover's), and the status
+// that starts an unread chapter is a second apart.
+const width = (v, zoom = () => {}) => { const edge = v.edge(); zoom(); v.keep(edge); return edge; };
+test('the host\'s width starts an unread chapter at once, wherever its zoom left the pane', () => {
+  const v = viewer();
+  v.outer(paper('b.tex', 20, 40, 1));
+  v.lists(1, 3);
+  for (let n = 1; n <= 3; n++) v.page(n, `b${n}`, 1);
+  assert.equal(v.shows(), 'Build 1'); // (no status since the pages came)
+  assert.equal(width(v, () => { v.pagesEl.scrollTop = 20 * HEIGHT - HEIGHT / 2; }), 'unread');
+  assert.equal(v.pagesEl.scrollTop, 20 * HEIGHT, 'the top of the chapter\'s first page at the pane\'s');
+  // put there, it stays there through a later width
+  assert.equal(width(v, () => { v.pagesEl.scrollTop += 39; }), 'chapter');
+  assert.equal(v.pagesEl.scrollTop, 20 * HEIGHT);
+  // a reader in the chapter keeps what the zoom kept for them
+  v.pagesEl.scrollTop += 300;
+  assert.equal(width(v, () => { v.pagesEl.scrollTop += 39; }), null);
+  assert.equal(v.pagesEl.scrollTop, 20 * HEIGHT + 339);
+  // and one who went up to the cover stays on it
+  v.scrollTo('Build 1');
+  assert.equal(width(v, () => { v.pagesEl.scrollTop += 39; }), 'top');
+  assert.equal(v.shows(), 'Build 1');
+  assert.equal(v.pagesEl.scrollTop, 0);
+});
+
+test('a pane at the very top of a paper with no Build around it stays there through the host\'s width', () => {
+  const v = viewer();
+  v.lists(1, 3);
+  for (let n = 1; n <= 3; n++) v.page(n, `s${n}`, 1);
+  assert.equal(width(v, () => { v.pagesEl.scrollTop = 130; }), 'top');
+  assert.equal(v.pagesEl.scrollTop, 0);
+  // (the top of a later page is a reader's place like any other)
+  v.pagesEl.scrollTop = HEIGHT;
+  assert.equal(width(v, () => { v.pagesEl.scrollTop += 39; }), null);
+  assert.equal(v.pagesEl.scrollTop, HEIGHT + 39);
+});
+
+test('the frame holds the pane\'s edge around the zoom the host\'s width brings', () => {
+  const at = app.indexOf("else if (d.action === 'paper-width'");
+  const handler = app.slice(at, app.indexOf("else if (d.action === 'prepare-slides'", at));
+  assert.match(handler, /const edge = paneOnEdge\(\);\n\s*if \(!same \|\| ranged\) setZoom\([^\n]*\n\s*keepPaneEdge\(edge\);/);
+});
+
+// (a first start: the paper's proportions are known only with the document,
+// and the sheets put before it are given them as its pages come)
+test('the same when the sheets that were there first change their proportions as the pages come', () => {
+  let width = 0;
+  const v = viewer({ activePaperGeometry: () => ({ width, height: HEIGHT }) });
+  v.outer(paper('b.tex', 20, 40, 1));
+  v.lists(1, 3);
+  for (let n = 1; n <= 3; n++) v.page(n, `b${n}`, 1);
+  width = 600;
+  v.outer(paper('b.tex', 20, 40, 1));
+  assert.equal(v.shows(), 'b1');
+  assert.equal(v.moving(), false);
+  v.scrollTo('Build 1');
+  v.outer(paper('b.tex', 20, 40, 1));
+  assert.equal(v.shows(), 'Build 1');
 });
 
 test('the paper of the chapter the document was opened on covers nothing', () => {
