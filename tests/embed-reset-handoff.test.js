@@ -733,6 +733,33 @@ test('the handed-off point is clamped once to the sheet it lands on, for the scr
   assert.equal(viewer.snapshot().tokenPointShown, true);
 });
 
+// A place on the very edge of a sheet (the static viewer's centre stood on the
+// top of a page, or between two: the nearer one at y 0) is put at the centre
+// by a scroll offset of whole pixels: a fraction of a pixel off it. The sheet
+// then did not hold the centre, the point was never shown, and the host kept
+// its static page over the typed paper until its stall ran out (8 s).
+test('a point on the edge of its sheet is shown where a whole-pixel scroll puts it', async () => {
+  const viewer = outerViewer({ before: 2, afterFrom: 6, pages: 8, live: 3 });
+  viewer.pagesEl.clientHeight = 801; // (the centre on half a pixel)
+  const scrollTo = viewer.pagesEl.scrollTo;
+  viewer.pagesEl.scrollTo = ({ top }) => scrollTo({ top: Math.floor(top) });
+  viewer.jump({ page: 3, livePage: 1, x: 0, y: 0, blockY: 0, blockHeight: 0, marker: false, viewportToken: 'e:1' });
+  await viewer.flush();
+  assert.equal(viewer.pageDivs.get(1).getBoundingClientRect().top, 401, 'half a pixel under the centre');
+  assert.equal(viewer.snapshot().tokenSheetShown, true);
+  assert.equal(viewer.snapshot().tokenPointShown, true);
+  // its foot as well
+  viewer.pagesEl.scrollTo = ({ top }) => scrollTo({ top: Math.ceil(top) });
+  viewer.jump({ page: 3, livePage: 1, x: 0, y: 800, blockY: 800, blockHeight: 0, marker: false, viewportToken: 'e:2' });
+  await viewer.flush();
+  assert.equal(viewer.pageDivs.get(1).getBoundingClientRect().bottom, 400);
+  assert.equal(viewer.snapshot().tokenPointShown, true);
+  // (a sheet that has left the centre by more than that is not the one shown)
+  viewer.pagesEl.scrollTop += 2;
+  assert.equal(viewer.snapshot().tokenSheetShown, false);
+  assert.equal(viewer.snapshot().tokenPointShown, false);
+});
+
 // audit/scratch boundaries.mjs: the token proved only the sheet. Acknowledged
 // at y=300 on live page 3, the frame still confirmed it with y=500 at the
 // centre.

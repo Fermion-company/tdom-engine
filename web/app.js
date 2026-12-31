@@ -12789,7 +12789,9 @@ if (window.frameElement && typeof IntersectionObserverEntry === 'function' &&
       if (!inViewport(element, viewport)) return false;
       const rect = element.getBoundingClientRect();
       const centre = viewport.top + pagesEl.clientHeight / 2;
-      if (rect.top <= centre && rect.bottom >= centre) return true;
+      // (within a pixel: a point on the sheet's own edge is put there by a
+      // scroll offset of whole pixels, a fraction short of the centre)
+      if (rect.top <= centre + 1 && rect.bottom >= centre - 1) return true;
       if (pagesEl.scrollTop <= 1 && rect.top < centre) return true;
       const end = Number(pagesEl.scrollHeight) - pagesEl.clientHeight;
       return Number.isFinite(end) && pagesEl.scrollTop >= end - 1 && rect.bottom > centre;
