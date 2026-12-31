@@ -487,6 +487,17 @@ viewer はページを差し替える前に読者の位置（viewport の中央�
 - **章を移るとき**は、block を章の文から `chapterAside` で切る（edit の順番が来て engine が block を切るまで待たない）。`MovedChapter` が打鍵ごとに作り直し、stream の `chapter-patch` で viewer へ送る。viewer（`takeChapterPatch`）は Build のシートの上に重ね、そのページが組み上がったら外す。
 - **章を移っている間の読者の場所**: ページが組み上がるたびに `syncChapterMove` が同じシートを同じ高さへ戻す。読者が動かした分は、scroll の event が届く前でも `scrollTop` の差で分かるので、戻す高さに足す（以前は、その間にページが 1 枚届くと元の場所へ引き戻していた）。
 
+## 10.4w 開き終わる前の最初の紙面（`/canonical.pdf?opening=`）
+
+`/open` が答えるのは boot と walk が終わってからで、ホストの live 面はそれまで出ない。一方、最初の canonical は walk と並んで走り（docs/08 §8.2）、walk より先に終わることがある。前回の紙面（`reopen-state`）も Build の PDF も無い文書では、その間ホストに見せるものが無い。そこで、開いている最中の文書の canonical を、open の名前で取れるようにした。
+
+- **口**: `GET /canonical.pdf?opening=<openRequestId>[&max=<bytes>]`。engine の待ち行列を通らないので `/open` の最中に答える。`server.js` の `openingPaper = { id, rev }` が「いまの文書を作った open」と、その open が公開する revision（`srcRev + 1`、`engine.open()` が baseline を予約する revision）を持つ。
+- **返すもの**: `canonical.last` がその revision のときだけ、その PDF。`last` は全 pass が終わった世代しか指さない（aux が変わらなくなるか `MAX_PASSES`）ので、番号や目次が決まる前の pass の紙面は出ない。返事は `X-Tdom-Opening: <id>` と `Content-Length` を持つ。この引数を知らない版の server は、持っている紙面（前の文書のものかもしれない）を名前なしで返すので、ホストは名前の無い返事を捨てる。`/status` の `openingPaper: 1` がこの口のある印。
+- **返さないとき**（404）: その名前の open がいまの文書を作っていない（前の文書の open、まだ `setDocumentContext` に達していない次の open、知らない名前）、canonical がまだ無い、打鍵で canonical が次の revision へ進んだ。`beginDocumentReset()` が `openingPaper` を消し、`setDocumentContext()` が前の文書の世代を消した後でだけ置き直すので、前の文書の紙面が次の open の名前で出ることは無い。`max` より大きい PDF は 413。
+- **名前を置かない open**: Build を取り込む open（`canonicalBuild`）と、長い本の 1 章だけを開く open（`book`）。どちらもホストが Build の紙面を持っている。
+- **どれだけ先に出るか**（自作の文書、10 コアの機械。ほかの TeX も動いていて、load average が 6 前後のときと 8〜15 のときに 1〜2 回ずつ。数字は canonical の完成・`/open` の返事の順）: 初めて開く 5〜15 ページの文書（3 pass）は canonical の方が後で、何も変わらない。初めて開く 102 ページの book は、load が低ければほぼ同時（5.8 s・5.7 s）、高ければ canonical が先（6.8 s・8.1 s、17.8 s・22.7 s）。開き直し（aux の種で 1 pass、docs/08 §8.2b'）は canonical が先で、二段組 22 ページで 1.2 s・2.2 s（load が高いとき 3.4 s・7.3 s）、102 ページの book で 2.0 s・5.0 s（同 3.2 s・8.8 s）。開き直しで前回の紙面が無いのは、二段組や landscape など `previewPolicy` が `structured` でない文書（`reopen-record.js` の `reopenSnapshot` が残さない）と、前の session が紙面を残す前に終わった文書。
+- test は `tests/opening-paper.test.js`。
+
 ## 10.5 definition edit
 
 body block の `\def`、`\newcommand`、`\renewcommand`、`\let`、`\newenvironment`、`\newcounter`、`\setlength`、`\catcode`、`\pagestyle` などは、下流 block の意味を state vector だけでは追えない可能性がある。

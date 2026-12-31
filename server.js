@@ -2318,10 +2318,16 @@ function broadcast(payload) {
 }
 
 let pendingDocumentReset = null;
+// The open that made the document the engine has, and the revision it
+// publishes: { id, rev }. The exact paper of that revision is the document's
+// first, and a host with no paper of the document asks for it by the open's
+// name while /open is still unanswered (GET /canonical.pdf?opening=).
+let openingPaper = null;
 
 function beginDocumentReset(reason) {
   reopening?.abort();
   reopening = null;
+  openingPaper = null;
   documentEpoch += 1;
   firstPaperDom = null;
   documentStartSrcRev = null;
@@ -3672,6 +3678,8 @@ const server = http.createServer(async (req, res) => {
         boot: BOOT_ID,
         port: PORT,
         ...(openingMirror ? { reopenPreview: 2, reopenState: 2, reopenOutcome: reopening?.outcome } : {}),
+        // GET /canonical.pdf?opening=<openRequestId> is answered
+        openingPaper: 1,
         busy: engineBusy > 0 || furniturePending,
         queued: engineBusy,
         busyMs: engineBusy > 0 ? Date.now() - engineBusySince : 0,
@@ -4744,6 +4752,24 @@ const server = http.createServer(async (req, res) => {
     // preview converged to — never triggers a compile (the compare view's
     // left column auto-refreshes from here on every canonical SSE event)
     if (req.method === 'GET' && url.pathname === '/canonical.pdf') {
+      // `opening`: the paper of the document that open is making, and of no
+      // other (the one before it, the one after it, a later revision). It is
+      // there once every pass of the first exact compile is done, which can
+      // be well before the walk is. The answer names the open: a server
+      // that does not know the parameter answers with whatever it has.
+      // `max`: the most bytes the host takes.
+      const opening = url.searchParams.get('opening');
+      if (opening !== null) {
+        const landed = openingPaper?.id === opening ? engine.canonical.info() : null;
+        const body = landed?.id && landed.rev === openingPaper.rev ? engine.canonical.pdfBytes() : null;
+        const max = Number(url.searchParams.get('max'));
+        const large = body && max > 0 && body.length > max;
+        res.writeHead(!body ? 404 : large ? 413 : 200, {
+          'Cache-Control': 'no-store',
+          ...(body && !large ? { 'Content-Type': 'application/pdf', 'Content-Length': body.length, 'X-Tdom-Opening': opening } : {}),
+        });
+        return res.end(body && !large ? body : undefined);
+      }
       const epoch = url.searchParams.get('documentEpoch');
       if (epoch !== null && Number(epoch) !== documentEpoch) return json(res, { error: 'stale document epoch' }, 409);
       const body = engine.canonical.pdfBytes(url.searchParams.get('c'));
@@ -4918,6 +4944,8 @@ const server = http.createServer(async (req, res) => {
           let preparedImport = null;
           let importStatus = requestedImport ? { requested: true, adopted: false, reason: 'not-prepared' } : null;
           const expectedSrcRev = engine.srcRev + 1;
+          // (a Build's paper, or the sheets of the book around a chapter: the host has those)
+          if (openRequestId !== null && !requestedImport && !body.book) openingPaper = { id: openRequestId, rev: expectedSrcRev };
           if (requestedImport) {
             const validation = await validateCanonicalBuildImport({
               candidate: requestedImport,
