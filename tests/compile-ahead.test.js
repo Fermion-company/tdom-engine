@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -558,4 +559,28 @@ test('a work directory that takes no file: the compile says so, nothing is throw
   mkdirSync(at('work', 'canon.tex'));
   assert.equal(c.compileAhead(`${root}%\n`), null);
   rmSync(at('work', 'canon.tex'), { recursive: true });
+});
+
+test('a file an earlier engine left aside is not put over the one this run writes', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tdom-ahead-left-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (name) => path.join(dir, name);
+  const idle = () => Object.assign(new Promise(() => {}), { child: { pid: 0, stdout: new EventEmitter(), stdin: new EventEmitter() } });
+  const run = (writes) => new CompileAhead({ text: 'root', run: idle(), kill() {}, inputEpoch: 0, furnitureWatch: '', now: () => 0, dir, writes });
+  for (const name of ['canon.log', 'canon.pdf']) writeFileSync(at(name), `${name} of the first`);
+  // (that engine ended while its run was held: nobody took the name off again)
+  writeFileSync(at('canon.pdf.ahead'), 'the head of a PDF');
+  const first = run(['canon.log', 'canon.pdf']), second = run(first.writes);
+  second.hold = async () => { second.held = true; };
+  const giveBack = first.makeWay(() => {
+    writeFileSync(at('canon.log'), 'canon.log of the second'); // its PDF is not open yet
+    return second;
+  });
+  await giveBack(false);
+  assert.equal(readFileSync(at('canon.pdf'), 'utf8'), 'canon.pdf of the first');
+  rmSync(at('canon.pdf'));
+  writeFileSync(at('canon.pdf'), 'canon.pdf of the second');
+  second.takeNames();
+  assert.equal(readFileSync(at('canon.log'), 'utf8'), 'canon.log of the second');
+  assert.equal(readFileSync(at('canon.pdf'), 'utf8'), 'canon.pdf of the second');
 });

@@ -103,7 +103,13 @@ export class CompileAhead {
       while (opening() && !other.held) await delay(10);
       if (other.stopping) await other.arrival;
       else if (other.state !== 'ended') {
-        for (const name of writes) if (its(name)) renameSync(its(name), at(name, '.ahead'));
+        for (const name of writes) {
+          const now = its(name);
+          if (now) renameSync(now, at(name, '.ahead'));
+          // (one that is there was left by an engine that ended while such a
+          // run was held: takeNames would put it over the file of this one)
+          else rmSync(at(name, '.ahead'), { force: true });
+        }
         other.aside = writes;
       }
       back(DONE);

@@ -424,7 +424,7 @@ function sweepStaleArtifacts(dir, base) {
   try {
     const canonDir = path.join(dir, 'canonical');
     for (const f of readdirSync(canonDir)) {
-      if (/^canon(-\d+)?\.(pdf|svg)$/.test(f) || /^canon-\d+-p\d+\.svg$/.test(f)) {
+      if (/^canon(-\d+)?\.(pdf|svg)$/.test(f) || /^canon-\d+-p\d+\.svg$/.test(f) || /^canon\..+\.(ahead|pass)$/.test(f)) {
         rmSync(path.join(canonDir, f), { force: true });
       }
     }
