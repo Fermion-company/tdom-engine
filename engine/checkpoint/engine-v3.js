@@ -102,6 +102,7 @@ import { queueMovedOffsets as queueMovedOffsetsHelper } from './rescue-offsets.j
 import { isPathInside } from '../project-inputs.js';
 import { instrumentEditRegions } from '../edit-regions.js';
 import { chainWorkDue, scheduleBackground as scheduleBackgroundHelper } from './background-scheduler.js';
+import { askFontHome, fontHomeLater, noteFontHomeGalley } from './font-home.js';
 import { typesetBlock as typesetBlockHelper } from './typeset-dispatch.js';
 import { rescueBlock as rescueBlockHelper, isoGalley, outdateFailedPictures } from './rescue-block.js';
 import { trailingGlueSpec } from './util/galley.js';
@@ -2547,6 +2548,7 @@ export class CheckpointEngine {
   }
 
   #adoptGalley(block, galley) {
+    noteFontHomeGalley(this, galley);
     if (!this.opening && furnitureGalleyKey(block.galley) !== furnitureGalleyKey(galley)) {
       this.furnitureStateEpoch = (this.furnitureStateEpoch ?? 0) + 1;
     }
@@ -4120,7 +4122,15 @@ export class CheckpointEngine {
     return this.bgTask.then(() => true, () => false);
   }
 
+  /** Ask for the fonts of the chapter in front ahead of the next one now, if
+   * it has settled (font-home.js; the tests do not wait for the timer). */
+  fontHomeNow() {
+    return askFontHome(this);
+  }
+
   #scheduleBackground(fromIdx, dirtyBlocks, options) {
+    // (once the chapter in front has settled: the fonts it loaded, ahead of the next one)
+    fontHomeLater(this);
     scheduleBackgroundHelper(this, dirtyBlocks, {
       locked: (fn) => this.#locked(fn),
       runChainPass: () => this.#runChainPass(),

@@ -9,6 +9,7 @@ import { chunkTargets } from './chunk-targets.js';
 import { releasesHeld } from './name-run.js';
 import { defsMoved } from './def-watch.js';
 import { anyUnset, readerFirst, unset, unsetGalley } from './reader-first.js';
+import { noteFontHome } from './font-home.js';
 
 export async function runUpdateTypesetPhase(engine, {
   oldBlocks,
@@ -157,6 +158,8 @@ export async function runUpdateTypesetPhase(engine, {
   const reader = coldResume ? null : readerFirst(engine, { lastDirty, retire: retireOffGrid });
   let left = false;
   let i = nearestCheckpoint(Math.min(firstDisplay, engine.blocks.length));
+  // (the next chapter is laid out from here too: its fonts are loaded ahead, font-home.js)
+  noteFontHome(engine, i, reader ? reader.at : -1);
   // a walk that threw left its preview running
   engine.coldPreviewActive?.cancel();
   engine.coldPreviewActive = null;

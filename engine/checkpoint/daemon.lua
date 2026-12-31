@@ -128,9 +128,15 @@ local FAULT_SILENT = 0 -- swallow the job without forking or replying at all
 --   fontSeq   (in a spare) the font list it has loaded
 --   resume    (in a spare) its pipe, while TeX loads fonts for it
 --   ahead     (in a spare) fonts loaded ahead; touched, ms: pages read ahead
+--   home      the fonts of the chapter before (FONTS): lines, limit (KB);
+--             in the spare that loads them also next, kb, base. Then
+--             homeLines, homeFonts, homeKb, homeFailed: what it loaded.
+--             homePid: the spare that holds them
 local SPARE = { on = false, fonts = false, pid = nil, due = false, owed = false }
 local FONT_SPEC = {} -- font id -> "<size in sp> <name>" (as TeX was asked for it)
 local WARM_NAMES = {} -- names of the fonts a spare is loading (tdomwarmname)
+local FONT_HOME_SPEC = {} -- font id -> its line, for a name TeX gives back in quotes (false: none)
+local FONT_HOME_HELD = nil -- lines a spare of this lineage loaded ahead (FONTS)
 local TRACE_USAGE = false -- TDOM_TRACE_JOB with a shim that can tell (tdom_boot)
 local function drop_spare()
   if SPARE.pid then
@@ -698,7 +704,7 @@ function tdom_boot(port, workdir, counters, watch, maybe)
       if JOB then
         JOB.had_error = true
         JOB.error = tostring(status.lasterrorstring or 'unknown')
-      elseif SPARE.loading or SPARE.warming then
+      elseif SPARE.loading or SPARE.warming or SPARE.homeLoading then
         SPARE.failed = true -- (a font could not be loaded, or the warm-up stumbled: this spare does no more of either)
       end
       if os.getenv('TDOM_TRACE_ERRORS') then
@@ -3112,6 +3118,37 @@ function tdom_report()
   -- the fonts this job holds that the checkpoint it was forked from has not
   -- ("<size in sp> <name>" lines)
   local font_list = SPARE.fonts and JOB.fontBase and font_specs_since(JOB.fontBase) or nil
+  -- (where not all of them can be asked for again: those that can, FONTS)
+  local font_home = SPARE.fonts and JOB.fontBase and not font_list and font_specs_since(JOB.fontBase, true) or nil
+  -- (one of them that its lineage held ahead: TeX did not find it by its name and size)
+  local font_again = nil
+  if FONT_HOME_HELD then
+    local again = {}
+    for spec in (font_list or font_home or ''):gmatch('[^\n]+') do
+      if FONT_HOME_HELD[spec] then again[#again + 1] = spec end
+    end
+    if #again > 0 then font_again = table.concat(again, '\n') end
+  end
+  -- A job that ran in the spare that held fonts ahead (FONTS) lists none of
+  -- those: they are not its own. The list left for the spares of this point
+  -- (what the job before it here had to load) stays the block's all the
+  -- same: the next keystroke's spare holds none ahead, and is to load them.
+  -- They stay on the list, in their order; one that this spare loaded for
+  -- the point itself is there once, as in any spare's job.
+  if font_list and SPARE.homeLines and FONT_HOME_HELD then
+    local left = fk.fonts_get(JOB.ckpt, 1)
+    if left and left ~= '' then
+      local lines, ahead = {}, {}
+      for spec in left:gmatch('[^\n]+') do
+        lines[#lines + 1] = spec
+        if not FONT_HOME_HELD[spec] then ahead[spec] = (ahead[spec] or 0) + 1 end
+      end
+      for spec in font_list:gmatch('[^\n]+') do
+        if (ahead[spec] or 0) > 0 then ahead[spec] = ahead[spec] - 1 else lines[#lines + 1] = spec end
+      end
+      font_list = table.concat(lines, '\n')
+    end
+  end
   JOB.fontList = font_list
   local snapshot = furniture.snapshot
   furniture.snapshot = nil
@@ -3133,11 +3170,15 @@ function tdom_report()
   }) or jenc_wire({
     tm = tm,
     -- this job ran in a spare continuation: pages it read ahead, fonts it loaded ahead
-    spare = SPARE.touched and { pages = SPARE.touched, fonts = SPARE.ahead or 0 } or nil,
+    spare = SPARE.touched and { pages = SPARE.touched, fonts = SPARE.ahead or 0,
+      -- (the fonts of the chapter before it had loaded, FONTS: lines read, fonts, KB, the line that would not load)
+      home = SPARE.homeLines and { lines = SPARE.homeLines, fonts = SPARE.homeFonts, kb = SPARE.homeKb, failed = SPARE.homeFailed } or nil } or nil,
     -- fonts this job itself had to load
     fontLoads = JOB.fontBase and font.max() - JOB.fontBase - (SPARE.ahead or 0) or nil,
     -- (the engine hands the list back when the caret comes to this block: SPARE)
     fontList = font_list and font_list ~= '' and font_list or nil,
+    fontHome = font_home and font_home ~= '' and font_home or nil,
+    fontAgain = font_again,
     block = JOB.id,
     capture = capture,
     gfx = blk_gfx,
@@ -3208,6 +3249,7 @@ function tdom_report()
   local keystroke, list = JOB.keystroke, JOB.fontList
   JOB = nil
   SPARE.touched, SPARE.ms, SPARE.ahead, SPARE.base, SPARE.warmMs = nil, nil, nil, nil, nil
+  SPARE.home, SPARE.homeLines, SPARE.homeFonts, SPARE.homeKb, SPARE.homeFailed = nil, nil, nil, nil, nil
   if SPARE.on and keystroke then
     -- this job's pages are told to the next keystroke's spare (tdom_wait)
     SPARE.owed = true
@@ -3648,8 +3690,10 @@ end
 -- moment earlier or in its middle (and TeX gives them the same numbers).
 
 -- "<size in sp> <name>" of every font above `base`, a line each; nil when
--- one of them cannot be asked for again by name.
-function font_specs_since(base)
+-- one of them cannot be asked for again by name. `some`: those that can be,
+-- the others left out; a name with a space in it, which TeX gives back in
+-- quotes, is one that can (tdomwarmname puts the quotes back).
+function font_specs_since(base, some)
   local lines = {}
   for id = base + 1, font.max() do
     local spec = FONT_SPEC[id]
@@ -3660,8 +3704,21 @@ function font_specs_since(base)
         string.format('%d %s', size, name) or false
       FONT_SPEC[id] = spec
     end
-    if not spec then return nil end
-    lines[#lines + 1] = spec
+    if not spec and some then
+      spec = FONT_HOME_SPEC[id]
+      if spec == nil then
+        local ok, f = pcall(font.getfont, id)
+        local name, size = ok and f and f.name, ok and f and tonumber(f.size)
+        local inner = type(name) == 'string' and name:match('^"([^"\n\r]+)"$')
+        spec = inner and size and size > 0 and string.format('%d %s', size, inner) or false
+        FONT_HOME_SPEC[id] = spec
+      end
+    end
+    if spec then
+      lines[#lines + 1] = spec
+    elseif not some then
+      return nil
+    end
   end
   return table.concat(lines, '\n')
 end
@@ -3733,6 +3790,47 @@ end
 -- or nothing, having handed TeX the fonts to load first (tdom_wait comes
 -- back here through SPARE.resume).
 local function spare_serve(rfd)
+  -- The fonts of the chapter before (FONTS), ahead of everything else this
+  -- spare does: one at a time, and no more once its job is here or they
+  -- have taken the memory they may. They are not the job's own: its list
+  -- begins after them.
+  local home = SPARE.home
+  if home then
+    SPARE.homeLoading = nil
+    if not home.next then home.next, home.kb, home.base, home.at = 1, collectgarbage('count'), font.max(), os.gettimeofday() end
+    -- (a job that comes while TeX loads one waits for that one: the longest, for the trace)
+    if home.since then home.slow, home.since = math.max(home.slow or 0, os.gettimeofday() - home.since), nil end
+    while not SPARE.failed and home.next <= #home.lines and not fk.wait_readable(rfd, 0) and
+        collectgarbage('count') - home.kb <= home.limit do
+      local lines = font_load_lines(home.lines[home.next])
+      home.next = home.next + 1
+      if lines then
+        SPARE.resume, SPARE.homeLoading, home.since = rfd, true, os.gettimeofday()
+        tex.print(lines)
+        return nil
+      end
+    end
+    SPARE.homeLines, SPARE.homeFonts = home.next - 1, font.max() - home.base
+    -- (a job of this lineage that lists one of them has loaded it again;
+    -- not the one TeX stumbled on, the last: no font came of it, and the
+    -- job that loads it has loaded it once)
+    FONT_HOME_HELD = FONT_HOME_HELD or {}
+    for i = 1, home.next - (SPARE.failed and 2 or 1) do FONT_HOME_HELD[home.lines[i]] = true end
+    SPARE.homeKb = math.max(0, math.floor(collectgarbage('count') - home.kb + 0.5))
+    -- (the line TeX stumbled on; the spare is as good for its job as before)
+    SPARE.homeFailed, SPARE.failed = SPARE.failed and home.next - 1 or nil, nil
+    if os.getenv('TDOM_TRACE_JOB') and WORKDIR then
+      local f = io.open(WORKDIR .. '/spare-trace.log', 'a')
+      if f then
+        f:write(string.format('home pid %d ckpt %d lines %d of %d fonts %d kb %d failed %s %.1f ms longest %.1f ms\n', fk.getpid(), CKPT, SPARE.homeLines,
+          #home.lines, SPARE.homeFonts, SPARE.homeKb, tostring(SPARE.homeFailed), (os.gettimeofday() - home.at) * 1000, (home.slow or 0) * 1000))
+        f:close()
+      end
+    end
+    SPARE.home = nil
+    SPARE.base = font.max()
+    if fk.wait_readable(rfd, 0) then SPARE.warmBody = nil end -- (the job is here: no warm-up in front of it)
+  end
   if SPARE.loading then
     -- back from loading fonts
     SPARE.loading = nil
@@ -3789,7 +3887,7 @@ local function make_spare()
   -- a forked child must not hold the inherited descriptor
   conn:close()
   conn = nil
-  SPARE.pid, SPARE.due, SPARE.owed = nil, false, false
+  SPARE.pid, SPARE.homePid, SPARE.due, SPARE.owed = nil, nil, false, false
   SPARE.base, SPARE.fontSeq, SPARE.ahead, SPARE.failed = font.max(), 0, nil, nil
   local line, body = spare_serve(rfd)
   return line, body, true
@@ -3826,6 +3924,8 @@ function tdom_wait()
             line, handed_body, in_spare = make_spare()
             if in_spare and not line then return end -- the spare: TeX loads its fonts
             if line then break end -- the spare, and here is its job
+            -- (the spare has them: the one after it is asked again)
+            SPARE.homePid, SPARE.homeList, SPARE.home = SPARE.home and SPARE.pid or nil, SPARE.home and SPARE.home.list or nil, nil
           end
         else
           -- Say which pages the job that made this checkpoint read, for the
@@ -3887,6 +3987,39 @@ function tdom_wait()
         if SPARE.fonts and list ~= '' and list ~= (fk.fonts_get(tag, 1) or '') then fk.fonts_put(tag, list) end
         if not SPARE.pid then SPARE.due = true end
       end
+    elseif cmd == 'FONTS' then
+      -- FONTS <newCkptIdx> <bodyLen> <limitKb>: the chapter in front is laid
+      -- out, and the next one Live moves to will be laid out from this
+      -- checkpoint: its first job is a keystroke's, and goes to the spare.
+      -- The spare loads the fonts of the body ahead ("<size in sp> <name>"
+      -- lines: what the blocks of the chapters before had to load), within
+      -- limitKb of memory. (A spare that sleeps for its job looks for no
+      -- fonts any more: another is made, once this checkpoint is idle.)
+      -- No body: the spare that holds such fonts ends.
+      local tag = tonumber(a)
+      local len = tonumber(b) or 0
+      local list = len > 0 and recv_exact(len) or ''
+      local limit = tonumber(c) or 0
+      if SPARE.on and SPARE.fonts and tag == CKPT + 1 then
+        local lines = {}
+        for spec in list:gmatch('[^\n]+') do lines[#lines + 1] = spec end
+        local holds = SPARE.pid ~= nil and SPARE.pid == SPARE.homePid
+        if #lines > 0 and limit > 0 then
+          -- (the spare that stands has read this very list, or the one about to be made will: nothing to do)
+          local same = holds and SPARE.homeList == list or SPARE.home ~= nil and SPARE.home.list == list
+          if not same then
+            drop_spare()
+            SPARE.home = { lines = lines, limit = limit, list = list }
+            SPARE.due = true
+          end
+        elseif holds or SPARE.home then
+          SPARE.home = nil
+          if holds then
+            drop_spare()
+            SPARE.due = true -- (the next keystroke's, without them)
+          end
+        end
+      end
     elseif cmd == 'JOB' or cmd == 'STEP' then
       -- JOB <blockId> <newCkptIdx> <bodyLen> <captureToken|-> <F|B|C> <liveFloorKb> [KW]
       -- K is the edited block. W<version> selects a traced furniture baseline.
@@ -3919,7 +4052,10 @@ function tdom_wait()
         pid = SPARE.pid
         SPARE.pid = nil
       else
-        if sparable then SPARE.pid = nil end -- (spare_send let a spare that could not take the job go)
+        if sparable then
+          SPARE.pid = nil -- (spare_send let a spare that could not take the job go)
+          SPARE.home = nil -- (asked for while this job was on its way: not beside the walk it begins)
+        end
         pid = fork_for(id)
       end
       if pid == 0 then
@@ -3957,7 +4093,7 @@ function tdom_wait()
           -- Its next witnessed job must acquire live state before carrying it.
           furniture.last, furniture.prior = nil, nil
         end
-        SPARE.pid, SPARE.due, SPARE.owed = nil, false, false
+        SPARE.pid, SPARE.homePid, SPARE.due, SPARE.owed = nil, nil, false, false
         JOB.priority = select(2, fk.set_interactive(JOB.interactive and 1 or 0))
         gc_base_kb = tonumber(live_floor) or 0
         gc_guard_kb, gc_guard_ms = nil, 0

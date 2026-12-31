@@ -5,9 +5,11 @@ import { releaseFurniture } from './canonical-arrival.js';
 import { wakeFurnitureUpdates } from './header-scheduler.js';
 import path from 'node:path';
 import { releasedByProcesses } from '../proc.js';
+import { fontHomeStop } from './font-home.js';
 
 export async function closeEngine(engine) {
   engine.closed = true;
+  fontHomeStop(engine);
   wakeFurnitureUpdates(engine);
   wakeRescues(engine);
   engine.bgAbort = true;
