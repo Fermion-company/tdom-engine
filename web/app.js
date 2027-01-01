@@ -379,9 +379,15 @@ function chapterPatchElement(patch) {
   if (foot > y) el.append(sheetWindow(size, [x, y, w, foot - y], patch.src, [image.x, image.y, image.width, image.height]));
   return el;
 }
+// A zoom or a resize moved every sheet without a scroll of the reader's. The
+// place a page gained in the same frame is held against (holdOuterPlace) is
+// the one the pane has now; the scroll event tells it a frame later.
+function outerPlaceMoved() {
+  if (!chapterMove) noteOuterPlace();
+}
 pagesEl.addEventListener('scroll', () => {
   if (chapterMove?.place) Object.assign(chapterMove, { place: sheetInView({ own: true }) ?? chapterMove.place, top: pagesEl.scrollTop });
-  if (!chapterMove) noteOuterPlace();
+  outerPlaceMoved();
 }, { passive: true });
 const statusEl = document.getElementById('status');
 const inspectorEl = document.getElementById('inspector');
@@ -12497,20 +12503,33 @@ function lineColToOffset(text, line, col) {
 
 let zoom = Number(localStorage.getItem('tdom-zoom')) || 1;
 
+// The paper under a point of the pane, or the nearest to it: a page of this
+// document, or a sheet of the Build's paper around a live chapter (outer
+// paper). The reader reads those sheets as they read the pages. A point on
+// one of them taken on the nearest page was the chapter's first or last
+// edge, so a zoom or a resize left a reader a hundred sheets away there.
 function findZoomAnchorPage(clientX, clientY) {
   const direct = pageAtClientPoint({ clientX, clientY });
   if (direct) return direct;
-  const pages = [...pageDivs.values()].filter((page) => {
-    const rect = page.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  });
-  return pages.reduce((best, page) => {
-    const rect = page.getBoundingClientRect();
+  // (the Build's cover at the top of a pane nobody has placed is not read:
+  // the chapter starts there when its pages are in, chapterUnread)
+  const read = !(outerUnplaced && pagesEl.scrollTop < 1);
+  // (a sheet standing in a run: the cover a page wears in a chapter move is the page)
+  for (const element of read ? document.elementsFromPoint?.(clientX, clientY) ?? [] : []) {
+    const sheet = element?.closest?.('.outer-run > .outer-page');
+    if (sheet) return sheet;
+  }
+  const outer = read ? [...outerBeforeEl.children, ...outerAfterEl.children, ...outerTailEl.children] : [];
+  let best = null;
+  for (const sheet of [...pageDivs.values(), ...outer]) {
+    const rect = sheet.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) continue;
     const dx = clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
     const dy = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
     const distance = dx * dx + dy * dy;
-    return !best || distance < best.distance ? { page, distance } : best;
-  }, null)?.page ?? null;
+    if (!best || distance < best.distance) best = { sheet, distance };
+  }
+  return best?.sheet ?? null;
 }
 
 // The Jump marker ends with any operation of the reader's own; setZoom is
@@ -12559,6 +12578,7 @@ function setZoom(z, origin = null, { fitPx = null, quiet = false } = {}) {
   }
   if (directEditor) scheduleDirectEditorVisuals(true);
   noteResizeAnchor();
+  if (typeof outerPlaceMoved === 'function') outerPlaceMoved();
 }
 
 // The host's static PDF viewer zooms between two paper widths, 100 % page
@@ -12711,6 +12731,7 @@ pagesEl.addEventListener('scroll', () => {
 if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
   keepOwnFitWidth();
   keepResizeAnchor();
+  outerPlaceMoved();
   stageDeferredNearSight();
   syncDocResyncVisibility();
 }).observe(pagesEl);
