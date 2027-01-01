@@ -5,13 +5,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir, totalmem } from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CheckpointEngine } from '../engine/checkpoint/engine-v3.js';
 import { drain } from '../tools/harness.mjs';
 import { texReady } from './helpers/paper-compare.js';
 
+// (the memory free when the fonts are asked for: the tests say how much, and do not ask the system)
+const FREE = 2 * 2 ** 30;
 const needsTeX = { skip: (!texReady && 'lualatex not installed') || (process.platform === 'win32' && 'jobs name no fonts on Windows') };
 
 const words = 'The quick brown fox jumps over the lazy dog and keeps running through the long field until the evening comes. ';
@@ -64,6 +66,7 @@ async function withBook(preamble, texts, run, { book = false, front = false, idl
   engine.readerRestMs = 0;
   // (how long the engine waits before it asks by itself; a test that asks when it wants to: an hour)
   engine.fontHomeIdleMs = idle;
+  engine.fontHomeFree = () => FREE;
   const files = names.map((name) => path.join(dir, `${name}.tex`));
   const put = (next) => next.forEach((text, i) => writeFileSync(files[i], text));
   // As the host moves Live: one chapter file is emptied and another filled.
@@ -144,7 +147,7 @@ for (const [kind, preamble] of KINDS) {
       assert.ok(first.spare?.lines > 0, 'its first job ran in the spare that had them');
       assert.equal(first.spare.failed ?? null, null);
       assert.ok(first.spare.fonts >= 3, `${first.spare.fonts} fonts`);
-      assert.ok(first.spare.kb <= totalmem() / 32 / 3 / 1024, `${first.spare.kb} KB`);
+      assert.ok(first.spare.kb <= FREE / 4 / 3 / 1024, `${first.spare.kb} KB`);
       sameBlocks(first, wholeThree, 'laid out in the spare\'s state');
       assert.ok(first.loads < loadsThree, `${first.loads} of ${loadsThree} fonts loaded by the chapter itself`);
       assert.deepEqual(shown(engine), wholeThree, 'the same pages, blocks, exit states and labels as loaded afresh');
@@ -211,7 +214,7 @@ test('typed in, or left, while the spare loads its fonts: the chapter is the one
 test('with a share that one font uses up, the spare holds a part and the chapter is still the same', needsTeX, async () => {
   const { wholeThree } = whole.tfm;
   const before = process.env.TDOM_FONT_HOME_SHARE;
-  process.env.TDOM_FONT_HOME_SHARE = String((64 * 1024) / totalmem()); // 64 KB
+  process.env.TDOM_FONT_HOME_SHARE = String((64 * 1024) / FREE); // 64 KB
   try {
     await withBook('', [one, '', ''], async (engine, move) => {
       await move(['', two, ''], 'BP2X');

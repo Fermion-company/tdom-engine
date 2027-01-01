@@ -4123,9 +4123,10 @@ export class CheckpointEngine {
   }
 
   /** Ask for the fonts of the chapter in front ahead of the next one now, if
-   * it has settled (font-home.js; the tests do not wait for the timer). */
-  fontHomeNow() {
-    return askFontHome(this);
+   * it has settled, with `freeBytes` of memory free (font-home.js; the tests
+   * wait neither for the timer nor for the system to say how much is). */
+  fontHomeNow(freeBytes = this.fontHomeFree?.()) {
+    return askFontHome(this, freeBytes);
   }
 
   #scheduleBackground(fromIdx, dirtyBlocks, options) {

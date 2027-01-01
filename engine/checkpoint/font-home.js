@@ -1,5 +1,5 @@
-import { totalmem } from 'node:os';
 import path from 'node:path';
+import { availableMemory } from './available-memory.js';
 import { anyUnset, unset } from './reader-first.js';
 
 // The fonts of the chapter before, loaded ahead of the next one (docs/10
@@ -29,8 +29,15 @@ const IDLE_MS = 1500;
 const LOOKS = 40;
 /** And how often while only the compile of its paper is waited for. */
 const WAITS = 400;
-/** The share of the machine's memory the fonts held ahead may take. */
-const SHARE = 1 / 32;
+/** The share of the memory free when they are asked for that the fonts held
+ * ahead may take. Of what is free then, not of what the machine has: a
+ * machine with much memory and little of it free has little to give, and
+ * one with much free gives more than a small one. A quarter, as for the
+ * run that reads a preamble ahead (compile-ahead.js): of the 2.0-2.7 GB a
+ * 16 GB machine had free while a long book was worked on, an eighth held
+ * 14 to 18 of a chapter's 36 fonts, and a key typed after the move was no
+ * sooner for them (0.27 s, 0.30 s without); a quarter held 33 to 36 (0.18 s). */
+const SHARE = 1 / 4;
 /** The spare counts Lua's heap, and its process grows by more: a font is in
  * TeX's own tables too, and what Lua puts into pages the spare shares with
  * its checkpoint makes them the spare's own. Measured with `footprint`, the
@@ -40,13 +47,16 @@ const PER_HEAP_KB = 3;
 /** How many fonts are asked for at most. */
 const MOST_LINES = 256;
 
+const shareNow = () => Number(process.env.TDOM_FONT_HOME_SHARE ?? SHARE);
+
 /** How far Lua's heap may grow in the spare that loads the fonts ahead, for
- * its process to stay within that share of this machine's memory (KB). The
- * spare stops loading where the heap has grown that much, and holds what it
- * has. */
-export function fontHomeLimitKb(totalBytes = totalmem()) {
-  const share = Number(process.env.TDOM_FONT_HOME_SHARE ?? SHARE);
-  return share > 0 ? Math.floor((Number(totalBytes) * share) / PER_HEAP_KB / 1024) : 0;
+ * its process to stay within that share of `freeBytes`, the memory free now
+ * (KB). The spare stops loading where the heap has grown that much, and
+ * holds what it has: with little free it holds a few fonts, with none,
+ * none. */
+export function fontHomeLimitKb(freeBytes) {
+  const share = shareNow();
+  return share > 0 && freeBytes > 0 ? Math.floor((Number(freeBytes) * share) / PER_HEAP_KB / 1024) : 0;
 }
 
 /**
@@ -177,14 +187,29 @@ export function fontHomeLater(engine) {
   if (!home) return;
   clearTimeout(home.timer);
   home.timer = null;
-  if (engine.closed || home.root !== (engine.checkpoints.get(0) ?? null) || fontHomeLimitKb() <= 0) return;
+  if (engine.closed || home.root !== (engine.checkpoints.get(0) ?? null) || !(shareNow() > 0)) return;
   let looks = 0;
   let waits = 0;
+  const again = () => {
+    if (compiling(engine) ? ++waits < WAITS : ++looks < LOOKS) arm();
+  };
   const look = () => {
     home.timer = null;
     if (engine.closed || engine.fontHome !== home) return;
-    if (settled(engine)) askFontHome(engine);
-    else if (compiling(engine) ? ++waits < WAITS : ++looks < LOOKS) arm();
+    if (!settled(engine)) return again();
+    // (a document Live has not moved in is asked for nothing: what its
+    // chapter loaded is kept for the first move, and the system is not asked)
+    if (home.start == null) return void askFontHome(engine);
+    // How much memory is free is asked of the system now, and the fonts
+    // when it has answered, a few ms later. What began meanwhile (a page to
+    // draw, the compile, a key) need not end in an update that looks again:
+    // this look is taken up as one that found the chapter unsettled. An
+    // update that ended meanwhile has armed its own.
+    Promise.resolve().then(engine.fontHomeFree ?? availableMemory).then((free) => {
+      if (engine.closed || engine.fontHome !== home || home.timer) return;
+      if (settled(engine)) askFontHome(engine, free);
+      else again();
+    }).catch((error) => trace('not asked:', error?.message ?? error));
   };
   const arm = () => {
     home.timer = setTimeout(look, engine.fontHomeIdleMs ?? IDLE_MS);
@@ -215,9 +240,13 @@ function learn(home) {
 
 /**
  * Tell the checkpoint the next move will begin at the fonts to load ahead.
- * Returns whether it was told.
+ * `freeBytes`: the memory free at this moment (available-memory.js); the
+ * spare is given its share of that. What a spare holds it keeps until the
+ * next move or the document's end, whatever becomes of the memory: it is
+ * asleep, and the system may put its pages away.
+ * Returns whether the checkpoint was told.
  */
-export function askFontHome(engine) {
+export function askFontHome(engine, freeBytes) {
   const home = engine.fontHome;
   if (!home || !settled(engine) || home !== stateOf(engine)) return false;
   // (what the chapter in front loaded is kept from the first one on: the
@@ -231,7 +260,7 @@ export function askFontHome(engine) {
   const known = new Set(home.lines);
   if (next.length !== home.lines.length || next.some((line) => !known.has(line))) home.lines = next;
   const list = home.lines.join('\n');
-  const limit = fontHomeLimitKb();
+  const limit = fontHomeLimitKb(freeBytes);
   const ck = home.start == null ? null : engine.checkpoints.get(home.start);
   if (home.sent && home.sent.peer !== ck) {
     // (one process holds fonts ahead: the spare of the checkpoint asked before ends)
