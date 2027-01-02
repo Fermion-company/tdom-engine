@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open, mkdir, rename, realpath, rm, lstat, stat, copyFile, readdir } from 'node:fs/promises';
 import { constants, createReadStream } from 'node:fs';
-import { totalmem } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { gzip, gunzip } from 'node:zlib';
 import { previewBudget } from '../reopen-preview.js';
+import { availableMemoryOrLast } from './available-memory.js';
 
 const pack = promisify(gzip), unpack = promisify(gunzip);
-const limit = Math.floor(previewBudget(totalmem()) / 8);
+// The most a kept record may take, packed: a part of what one open may hold
+// (reopen-preview.js), by the memory free when it is kept or read (`free`,
+// bytes; asked of the system when whoever calls has not).
+const stateLimit = async free => Math.floor(previewBudget(free ?? await availableMemoryOrLast()) / 8);
 export const SCHEMA = 2;
 // Root files whose last paper is kept: the oldest go first.
 const KEPT_MAX = 24;
@@ -61,10 +64,10 @@ async function writeDurably(file, bytes) {
 // two are of different saves.
 //   record: { file, files, jobs, inputs, env, paper: { pdf, synctex, pages, sync } }
 //   paper:  { pdf, synctex } paths of the bytes `record.paper` names
-export async function keepState(work, record, paper) {
+export async function keepState(work, record, paper, free = null) {
   const saved = Date.now();
   const data = await pack(Buffer.from(JSON.stringify({ ...record, schema: SCHEMA, saved })));
-  if (data.length > limit) throw new Error('state budget');
+  if (data.length > await stateLimit(free)) throw new Error('state budget');
   const home = await stateHome(work, true);
   const name = stateSlot(record.file);
   const target = path.join(home, name);
@@ -112,7 +115,8 @@ async function prune(home, keep) {
   for (const [, file] of kept.slice(KEPT_MAX - 1)) await rm(file, { recursive: true, force: true }).catch(() => {});
 }
 
-export async function decodeState(bytes) {
+export async function decodeState(bytes, free = null) {
+  const limit = await stateLimit(free);
   if (!bytes.length || bytes.length > limit) return null;
   const state = JSON.parse(await unpack(bytes, { maxOutputLength: limit * 16 }));
   return state.schema === SCHEMA ? state : null;
@@ -133,12 +137,13 @@ async function inputUnchanged(root, [name, hash, size, mtimeMs], signal) {
 // paper it replays: null unless every input that is not the document's own
 // text still holds the bytes TeX read. (A text that changed since the save
 // stays: its changes are what was typed.)
-export async function readKept(work, root, file, signal) {
+export async function readKept(work, root, file, signal, free = null) {
   try {
     const real = await realpath(file);
     const dir = path.join(await stateHome(work), stateSlot(real));
     if (!(await lstat(dir)).isDirectory()) return null;
-    const saved = await decodeState(await boundedRead(path.join(dir, 'state.bin'), limit));
+    free ??= await availableMemoryOrLast();
+    const saved = await decodeState(await boundedRead(path.join(dir, 'state.bin'), await stateLimit(free)), free);
     if (!saved || saved.file !== real || !Array.isArray(saved.jobs) || !saved.jobs.length ||
         !Array.isArray(saved.files) || typeof saved.files[0]?.text !== 'string' || !Array.isArray(saved.inputs) ||
         !/^[0-9a-f]{64}$/.test(saved.paper?.pdf ?? '') || !/^[0-9a-f]{64}$/.test(saved.paper?.synctex ?? '')) return null;

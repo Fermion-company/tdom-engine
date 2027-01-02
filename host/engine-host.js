@@ -8,8 +8,8 @@
 
 import fs from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { ENGINE_MARKER, NO_FILE_ACCESS, resolveEngineDir } from './engine-dir.js';
 
@@ -26,16 +26,22 @@ export const DEFAULT_START_TIMEOUT_MS = 90_000;
 // 2 GB active roots pushed a 16 GB machine 7 GB into swap). The engine
 // keeps min(ceiling, blocks + 1) of them; this is the ceiling a host
 // sharing the machine with an editor, a language server and a browser
-// allows, by installed memory.
-export function defaultCheckpointCeiling(totalMemoryBytes = os.totalmem()) {
-  const gib = Number(totalMemoryBytes) / 2 ** 30;
-  if (!Number.isFinite(gib) || gib <= 0) return '8';
-  if (gib >= 48) return '48';
-  if (gib >= 24) return '24';
-  if (gib >= 12) return '12';
-  return '8';
+// allows: as many as a quarter of the memory free as the engine is started
+// carries at 150 MB each, and never fewer than every machine has had. The
+// engine is given the number once, as it starts; for each document it then
+// plans its grid from what is free as that document's root starts
+// (engine/checkpoint/checkpoint-selection.js).
+const CHECKPOINT_SHARE = 1 / 4;
+const CHECKPOINT_BYTES = 150 * 2 ** 20;
+const MIN_CHECKPOINT_CEILING = 8;
+const MAX_CHECKPOINT_CEILING = 48;
+/** The ceiling for `availableBytes` of memory free now; the least where the system did not say. */
+export function checkpointCeilingFor(availableBytes) {
+  const free = Number(availableBytes);
+  if (availableBytes == null || !Number.isFinite(free) || free < 0) return String(MIN_CHECKPOINT_CEILING);
+  return String(Math.min(MAX_CHECKPOINT_CEILING,
+    Math.max(MIN_CHECKPOINT_CEILING, Math.floor((free * CHECKPOINT_SHARE) / CHECKPOINT_BYTES))));
 }
-export const DEFAULT_MAX_CHECKPOINTS = defaultCheckpointCeiling();
 
 const isPortAvailable = (port) =>
   new Promise((resolve) => {
@@ -105,7 +111,12 @@ export class EngineHost {
     // for the fork shim. A GUI-launched app inherits a minimal PATH, so a
     // host that manages its own TeX passes those bin directories here.
     this.binDirs = Array.isArray(options.binDirs) ? options.binDirs : [];
-    this.maxCheckpoints = options.maxCheckpoints ?? DEFAULT_MAX_CHECKPOINTS;
+    // A ceiling the host names itself; by default the memory free as the
+    // engine is started decides (checkpointCeilingFor).
+    this.maxCheckpoints = options.maxCheckpoints ?? null;
+    // How much memory is free now (bytes, or null): by default the engine's
+    // own reading, from the checkout this host starts.
+    this.availableMemory = options.availableMemory || null;
     this.ship = options.ship ?? '1';
     this.shipPrivatePdf = options.shipPrivatePdf ?? '1';
     this.canonicalAnchor = options.canonicalAnchor ?? '1';
@@ -200,7 +211,8 @@ export class EngineHost {
     return 'demo-lua.tex';
   }
 
-  buildSpawnEnv() {
+  // `available`: the memory free now (bytes), when it was asked for.
+  buildSpawnEnv(available = null) {
     const pathParts = uniquePaths([
       ...this.binDirs,
       ...(process.env.PATH || '').split(path.delimiter),
@@ -217,7 +229,8 @@ export class EngineHost {
       // Boot on a small sample; the host's real document arrives via
       // POST /open immediately afterwards.
       TDOM_SAMPLE: process.env.TDOM_SAMPLE || this.pickBootSample(),
-      TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS || String(this.maxCheckpoints),
+      TDOM_MAX_CHECKPOINTS: process.env.TDOM_MAX_CHECKPOINTS ||
+        (this.maxCheckpoints != null ? String(this.maxCheckpoints) : checkpointCeilingFor(available)),
       // Output-routine shipping is the exact-page successor to glyph
       // overlays. It runs off the keystroke path and fails closed to the
       // ordinary canonical compile for unsupported preambles.
@@ -276,7 +289,23 @@ export class EngineHost {
     }
   }
 
+  /** The memory free at this moment (bytes), or null where nothing says. */
+  async readAvailableMemory() {
+    try {
+      const read = this.availableMemory ?? (await import(
+        pathToFileURL(path.join(this.engineDir, 'engine', 'checkpoint', 'available-memory.js')).href)).readAvailableMemory;
+      const bytes = await read();
+      return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+    } catch {
+      return null;
+    }
+  }
+
   async startProcess() {
+    // (asked now, not kept from an earlier start: the ceiling holds for as
+    // long as this engine runs)
+    const named = process.env.TDOM_MAX_CHECKPOINTS || this.maxCheckpoints != null;
+    const available = named ? null : await this.readAvailableMemory();
     this.port = await findAvailablePort(this.preferredPort);
     this.stderrTail = [];
     let proc;
@@ -284,7 +313,7 @@ export class EngineHost {
       proc = this.spawnImpl(this.execPath, [path.join(this.engineDir, ENGINE_MARKER)], {
         cwd: this.engineDir,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: this.buildSpawnEnv(),
+        env: this.buildSpawnEnv(available),
       });
       this.proc = proc;
     } catch (error) {

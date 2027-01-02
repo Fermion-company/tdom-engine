@@ -68,6 +68,8 @@ import {
 import { isPathInside } from './engine/project-inputs.js';
 import { domEntriesDifferInPlaceOnly, domEntryLinesMovedBy, filesOfRegions, serializeDomBlock } from './engine/checkpoint/inspector.js';
 import { ReopenSession } from './engine/reopen-session.js';
+import { availableMemoryOrLast } from './engine/checkpoint/available-memory.js';
+import { checkpointMemoryFloorKb } from './engine/checkpoint/checkpoint-selection.js';
 import { EarlyBlocks, MovedChapter, aroundText } from './engine/early-block.js';
 import { ChapterFiles } from './engine/chapter-files.js';
 import { dropOlderPapers, keepPaperTexts, paperContents, paperText } from './engine/paper-texts.js';
@@ -3739,6 +3741,9 @@ const server = http.createServer(async (req, res) => {
             chunks: (engine.chunkTargetsOf?.(b) ?? []).map((t) => (engine.chunks.get(t.key) ? (engine.chunks.get(t.key).forGalley === b.galleyHash ? 'fresh' : 'old') : 'none')).join(','), head: String(b.text ?? '').trim().slice(0, 24) } : { id };
         }).sort((x, y) => (x.idx ?? 0) - (y.idx ?? 0)),
         checkpointBudget: engine.maxCheckpoints ?? null,
+        // what the budget was measured against: the memory free for this
+        // document (boot-root.js), and what one more checkpoint may take (KB)
+        memory: { free: engine.memoryFree ?? null, heapKb: checkpointMemoryFloorKb(engine) || null },
         editHold: engine.editHold ?? [],
         // pages the resident layout has right now (async rescues and
         // repaginations move it between edit reports)
@@ -4893,6 +4898,8 @@ const server = http.createServer(async (req, res) => {
         removeOverlays: body.removeOverlays,
         canonicalBuild: body.canonicalBuild,
       });
+      const mirrored = openingMirror && body.reopenState === 2 && compactResponse && projectRoot &&
+        typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen);
       let payload, owner;
       try {
         payload = await openRequests.run(openRequestId, identity, () => withEngine(async () => {
@@ -4903,17 +4910,21 @@ const server = http.createServer(async (req, res) => {
             throw error;
           }
           if (!requestedImport) await engine.canonical.waitForBuildLease();
+          // (how much memory is free as the document opens: what the mirror
+          // of this open may hold is a share of it, reopen-session.js. Asked
+          // here, where the opens already take their turn, and not waited
+          // for when the system is too busy to say.)
+          const openingFree = mirrored ? await availableMemoryOrLast(undefined, 150) : null;
           editStream = null;
           openingReader = readerPlace(body.reader);
           const resetEpoch = beginDocumentReset('open');
           applyProjectOverlays(context, body, true);
-          if (openingMirror && body.reopenState === 2 && compactResponse && projectRoot &&
-              typeof body.reopen === 'string' && /^[a-f0-9-]{36}$/i.test(body.reopen)) {
+          if (mirrored) {
             const previousRoot = engine.checkpoints?.get(0);
             const importLease = requestedImport && engine.canonical.buildLease;
             owner = reopening = new ReopenSession({ base: text, stream: body.reopen, epoch: resetEpoch, rev: engine.srcRev + 1,
               file: filePath, cwd: docDir, work: engine.workDir, kept: keptHome, publish: broadcast,
-              overlaid: context.overlays.keys(),
+              overlaid: context.overlays.keys(), free: openingFree,
               book: openingBook(body.book, (request, run) => engine.bookReopen({ ...request, importLease }, previousRoot, run),
                 openingReader?.file, context.sourceDir),
               typeset: request => engine.typesetReopen({ ...request, importLease }, previousRoot),

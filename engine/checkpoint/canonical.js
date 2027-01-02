@@ -45,7 +45,6 @@ import {
   realpathSync,
   statSync,
 } from '../fs.js';
-import { totalmem } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -66,6 +65,7 @@ import {
 import { drawPagePicture } from './page-picture.js';
 import { boxesOf } from '../pdf-boxes.js';
 import { CompileAhead } from './compile-ahead.js';
+import { readAvailableMemory } from './available-memory.js';
 
 const execFileP = promisify(execFile);
 // A pass's SyncTeX is read a line at a time, keeping only what a lookup
@@ -231,9 +231,12 @@ export async function writeSyncTeXWithoutForms(synctexFile, target) {
 const MAX_PASSES = 3;
 const AUX_FILES = ['canon.aux', 'canon.toc', 'canon.lof', 'canon.lot', 'canon.out'];
 // How long a chapter's next compile waits at the end of its preamble for an
-// edit, holding what a preamble holds: a minute on a machine of 16 GB, more or
-// less as it has more or less memory.
-const AHEAD_KEEP_MS = Math.min(240_000, Math.max(20_000, 60_000 * totalmem() / 2 ** 34));
+// edit, holding what a preamble holds: a minute with 2 GB of memory free as
+// it begins to wait (`free`, bytes), more or less as more or less is. Where
+// the system does not say how much is free then, the least: it is held for
+// minutes, and what was free some other time says nothing of them.
+export const aheadKeepMs = free => (typeof free === 'number' && free > 0
+  ? Math.min(240_000, Math.max(20_000, 60_000 * free / 2 ** 31)) : 20_000);
 // chapters whose aux family is kept while another one is live (a few KB each)
 const MAX_WINDOW_AUX = 64;
 const MAX_CARRIED_BYTES = 256 * 1024;
@@ -443,6 +446,7 @@ export class CanonicalRenderer {
     this.baselineGaveWay = false; // the first compile of the chapter in front was left for a newer text between two passes
     this.ahead = null; // the next compile, its preamble read before its text is settled (compile-ahead.js)
     this.aheadTimer = null;
+    this.aheadFree = null; // how much memory is free, when not asked of the system (tests): () => bytes | null
     this.preambleMs = 0; // what the last one's preamble took
     this.rootSource = null; // the source last scheduled
     this.leftLatex = null; // the run ended because its chapter was left
@@ -2159,7 +2163,7 @@ export class CanonicalRenderer {
     }
     run.catch(() => { /* whoever takes it reports it */ });
     this.ahead = new CompileAhead({ text, run, furnitureWatch, inputEpoch: this.inputEpoch, now: () => this.awakeNow(),
-      kill: (child) => this.#killLatex(child), dir: this.workDir, writes: beside?.writes });
+      kill: (child) => this.#killLatex(child), dir: this.workDir, writes: beside?.writes, ...(this.aheadFree ? { free: this.aheadFree } : {}) });
     this.#keepAhead();
     return this.ahead;
   }
@@ -2167,9 +2171,16 @@ export class CanonicalRenderer {
   // (begun for a text that did not come: it holds a preamble's memory)
   #keepAhead() {
     const { ahead } = this;
+    // (how much memory is free is asked as the wait begins, and the system
+    // answers a few ms later: a run that is no longer the one waiting by
+    // then is not kept by this. `aheadFree`: the tests say how much.)
     void ahead?.arrival.then(() => {
       clearTimeout(ahead.kept);
-      ahead.kept = setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, AHEAD_KEEP_MS);
+      return Promise.resolve().then(this.aheadFree ?? readAvailableMemory).catch(() => null);
+    }).then((free) => {
+      clearTimeout(ahead.kept);
+      if (this.ahead !== ahead) return;
+      ahead.kept = setTimeout(() => { if (this.ahead === ahead && !this.pendingJob) void this.#dropAhead(); }, aheadKeepMs(free));
       ahead.kept.unref?.();
     });
   }

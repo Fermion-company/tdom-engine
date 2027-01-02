@@ -1,7 +1,11 @@
-import { totalmem } from 'node:os';
 import { stripComments } from './safety.js';
 
 const MIN_RESIDENT = 3; // Root and both sides of the caret.
+// The share of the memory free for this document that its resident grid may
+// plan for. The shipping chain is given as much again (sharedCheckpointBudget),
+// so the two together plan for what is free and no more.
+const SHARE = 1 / 2;
+const shareOf = fraction => Number(fraction ?? process.env.TDOM_CHECKPOINT_MEMORY_FRACTION ?? SHARE);
 
 // This only chooses a replay frontier; every source token still executes.
 // Trailing spacing/flush commands are poor anchors for editing visible ink.
@@ -41,22 +45,31 @@ function tailCheckpoints(blocks, limit) {
  * active process has dirtied since, so the ceiling is the memory knob.
  */
 /**
- * How many checkpoints the machine's memory carries for this document.
+ * How many checkpoints the memory that is free carries for this document.
  * A checkpoint is a fork; a fork that has run a Lua collection owns its heap
  * outright, and over a long document every kept checkpoint has. With a
  * preamble that holds 1 GB live (large CJK fonts, a book's package stack)
  * twelve checkpoints, as many again for the shipping chain, a canonical
  * compile and a Build filled a 16 GB Mac with 10 GB of swap and froze it.
- * A quarter of physical memory budgets the resident grid. The chain
- * shares a target of twice that grid (sharedCheckpointBudget). A smaller
- * grid lengthens replay towards a caret that moved far away.
+ * The resident grid and the shipping chain together may plan for what is
+ * free for this document (`freeBytes`, boot-root.js): not for a part of the
+ * machine, which says nothing of what the other programs hold at that
+ * moment. The grid is given half of it; the chain shares a target of twice
+ * that grid (sharedCheckpointBudget), the other half. The number is read as
+ * a root starts and only rises while the document stays open
+ * (EngineV3#raiseMemoryFree): the forks made since are this document's own,
+ * and asked again they would count against it. A smaller grid lengthens
+ * replay towards a caret that moved far away.
+ * With half of a machine free that is what a quarter of the machine was;
+ * where the system did not say how much is free, it is the least.
  */
-export function memoryCheckpointCeiling(heapFloorKb, { totalBytes = totalmem(), fraction = null, minimum = MIN_RESIDENT } = {}) {
+export function memoryCheckpointCeiling(heapFloorKb, { freeBytes = null, fraction = null, minimum = MIN_RESIDENT } = {}) {
   const live = Number(heapFloorKb) * 1024;
   if (!(live > 0)) return Infinity;
-  const share = Number(fraction ?? process.env.TDOM_CHECKPOINT_MEMORY_FRACTION ?? 0.25);
+  const share = shareOf(fraction);
   if (!(share > 0)) return Infinity;
-  return Math.max(minimum, Math.floor((Number(totalBytes) * share) / live));
+  const free = typeof freeBytes === 'number' && freeBytes > 0 ? freeBytes : 0;
+  return Math.max(minimum, Math.floor((free * share) / live));
 }
 
 /** The memory one more checkpoint may take from the machine (KB). A fork
@@ -70,35 +83,42 @@ export function checkpointMemoryFloorKb(engine) {
 // The live heap determines whether this is an additional shipping chain.
 // A Windows clone charge can reduce the grid but must not turn an existing
 // chain off. A chain required for exact display also keeps its page forks.
+// `freeBytes`: the memory free for this document (boot-root.js).
 export function checkpointAllocation({
   heapFloorKb = 0, liveHeapKb = heapFloorKb, ceiling = Infinity,
-  totalBytes, fraction, shippingEnabled, shippingExact,
+  freeBytes, fraction, shippingEnabled, shippingExact,
 }) {
   if (!shippingEnabled) return { enabled: false, rootOnly: false, additional: false };
-  const slots = memoryCheckpointCeiling(heapFloorKb, { totalBytes, fraction, minimum: 0 });
+  const slots = memoryCheckpointCeiling(heapFloorKb, { freeBytes, fraction, minimum: 0 });
   const live = liveHeapKb === heapFloorKb ? Math.max(MIN_RESIDENT, slots)
-    : memoryCheckpointCeiling(liveHeapKb, { totalBytes, fraction });
+    : memoryCheckpointCeiling(liveHeapKb, { freeBytes, fraction });
   const additional = !shippingExact && live < ceiling;
-  const enabled = !additional || slots >= MIN_RESIDENT;
-  return { enabled, rootOnly: additional && slots === MIN_RESIDENT, additional };
+  // Bound by memory the chain narrows before it stops: its root and feeder
+  // alone while the grid's half carries no more than the least grid (the
+  // least there is: it stands with that grid whatever is free), nothing
+  // once not one more copy of the document fits in all that is free.
+  const whole = memoryCheckpointCeiling(heapFloorKb, { freeBytes, fraction: 2 * shareOf(fraction), minimum: 0 });
+  const enabled = !additional || whole >= 1;
+  return { enabled, rootOnly: additional && slots <= MIN_RESIDENT, additional };
 }
 
 export function engineCheckpointOptions(engine) {
   return {
     heapFloorKb: checkpointMemoryFloorKb(engine),
     liveHeapKb: engine.confirmedLiveHeapKb,
+    freeBytes: engine.memoryFree,
     ceiling: engine.checkpointCeiling,
     shippingEnabled: !!engine.shipping,
     shippingExact: engine.previewPolicy === 'shipping-exact',
   };
 }
 
-export function checkpointBudgetFor(blockCount, { ceiling = 64, pageCount = null, heapFloorKb = 0, totalBytes, fraction } = {}) {
+export function checkpointBudgetFor(blockCount, { ceiling = 64, pageCount = null, heapFloorKb = 0, freeBytes, fraction } = {}) {
   const count = Math.max(0, Math.floor(Number(blockCount) || 0));
   const top = Math.max(1, Math.floor(Number(ceiling) || 1));
   const pages = Math.floor(Number(pageCount));
   const pageBudget = Number.isFinite(pages) && pages > 0 ? pages + 1 : Infinity;
-  const memory = memoryCheckpointCeiling(heapFloorKb, { totalBytes, fraction });
+  const memory = memoryCheckpointCeiling(heapFloorKb, { freeBytes, fraction });
   return Math.max(1, Math.min(top, count + 1, pageBudget, memory));
 }
 

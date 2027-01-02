@@ -21,20 +21,74 @@ export function availableFromVmStat(text) {
   return size > 0 && counts.every(Number.isFinite) ? counts.reduce((sum, count) => sum + count, 0) * size : null;
 }
 
+/** What is taken to be free where the system has never said (bytes). */
+const UNREAD = 2 ** 30;
+let last = null;
+
+/** How much memory is free at this moment (bytes), or null where the system
+ * does not say: macOS when `vm_stat` gives no answer. What Node calls free
+ * there is far less than there is (tens of MB), and is not taken for it. */
+export async function readAvailableMemory() {
+  let bytes = null;
+  try {
+    if (process.platform === 'darwin') {
+      bytes = availableFromVmStat(await new Promise((resolve, reject) => {
+        execFile('/usr/bin/vm_stat', [], { timeout: 2000 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
+      }));
+    } else if (process.platform === 'linux') {
+      const kib = /^MemAvailable:\s+(\d+)/m.exec(await readFile('/proc/meminfo', 'utf8'))?.[1];
+      if (kib) bytes = Number(kib) * 1024;
+    }
+  } catch { /* not said */ }
+  // (Linux without that line, Windows: what Node calls free can be handed out)
+  if (bytes == null && process.platform !== 'darwin') bytes = freemem();
+  if (bytes != null) last = bytes;
+  return bytes;
+}
+
 /** How much memory is free at this moment (bytes). Where the system does
  * not say, what Node calls free: on macOS that is far less than there is,
  * and whoever asks takes less. */
 export async function availableMemory() {
+  return await readAvailableMemory() ?? freemem();
+}
+
+/** The memory free at this moment, for what is decided for one moment and
+ * not held to (what one open may take). Where the system does not say now,
+ * what it last said; before it has ever said, a gigabyte. `withinMs`: an
+ * answer that takes longer (a busy machine) is not waited for. */
+export async function availableMemoryOrLast(read = readAvailableMemory, withinMs = null) {
+  let bytes = null, timer = null;
   try {
-    if (process.platform === 'darwin') {
-      const bytes = availableFromVmStat(await new Promise((resolve, reject) => {
-        execFile('/usr/bin/vm_stat', [], { timeout: 2000 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
-      }));
-      if (bytes != null) return bytes;
-    } else if (process.platform === 'linux') {
-      const kib = /^MemAvailable:\s+(\d+)/m.exec(await readFile('/proc/meminfo', 'utf8'))?.[1];
-      if (kib) return Number(kib) * 1024;
-    }
-  } catch { /* what Node says, below */ }
-  return freemem();
+    bytes = await (withinMs == null ? read() : Promise.race([
+      read(),
+      new Promise((resolve) => { timer = setTimeout(resolve, withinMs, null); }),
+    ]));
+  } catch { /* not said */ }
+  clearTimeout(timer);
+  return freeOrLast(bytes);
+}
+
+/** The memory free at this moment, for what is held to for a long time: null
+ * where the system does not say, or has not said within `withinMs` (a busy
+ * machine), and never what was free some other time. Whoever asks takes the
+ * least then. */
+export async function readAvailableMemoryWithin(withinMs, read = readAvailableMemory) {
+  let timer = null;
+  try {
+    const bytes = await Promise.race([
+      Promise.resolve().then(read),
+      new Promise((resolve) => { timer = setTimeout(resolve, withinMs, null); }),
+    ]);
+    return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `bytes` when it is an amount of memory; else what the system last said, or a gigabyte. */
+export function freeOrLast(bytes) {
+  return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? bytes : last ?? UNREAD;
 }

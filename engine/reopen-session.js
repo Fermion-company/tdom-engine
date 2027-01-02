@@ -1,5 +1,4 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { totalmem } from 'node:os';
 import path from 'node:path';
 import { previewBudget, currentPreview, typedOnly } from './reopen-preview.js';
 import { readKept, digest } from './checkpoint/reopen-state.js';
@@ -7,8 +6,7 @@ import { TOOL } from './checkpoint/reopen-record.js';
 import { ReopenReplay } from './checkpoint/reopen-run.js';
 import { reopenPaper } from './reopen-paper.js';
 import { trace } from './checkpoint/reopen-trace.js';
-
-const budget = previewBudget(totalmem());
+import { freeOrLast } from './checkpoint/available-memory.js';
 
 // One name for a file however it is spelt: TeX and the record have the
 // source's spelling, the editor the volume's (letter case, a link).
@@ -24,9 +22,15 @@ export class ReopenSession {
   // `overlaid`: the files whose text at the open is not the saved one.
   // `book`: { sheets, stand } when the host shows a book's last Build and one
   // chapter of it opens (early-block.js); the record is of another document then.
+  // `free`: the memory free as the document opens (bytes). What this open
+  // holds, and the children it leaves parked, are given their share of that
+  // (reopen-preview.js previewBudget, reopen-run.js parkedLimit); where
+  // nobody says, what the system last said.
   constructor({ stream, epoch, rev, file, cwd, work, kept = work, publish, base, typeset, ahead, book = null,
-    overlaid = [], load = reopenPaper, read = readKept }) {
+    overlaid = [], load = reopenPaper, read = readKept, free = null }) {
     Object.assign(this, { stream, epoch, rev, file, cwd, work, kept, publish, base, typeset, ahead, book, load, read });
+    this.free = freeOrLast(free);
+    this.budget = previewBudget(this.free);
     this.overlaid = new Set([...overlaid].flatMap(name => both(path.resolve(name))));
     // The files the root reads that the editor holds a text of: path to
     // { open, now }, the text at the open and the text now.
@@ -44,9 +48,9 @@ export class ReopenSession {
   // The host keeps its PDF surface and its ordinary viewport. The live
   // iframe only transports the verified rows during its staging phase.
   surface() {
-    if (this.moved) return { ...this.moved, stream: this.stream, epoch: this.epoch, pending: false, budget, pdf: this.pdf };
+    if (this.moved) return { ...this.moved, stream: this.stream, epoch: this.epoch, pending: false, budget: this.budget, pdf: this.pdf };
     if (this.closed) return null;
-    const { stream, epoch, seq, pending, patches } = this;
+    const { stream, epoch, seq, pending, patches, budget } = this;
     const patch = patches?.[0];
     const size = patch && this.paper?.papers[patch.page - 1];
     // (`pdf`: the paper the rows were made for; the host paints on no other)
@@ -80,7 +84,7 @@ export class ReopenSession {
   async prepare(proof) {
     const { signal } = this.controller;
     if (this.book) return proof?.pdf ? this.book.sheets.open(proof.pdf, this.book.stand) : null;
-    const saved = await this.read(this.kept, this.cwd, this.file, signal);
+    const saved = await this.read(this.kept, this.cwd, this.file, signal, this.free);
     if (!saved || signal.aborted || saved.env?.tool !== TOOL || proof?.pdf !== saved.paper.pdf) return null;
     const at = name => path.resolve(this.cwd, name);
     // (a text not saved that TeX read outside the record's files: the
@@ -90,10 +94,10 @@ export class ReopenSession {
     const source = saved.files[0].text;
     const others = saved.files.slice(1).map(f => ({ names: [f.sync, at(f.path)].filter(Boolean), text: f.text }));
     const paper = await this.load(this.work, this.file, { source, rootHash: digest(source), pdf: saved.pdf,
-      synctex: saved.synctex, home: saved.dir, sync: saved.paper.sync ?? undefined, others }, this.cwd, signal);
+      synctex: saved.synctex, home: saved.dir, sync: saved.paper.sync ?? undefined, others }, this.cwd, signal, undefined, this.budget);
     if (paper) {
       paper.saved = saved;
-      paper.replay = new ReopenReplay(saved);
+      paper.replay = new ReopenReplay(saved, null, this.free);
       paper.index = new Map();
       saved.files.forEach((f, i) => {
         for (const file of i ? both(at(f.path)) : this.file ? both(path.resolve(this.file)) : ['']) if (!paper.index.has(file)) paper.index.set(file, i);
@@ -150,11 +154,11 @@ export class ReopenSession {
   }
 
   expand(value, base = this.base) {
-    if (typeof value === 'string') return value.length * 2 <= budget / 8 ? value : null;
+    if (typeof value === 'string') return value.length * 2 <= this.budget / 8 ? value : null;
     const { start, end, text } = value ?? {};
     if (typeof base !== 'string' || typeof text !== 'string' || !Number.isSafeInteger(start) ||
         !Number.isSafeInteger(end) || start < 0 || end < start || end > base.length ||
-        text.length * 2 > budget / 8) return null;
+        text.length * 2 > this.budget / 8) return null;
     return base.slice(0, start) + text + base.slice(end);
   }
 
@@ -311,7 +315,7 @@ export class ReopenSession {
         patches = want.length ? await this.paper.patchesFor(want[0].text, request.seq, typeset, want[0].file) : [];
         if (patches || !currentPreview(this, request)) break;
       }
-      if (patches && JSON.stringify(patches).length * 2 > budget / 16) {
+      if (patches && JSON.stringify(patches).length * 2 > this.budget / 16) {
         patches = null;
         reason = 'budget';
       }

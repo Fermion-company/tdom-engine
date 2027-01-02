@@ -83,6 +83,21 @@ test('a save replaces the last one whole, and leaves nothing half written', asyn
   assert.deepEqual(await readdir(await stateHome(f.work)), [stateSlot(f.file)]);
 });
 
+test('a kept record may take a part of what is free when it is kept or read', async t => {
+  const f = await fixture(t);
+  const dir = await keepState(f.work, f.record, f.paper, 2 ** 30);
+  const bytes = await readFile(path.join(dir, 'state.bin'));
+  // (a 256th of what is free: the record fits in 1 GB, not in 64 times its own size)
+  const tight = bytes.length * 255, roomy = bytes.length * 257;
+  assert.equal(await decodeState(bytes, tight), null);
+  assert.equal((await decodeState(bytes, roomy)).schema, 2);
+  await assert.rejects(keepState(f.work, f.record, f.paper, tight), /state budget/);
+  assert.equal(await readKept(f.work, f.root, f.file, new AbortController().signal, tight), null);
+  assert.equal((await readKept(f.work, f.root, f.file, new AbortController().signal, roomy))?.files[0].text, source);
+  // (nobody says how much: what the system last said, a gigabyte before it has)
+  assert.equal((await f.read())?.files[0].text, source);
+});
+
 test('a record of another format, or bytes that are not one, are not read', async t => {
   const f = await fixture(t);
   const dir = await keepState(f.work, f.record, f.paper);
@@ -451,16 +466,26 @@ test('allow side bearings in the transparent gutter but no clipped ink', () => {
   assert.equal(fits(15, 2.01), false);
 });
 
-test('an open parks as many children as an eighth of the memory carries of the document', async () => {
+test('an open parks as many children as half of the free memory carries of the document', async () => {
   const { parkedLimit } = await import('../engine/checkpoint/reopen-run.js');
   const GB = 2 ** 30, MB = 1024;
-  assert.equal(parkedLimit(250 * MB, 16 * GB), 8);
-  assert.equal(parkedLimit(250 * MB, 8 * GB), 4);
-  assert.equal(parkedLimit(700 * MB, 16 * GB), 2);
-  assert.equal(parkedLimit(700 * MB, 64 * GB), 11);
-  assert.equal(parkedLimit(50 * MB, 64 * GB), 12, 'never more than twelve');
-  assert.equal(parkedLimit(2000 * MB, 8 * GB), 2, 'never fewer than two');
-  assert.equal(parkedLimit(0, 16 * GB), 2, 'not known yet');
+  assert.equal(parkedLimit(250 * MB, 4 * GB), 8);
+  assert.equal(parkedLimit(250 * MB, 2 * GB), 4);
+  assert.equal(parkedLimit(700 * MB, 4 * GB), 2);
+  assert.equal(parkedLimit(700 * MB, 16 * GB), 11);
+  assert.equal(parkedLimit(50 * MB, 16 * GB), 12, 'never more than twelve');
+  assert.equal(parkedLimit(2000 * MB, 2 * GB), 2, 'never fewer than two');
+  assert.equal(parkedLimit(250 * MB, 0), 2, 'nothing free');
+  assert.equal(parkedLimit(0, 4 * GB), 2, 'not known yet');
+  // a run keeps what was free as its document opened
+  const replay = (free) => {
+    const run = new ReopenReplay(record(['one']), null, free);
+    run.root = { gcFloorKb: 250 * MB };
+    return run.limit;
+  };
+  assert.equal(replay(4 * GB), 8);
+  assert.equal(replay(GB), 2);
+  assert.equal(new ReopenReplay(record(['one']), 5, GB).limit, 5, 'a number given');
 });
 
 test('a keystroke that takes another one\'s place finds the run where it has got to', async () => {
@@ -671,10 +696,11 @@ test('a parked child costs the machine what a Windows clone is charged, when tha
   assert.equal(parkedCostKb({ gcFloorKb: 100 * MB }), 100 * MB);
   assert.equal(parkedCostKb({ gcFloorKb: 100 * MB, chargeKb: 800 * MB }), 800 * MB);
   assert.equal(parkedCostKb(null), 0);
-  const replay = new ReopenReplay(record(['one']));
+  const replay = new ReopenReplay(record(['one']), null, 8 * 2 ** 30);
   replay.root = { gcFloorKb: 100 * MB };
   replay.parked = [{ peer: { gcFloorKb: 120 * MB, chargeKb: 800 * MB } }];
-  assert.equal(replay.limit, parkedLimit(800 * MB));
+  assert.equal(replay.limit, parkedLimit(800 * MB, 8 * 2 ** 30));
+  assert.equal(replay.limit, 5);
   // the daemon's report of a child made for the open carries it
   const { engine, root } = fakeEngine();
   const child = { pid: 31, send() {} };

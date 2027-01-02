@@ -1,14 +1,15 @@
-import { totalmem } from 'node:os';
 import { mapLegacyFont } from './mathmap.js';
+import { freeOrLast } from './available-memory.js';
 
 // Keep even a single synchronous lookup below the Windows command-line
-// ceiling. On smaller machines give the argument list less space.
-const argumentLimit = Math.min(24000, Math.floor(totalmem() / 2 ** 19));
+// ceiling. With little memory free (`free`, bytes: under 1.5 GB) give the
+// argument list less space.
+export const argumentLimit = free => Math.min(24000, Math.floor(freeOrLast(free) / 2 ** 16));
 
 // The first formula can otherwise block the opening mirror for an entire
 // process launch per font. Only batch the same names the registry would
 // look up. The normal path still selects and reads each face in order.
-export function primeOpeningFonts(fonts, cache, entry, lookup, limit = argumentLimit) {
+export function primeOpeningFonts(fonts, cache, entry, lookup, limit = argumentLimit(null)) {
   const pending = new Map();
   for (const {name, file} of fonts) {
     if (file || !/^cm[a-z]+[0-9]{1,3}$/.test(name) || cache.has(name + '.vf')) continue;

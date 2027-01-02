@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { lstat, realpath, unlink } from 'node:fs/promises';
-import { totalmem } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
@@ -12,8 +11,11 @@ import { parsePdfPageGeometries } from './checkpoint/canonical.js';
 import { pdfPageSvgArgs } from './checkpoint/util/svg.js';
 import { changedLines, indexSheets, previewBudget } from './reopen-preview.js';
 import { trace } from './checkpoint/reopen-trace.js';
+import { freeOrLast } from './checkpoint/available-memory.js';
 
-const budget = previewBudget(totalmem());
+// What an open holds of its first paper when whoever asks names no budget
+// (reopen-preview.js previewBudget): by the memory the system last said is free.
+const budgetNow = () => previewBudget(freeOrLast(null));
 const execute = promisify(execFile);
 const run = (command, args, options) => execute('nice', ['-n', '10', command, ...args], options);
 const sha = data => createHash('sha256').update(data).digest('hex');
@@ -34,7 +36,8 @@ async function snapshot(root, artifact, target, signal) {
 // Keep an index, never a whole decompressed SyncTeX file. Relative input
 // names are reported from the Build cwd, not the root file's directory.
 // `file`: the name the map has for the file, or the names it may have.
-export async function readSheets(input, file, source, cwd = path.dirname([].concat(file)[0]), select = null) {
+// `budget`: what the open may hold (reopen-preview.js previewBudget).
+export async function readSheets(input, file, source, cwd = path.dirname([].concat(file)[0]), select = null, budget = budgetNow()) {
   let lines = 2;
   for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) lines++;
   const index = select ? { length: lines, select, x: {}, y: {} } : new Int32Array(lines);
@@ -91,7 +94,8 @@ export async function readSheets(input, file, source, cwd = path.dirname([].conc
 // `proof.home`: where the paper's files are kept when not in the project
 // (the engine's own copy). `proof.sync`: the names its source map calls the
 // root file and the compile's directory by, when not the project's.
-export async function reopenPaper(work, file, proof, cwd, signal, render = run) {
+// `budget`: what this open may hold (reopen-preview.js previewBudget).
+export async function reopenPaper(work, file, proof, cwd, signal, render = run, budget = budgetNow()) {
   const source = proof?.source;
   if (typeof source !== 'string' || sha(source) !== proof.rootHash ||
       !/\.tex$/i.test(file) || !isPathInside(cwd, file)) return null;
@@ -119,11 +123,11 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
     // (`proof.others`: the files the root reads, [{ names, text }] from the
     // second on; their lines are looked up in the same map when typed in)
     const others = Array.isArray(proof.others) && proof.others.length ? proof.others : null;
-    const read = (names, text, select) => readSheets(createReadStream(trace, { signal }), names, text, syncDir, select);
+    const read = (names, text, select) => readSheets(createReadStream(trace, { signal }), names, text, syncDir, select, budget);
     const large = lines * 36 > budget / 8;
     const sheets = large ? null : await read(syncFile, source);
     if (!large && !sheets || signal.aborted) throw new Error('unavailable source map');
-    const paper = new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render });
+    const paper = new ReopenPaper({ source, pdf, papers, pageCount, sheets, signal, render, budget });
     if (large || others) {
       keepTrace = true;
       paper.trace = trace;
@@ -139,8 +143,8 @@ export async function reopenPaper(work, file, proof, cwd, signal, render = run) 
 }
 
 export class ReopenPaper {
-  constructor({ source, pdf, papers, pageCount, sheets, signal, render = run }) {
-    Object.assign(this, { source, pdf, papers, pageCount, sheets, signal, render });
+  constructor({ source, pdf, papers, pageCount, sheets, signal, render = run, budget = budgetNow() }) {
+    Object.assign(this, { source, pdf, papers, pageCount, sheets, signal, render, budget });
     this.pages = new Map();
     this.pending = new Map();
     this.queue = Promise.resolve();
@@ -164,20 +168,20 @@ export class ReopenPaper {
     if (this.closed || !Number.isSafeInteger(n) || n < 1 || n > this.pageCount) return null;
     if (this.pages.has(n)) return this.pages.get(n);
     if (this.pending.has(n)) return this.pending.get(n);
-    if (this.pending.size >= Math.max(2, Math.floor(budget / 2 ** 22))) return null;
+    if (this.pending.size >= Math.max(2, Math.floor(this.budget / 2 ** 22))) return null;
     const task = this.queue.then(async () => {
       if (this.closed) return null;
-      const options = { maxBuffer: Math.floor(budget / 16), timeout: 5000, signal: this.signal };
+      const options = { maxBuffer: Math.floor(this.budget / 16), timeout: 5000, signal: this.signal };
       const { stdout: image } = await this.render('pdftocairo', pdfPageSvgArgs(n, this.pdf, '-'), { ...options, encoding: 'buffer' });
       if (this.closed) return null;
       const { stdout: tsv } = await this.render('pdftotext', ['-tsv', '-f', String(n), '-l', String(n), this.pdf, '-'], options);
       const bytes = image.length * 3 + tsv.length * 2;
-      if (this.closed || bytes > budget / 8) return null;
+      if (this.closed || bytes > this.budget / 8) return null;
       const entry = { image: image.toString('base64'), tsv, bytes };
       let total = bytes;
       for (const old of this.pages.values()) total += old.bytes;
       for (const [page, old] of this.pages) {
-        if (total <= budget / 4) break;
+        if (total <= this.budget / 4) break;
         this.pages.delete(page);
         total -= old.bytes;
       }
@@ -208,7 +212,7 @@ export class ReopenPaper {
     if (this.closed || this.seq !== seq) return null;
     const then = this.textOf(file);
     if (typeof then !== 'string') return null;
-    const changes = changedLines(then, text, budget / 4, file > 0);
+    const changes = changedLines(then, text, this.budget / 4, file > 0);
     trace?.('lines', { file, changed: changes?.length ?? null });
     if (!changes) return null;
     if (!changes.length) return [];
@@ -231,11 +235,11 @@ export class ReopenPaper {
     const [[page, edits]] = byPage;
     const entry = await this.page(page);
     if (!entry || this.seq !== seq || this.closed) return null;
-    const rows = await typeset({ page, saved: this.saved, replay: this.replay, size: this.papers[page - 1], entry, edits, sheets, budget,
+    const rows = await typeset({ page, saved: this.saved, replay: this.replay, size: this.papers[page - 1], entry, edits, sheets, budget: this.budget,
       signal: this.signal, current: () => !this.closed && this.seq === seq });
     if (!rows || this.closed || this.seq !== seq) return null;
     const patch = { page, rows };
-    if (JSON.stringify(patch).length * 2 > Math.floor(budget / 16) - 4) return null;
+    if (JSON.stringify(patch).length * 2 > Math.floor(this.budget / 16) - 4) return null;
     return [patch];
   }
 }

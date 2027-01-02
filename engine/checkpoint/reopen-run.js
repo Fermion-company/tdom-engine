@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { totalmem } from 'node:os';
 import { awaitWaiter, rejectWaiter } from './waiters.js';
 import { digest } from './reopen-state.js';
 import { jobBodyOf } from './reopen-record.js';
 import { trace } from './reopen-trace.js';
+import { freeOrLast } from './available-memory.js';
 
 let ticket = -2;
 const STEP_MS = 2500;
@@ -11,14 +11,15 @@ const STEP_MS = 2500;
 // the ordinary open, which typesets the same blocks, is not far behind it.
 const REPLAY_MS = Number(process.env.TDOM_REOPEN_REPLAY_MS) > 0 ? Number(process.env.TDOM_REOPEN_REPLAY_MS) : 15000;
 // How many children one open may leave parked along the record: as many as
-// an eighth of the machine's memory carries of this document. A child comes
-// to own its live heap, which the daemon reports when it forks one; the
-// engine's own grid of checkpoints is being made beside them (a quarter:
-// checkpoint-selection.js), and they are gone when the open ends.
-const SHARE = Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) > 0 ? Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) : 1 / 8;
-export function parkedLimit(heapKb, totalBytes = totalmem()) {
+// half of the memory free as it opens carries of this document (`freeBytes`).
+// A child comes to own its live heap, which the daemon reports when it forks
+// one; the engine's own grid of checkpoints is being made beside them, from
+// what is free then too (checkpoint-selection.js), and they are gone when
+// the open ends. With 4 GB free that is what an eighth of a 16 GB machine was.
+const SHARE = Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) > 0 ? Number(process.env.TDOM_REOPEN_MEMORY_FRACTION) : 1 / 2;
+export function parkedLimit(heapKb, freeBytes) {
   const heap = Number(heapKb) * 1024;
-  return heap > 0 ? Math.max(2, Math.min(12, Math.floor(totalBytes * SHARE / heap))) : 2;
+  return heap > 0 ? Math.max(2, Math.min(12, Math.floor(freeOrLast(freeBytes) * SHARE / heap))) : 2;
 }
 // What one parked child takes from the machine (KB): its live heap, or on
 // Windows the whole private memory of its parent, which a clone is charged
@@ -113,9 +114,10 @@ export function recordedText(saved, i) {
 // typing returns to where it has been.
 export class ReopenReplay {
   // `limit`: a fixed number of children (tests); by default as many as the
-  // machine's memory carries of this document (parkedLimit).
-  constructor(saved, limit = null) {
+  // memory free as the document opened, `free`, carries of it (parkedLimit).
+  constructor(saved, limit = null, free = null) {
     this.saved = saved;
+    this.free = freeOrLast(free);
     this.fixed = limit == null ? null : Math.max(1, limit);
     this.root = null;
     this.parked = [];
@@ -145,7 +147,7 @@ export class ReopenReplay {
     if (this.fixed != null) return this.fixed;
     let cost = parkedCostKb(this.root);
     for (const { peer } of this.parked) cost = Math.max(cost, parkedCostKb(peer));
-    return parkedLimit(cost);
+    return parkedLimit(cost, this.free);
   }
 
   // The least recently used go first.

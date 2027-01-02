@@ -42,10 +42,13 @@ test('only a uniquely mapped root line can claim a sheet', () => {
   assert.equal(index[5], 8);
 });
 
-test('budgets scale on small and large machines', () => {
-  for (const gb of [2, 4, 12, 32, 64]) {
+test('an open\'s budget is a share of the memory free as it opens', () => {
+  for (const gb of [0.5, 2, 4, 12, 32]) {
     assert.equal(previewBudget(2 * gb * 2 ** 30), 2 * previewBudget(gb * 2 ** 30));
   }
+  // with 2 GB free: what a 16 GB machine was given whatever it had free
+  assert.equal(previewBudget(2 * 2 ** 30), 2 ** 26);
+  assert.equal(previewBudget(0), 0);
 });
 
 test('a late result never crosses the stream or the latest accepted edit', () => {

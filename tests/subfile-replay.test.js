@@ -100,7 +100,6 @@ test('the root and its feeder leave the resident grid room under memory pressure
 
 test('a chapter window with room for three checkpoints ships from the root alone', async (t) => {
   const { CheckpointEngine } = await import('../engine/checkpoint/engine-v3.js');
-  const { totalmem } = await import('node:os');
   const { execFileSync } = await import('node:child_process');
   const { setTimeout: sleep } = await import('node:timers/promises');
   const dir = mkdtempSync(path.join(tmpdir(), 'tdom-subfile-window-'));
@@ -114,7 +113,7 @@ test('a chapter window with room for three checkpoints ships from the root alone
   writeFileSync(path.join(docDir, first), chapter('Omitted from this window.'));
   writeFileSync(path.join(overlayDir, first), chapter(''));
   writeFileSync(path.join(docDir, file), chapter(body));
-  const settings = { TDOM_SHIP: '1', TDOM_SHIP_PRIVATE_PDF: '1', TDOM_CHECKPOINT_MEMORY_FRACTION: '0.25' };
+  const settings = { TDOM_SHIP: '1', TDOM_SHIP_PRIVATE_PDF: '1', TDOM_CHECKPOINT_MEMORY_FRACTION: '1' };
   const prior = new Map(Object.keys(settings).map(key => [key, process.env[key]]));
   Object.assign(process.env, settings);
   const engine = new CheckpointEngine({ workDir: path.join(dir, 'work'), docDir, overlayDir });
@@ -127,8 +126,11 @@ test('a chapter window with room for three checkpoints ships from the root alone
     rmSync(dir, { recursive: true, force: true });
   });
   // The heavy fonts are immaterial. Report a live heap that fits three
-  // times in the quarter of memory allowed to the resident grid.
-  const floor = Math.floor(totalmem() / 4 / 3 / 1024);
+  // times in the memory said to be free as the root starts.
+  const FREE = 3 * 2 ** 30;
+  let asked = 0;
+  engine.memoryRead = () => (asked++, FREE);
+  const floor = Math.floor(FREE / 3 / 1024);
   Object.defineProperty(engine, 'confirmedLiveHeapKb', { get: () => floor, set() {} });
   const waves = [];
   engine.onShipWave = wave => waves.push(wave);
@@ -138,6 +140,8 @@ test('a chapter window with room for three checkpoints ships from the root alone
     assert.ok(ready(), JSON.stringify(engine.shipping.info()));
   };
   await engine.open(source);
+  assert.equal(engine.memoryFree, FREE, 'the root was given what was free as it started');
+  assert.ok(asked >= 1);
   await until(() => engine.canonical.last?.rev === engine.srcRev);
   assert.ok(engine.shipBootTimer || engine.shipBooting || engine.shipRetry.lastOutcome !== 'document-reset');
   await until(() => engine.shipping.info().baselineReady);
@@ -151,6 +155,20 @@ test('a chapter window with room for three checkpoints ships from the root alone
   const pixels = pdf => execFileSync('pdftoppm', ['-r', '72', '-gray', pdf], { maxBuffer: 4 * 1024 * 1024 });
   assert.match(execFileSync('pdftotext', [shipped, '-'], { encoding: 'utf8' }), /rose slowly/);
   assert.ok(pixels(shipped).equals(pixels(engine.canonical.last.pdf)));
+  // Less free later changes nothing for a root that stands; more is taken.
+  assert.equal(engine.memoryFree, FREE);
+  engine.memoryRead = () => FREE / 2;
+  await engine.raiseMemoryFree();
+  assert.equal(engine.memoryFree, FREE);
+  engine.memoryRead = () => null;
+  await engine.raiseMemoryFree();
+  assert.equal(engine.memoryFree, FREE);
+  engine.memoryRead = () => { throw new Error('no answer'); };
+  await engine.raiseMemoryFree();
+  assert.equal(engine.memoryFree, FREE);
+  engine.memoryRead = () => FREE * 2;
+  await engine.raiseMemoryFree();
+  assert.equal(engine.memoryFree, FREE * 2);
 });
 
 test('only a paintable change in one file can wait for the end of the burst', async () => {

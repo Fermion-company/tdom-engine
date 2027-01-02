@@ -10,24 +10,29 @@
 // first pass, whose second then finds its preamble read.
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { freemem, totalmem } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readAvailableMemory } from './available-memory.js';
 
 /** What a run may have open for writing when its preamble ends and still go
  * on under another name: it does not come back to these by name. (SyncTeX does,
  * once: a run that ends renames BUSY to DONE, whosever file BUSY is by then.) */
 const BUSY = 'canon.synctex(busy)', DONE = 'canon.synctex.gz';
 const BY_HANDLE = new Set(['canon.log', 'canon.fls', 'canon.idx', 'canon.glo', 'canon.pdf', BUSY]);
-/** The most a run begun beside another may take of the memory that is free. */
-const SHARE = 1 / 4;
+/** The most a run begun beside another may take of the memory that is free
+ * as this one's preamble ends (available-memory.js: what can be handed out
+ * without pushing anything to swap, not what idle programs could be made to
+ * give up): all of it. One is begun when what this run holds by then, its
+ * preamble read, is free once more. Where the system does not say how much
+ * is free, none is begun. */
+const SHARE = 1;
 
 export class CompileAhead {
   /** `text`: canon.tex as this run reads it. `run`: its execFile promise,
    * with the child. `kill`: ends the child (the renderer's, by group). `dir`:
    * where it writes. `writes`: the files it opens there before its preamble
    * ends, when another run of the text has told. */
-  constructor({ text, run, kill, inputEpoch, furnitureWatch, now, dir, writes = null }) {
+  constructor({ text, run, kill, inputEpoch, furnitureWatch, now, dir, writes = null, free = readAvailableMemory }) {
     Object.assign(this, { text, run, kill, inputEpoch, furnitureWatch, now, dir, writes });
     this.startedAt = Date.now();
     this.awakeAtStart = now();
@@ -45,10 +50,12 @@ export class CompileAhead {
         this.state = 'gate';
         this.ms = this.now() - this.awakeAtStart;
         this.writes ??= this.#opened();
-        execFile('sh', ['-c', 'ps -o rss= -p "$0"; sysctl -n kern.memorystatus_level 2>/dev/null', String(this.child.pid)], (_error, out) => {
-          // (macOS says how much is free in hundredths of the machine; its freemem() leaves out most of it)
-          const [held, level] = String(out).trim().split(/\s+/).map(Number);
-          this.spare = held * 1024 < SHARE * (level > 0 ? level / 100 * totalmem() : freemem());
+        // (what this run holds now, its preamble read, is what another like it will take)
+        const holds = new Promise((done) => {
+          execFile('ps', ['-o', 'rss=', '-p', String(this.child.pid)], (_error, out) => done(Number(String(out).trim()) * 1024));
+        });
+        void Promise.all([holds, Promise.resolve().then(free).catch(() => null)]).then(([held, bytes]) => {
+          this.spare = held > 0 && typeof bytes === 'number' && held < SHARE * bytes;
           resolve(this.state !== 'ended');
         });
       };

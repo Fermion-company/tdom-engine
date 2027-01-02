@@ -38,6 +38,9 @@ async function book(t, { one = 'The first chapter.', two = 'The second chapter.'
   const c = new CanonicalRenderer({ workDir: at('work'), debounceMs: 0 });
   await c.resetDocument(at('doc'), at('over'));
   c.partOfBook = true;
+  // (these are of what is read and when, not of the machine they run on: the
+  // memory for a second pass is free unless a test says it is not)
+  c.aheadFree = () => 8 * 2 ** 30;
   const begun = new Set(), begin = c.compileAhead.bind(c);
   c.compileAhead = (...args) => {
     const ahead = begin(...args);
@@ -304,6 +307,37 @@ test('the second pass finds its preamble read, and each run keeps the files it w
   assert.ok(c.last.inputManifest?.size);
   // one whose files cannot change their names is not begun beside another
   assert.equal(c.ahead.makeWay(() => assert.fail('begun'), c.ahead.writes = ['canon.log', 'canon.answers']), null);
+});
+
+test('a second pass is not begun beside the first when the memory for it is not free', opts, async (t) => {
+  const source = ['\\documentclass{article}', '\\input{style}', '\\begin{document}', '\\input{one}', '\\input{two}', '\\end{document}', ''].join('\n');
+  const slow = '\\directlua{local e = os.clock() + 1; while os.clock() < e do end}';
+  const { c, runs, type, says, lands } = await book(t, { one: `${slow}Seen on page \\pageref{here}.`, two: 'Nothing yet.' });
+  // (a megabyte free: less than the preamble of any document holds)
+  let asked = 0;
+  c.aheadFree = () => (asked++, 2 ** 20);
+  c.idleMs = 0;
+  c.cooldownFactor = 0;
+  c.schedule(source, 1, { firstPaper: true });
+  await lands(1);
+  type(2, 'two.tex', 'Nothing here.', source);
+  await lands(2);
+  await until(() => c.ahead);
+  assert.equal(await c.ahead.arrival, true, 'the next edit\'s preamble is read all the same');
+  assert.equal(c.ahead.spare, false);
+  const before = runs();
+  let beside = null;
+  type(3, 'two.tex', '\\newpage\\label{here}There.', source);
+  await until(() => {
+    if (c.running && c.ahead) beside = c.ahead;
+    return c.last?.rev === 3 && !c.running;
+  });
+  await lands(3);
+  assert.equal(c.last.passes, 2);
+  assert.equal(beside, null, 'the second pass read its preamble itself');
+  assert.equal(runs(), before + 2);
+  assert.match(says(), /Seen on page 2/);
+  assert.ok(asked > 0);
 });
 
 test('a second pass begun for nothing is gone with its files when the compile fails', opts, async (t) => {

@@ -497,40 +497,61 @@ test('a block of another file is a new block, not an edit of the one that stood 
   assert.deepEqual(typed.removed, []);
 });
 
-test('the checkpoint budget stays inside the machine for a heavy preamble', async () => {
+test('the checkpoint budget stays inside the memory that is free for a heavy preamble', async () => {
   const { checkpointBudgetFor, memoryCheckpointCeiling } = await import('../engine/checkpoint/checkpoint-selection.js');
   const GiB = 2 ** 30;
-  // a book whose preamble keeps 1 GB live: a quarter of 16 GB carries three forks
-  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 1_060_000, totalBytes: 16 * GiB }), 3);
-  assert.equal(checkpointBudgetFor(3415, { ceiling: 48, heapFloorKb: 1_060_000, totalBytes: 64 * GiB }), 15);
+  // a book whose preamble keeps 1 GB live: its grid has half of what is free
+  // (the chain the other half), and 8 GB free carry three forks
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 1_060_000, freeBytes: 8 * GiB }), 3);
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 48, heapFloorKb: 1_060_000, freeBytes: 32 * GiB }), 15);
+  // the same book, the same ceiling: more when more is free, whatever the machine
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 1_060_000, freeBytes: 12 * GiB }), 5);
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 1_060_000, freeBytes: 2 * GiB }), 3);
   // ordinary documents keep the ceiling, and so does a heap not yet measured
-  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 200_000, totalBytes: 16 * GiB }), 12);
-  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, totalBytes: 16 * GiB }), 12);
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 200_000, freeBytes: 8 * GiB }), 12);
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, freeBytes: 4 * GiB }), 12);
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12 }), 12);
   assert.equal(memoryCheckpointCeiling(0), Infinity);
+  // with little free an ordinary document keeps fewer than its ceiling
+  assert.equal(checkpointBudgetFor(3415, { ceiling: 12, heapFloorKb: 200_000, freeBytes: 2 * GiB }), 5);
+  // the grid and the chain (as many again) never plan for more than is free
+  for (const [heapKb, free] of [[1_060_000, 12], [200_000, 2], [600_000, 5], [150_000, 3]]) {
+    const grid = checkpointBudgetFor(3415, { ceiling: 48, heapFloorKb: heapKb, freeBytes: free * GiB });
+    if (grid > 3) assert.ok(2 * grid * heapKb * 1024 <= free * GiB, `${grid} of ${heapKb} KB twice in ${free} GB`);
+  }
   // never below three: the root, one behind the caret and one ahead
-  assert.equal(memoryCheckpointCeiling(8_000_000, { totalBytes: 8 * GiB }), 3);
+  assert.equal(memoryCheckpointCeiling(8_000_000, { freeBytes: 2 * GiB }), 3);
+  assert.equal(memoryCheckpointCeiling(200_000, { freeBytes: 0 }), 3);
+  // where the system did not say how much is free: the least, never a guess
+  for (const freeBytes of [null, undefined, NaN, -1, '4294967296']) {
+    assert.equal(memoryCheckpointCeiling(200_000, { freeBytes }), 3, String(freeBytes));
+    assert.equal(memoryCheckpointCeiling(200_000, { freeBytes, minimum: 0 }), 0, String(freeBytes));
+  }
+  // the share is of what is free
+  assert.equal(memoryCheckpointCeiling(1024 * 1024, { freeBytes: 8 * GiB, fraction: 0.5 }), 4);
 });
 
-test('shipping preserves the resident grid and existing page coverage across memory sizes', () => {
+test('shipping preserves the resident grid and existing page coverage across what is free', () => {
   const GiB = 2 ** 30;
   // Full grid on a long document. The last three columns are the original
   // grid, the original chain and the new chain, excluding the feeder.
-  for (const [heap, ram, ceiling, resident, prior, shipping] of [
-    [0.1, 16, 12, 12, 11, 11], [0.1, 32, 24, 24, 23, 23],
-    [0.1, 64, 48, 48, 47, 47], [0.1, 128, 48, 48, 47, 47],
-    [0.3, 16, 12, 12, 11, 11], [0.3, 32, 24, 24, 23, 23],
-    [0.3, 64, 48, 48, 47, 47], [0.3, 128, 48, 48, 47, 47],
-    [0.6, 16, 12, 6, 0, 5], [0.6, 32, 24, 13, 0, 12],
-    [0.6, 64, 48, 26, 0, 25], [0.6, 128, 48, 48, 47, 47],
-    [1.3, 16, 12, 3, 0, 1], [1.3, 32, 24, 6, 0, 5],
-    [1.3, 64, 48, 12, 0, 11], [1.3, 128, 48, 24, 0, 23],
+  for (const [heap, free, ceiling, resident, prior, shipping] of [
+    [0.1, 8, 12, 12, 11, 11], [0.1, 16, 24, 24, 23, 23],
+    [0.1, 32, 48, 48, 47, 47], [0.1, 64, 48, 48, 47, 47],
+    [0.3, 8, 12, 12, 11, 11], [0.3, 16, 24, 24, 23, 23],
+    [0.3, 32, 48, 48, 47, 47], [0.3, 64, 48, 48, 47, 47],
+    [0.6, 8, 12, 6, 0, 5], [0.6, 16, 24, 13, 0, 12],
+    [0.6, 32, 48, 26, 0, 25], [0.6, 64, 48, 48, 47, 47],
+    [1.3, 8, 12, 3, 0, 1], [1.3, 16, 24, 6, 0, 5],
+    [1.3, 32, 48, 12, 0, 11], [1.3, 64, 48, 24, 0, 23],
+    // less free than the least grid takes: the grid stays, the chain keeps its root
+    [1.3, 2.7, 12, 3, 0, 1], [1.3, 1.4, 12, 3, 0, 1], [0.6, 1, 12, 3, 0, 1],
   ]) {
-    const options = { ceiling, heapFloorKb: heap * GiB / 1024, totalBytes: ram * GiB,
-      fraction: 0.25, shippingEnabled: true };
+    const options = { ceiling, heapFloorKb: heap * GiB / 1024, freeBytes: free * GiB, shippingEnabled: true };
     const maxCheckpoints = checkpointBudgetFor(10000, options);
     const checkpoints = new Map(Array.from({ length: maxCheckpoints }, (_, i) => [i, {}]));
     const budget = sharedCheckpointBudget({ ...options, maxCheckpoints, checkpoints });
-    assert.deepEqual([maxCheckpoints, budget.shippingLimit], [resident, shipping], ram + '/' + heap);
+    assert.deepEqual([maxCheckpoints, budget.shippingLimit], [resident, shipping], free + '/' + heap);
     assert.ok(budget.residentLimit >= resident);
     assert.ok(prior ? budget.shippingLimit === prior : budget.shippingLimit > 0);
     assert.ok(maxCheckpoints + budget.shippingLimit + 1 <= 2 * resident);
@@ -538,8 +559,35 @@ test('shipping preserves the resident grid and existing page coverage across mem
   }
 });
 
+test('the chain narrows with what is free before it stops', async () => {
+  const { checkpointAllocation } = await import('../engine/checkpoint/checkpoint-selection.js');
+  const GiB = 2 ** 30;
+  const book = { ceiling: 12, heapFloorKb: 1.3 * GiB / 1024, shippingEnabled: true };
+  const at = free => checkpointAllocation({ ...book, freeBytes: free == null ? free : free * GiB });
+  // the grid's half has room for more than the least grid: the chain has its own checkpoints
+  assert.deepEqual(at(10.5), { enabled: true, rootOnly: false, additional: true });
+  // no more than the least grid, down to one copy of the document in all that is free: its root and feeder alone
+  for (const free of [7.8, 5.2, 2.6, 2.2, 1.4]) assert.deepEqual(at(free), { enabled: true, rootOnly: true, additional: true }, String(free));
+  // not one more copy of the document: none, and none where the system did not say
+  for (const free of [1.29, 0.5, 0, null, undefined]) {
+    assert.deepEqual(at(free), { enabled: false, rootOnly: true, additional: true }, String(free));
+    const checkpoints = new Map([[0, {}], [1, {}], [2, {}]]);
+    const budget = sharedCheckpointBudget({ ...book, freeBytes: free == null ? free : free * GiB, maxCheckpoints: 3, checkpoints });
+    assert.equal(budget.shippingLimit, 0, String(free));
+    assert.equal(budget.residentLimit, Infinity);
+  }
+  // an ordinary document is not bound by memory until little is free, and then narrows the same way
+  const light = { ceiling: 8, heapFloorKb: 150 * 1024, shippingEnabled: true };
+  assert.deepEqual(checkpointAllocation({ ...light, freeBytes: 4 * GiB }), { enabled: true, rootOnly: false, additional: false });
+  assert.deepEqual(checkpointAllocation({ ...light, freeBytes: 2 * GiB }), { enabled: true, rootOnly: false, additional: true });
+  assert.deepEqual(checkpointAllocation({ ...light, freeBytes: 0.5 * GiB }), { enabled: true, rootOnly: true, additional: true });
+  assert.deepEqual(checkpointAllocation({ ...light, freeBytes: 0.1 * GiB }), { enabled: false, rootOnly: true, additional: true });
+  // a heap not yet measured bounds nothing
+  assert.deepEqual(checkpointAllocation({ ceiling: 8, shippingEnabled: true, freeBytes: null }), { enabled: true, rootOnly: false, additional: false });
+});
+
 test('a newly enabled chain yields slots to a pending JOB without shrinking the grid', () => {
-  const options = { ceiling: 8, heapFloorKb: 1024, totalBytes: 16 * 1024 ** 2, fraction: 0.25 };
+  const options = { ceiling: 8, heapFloorKb: 1024, freeBytes: 8 * 1024 ** 2 };
   assert.equal(checkpointBudgetFor(100, options), 4, 'no chain');
   const checkpoints = new Map(Array.from({ length: 4 }, (_, i) => [i, {}]));
   const budget = sharedCheckpointBudget({ ...options, shippingEnabled: true,
@@ -550,12 +598,15 @@ test('a newly enabled chain yields slots to a pending JOB without shrinking the 
 });
 
 test('a chain required for exact display keeps its existing checkpoints at the memory floor', () => {
-  const opts = { ceiling: 12, totalBytes: 12 * 1024 ** 2, heapFloorKb: 1024, fraction: 0.25,
+  const opts = { ceiling: 12, freeBytes: 3 * 1024 ** 2, heapFloorKb: 1024,
     shippingEnabled: true, maxCheckpoints: 3, checkpoints: new Map([[0, {}], [1, {}], [2, {}]]) };
   const budget = sharedCheckpointBudget({ ...opts, shippingExact: true });
   assert.equal(budget.shippingLimit, 2);
   assert.equal(budget.rootOnly, false);
-  assert.equal(sharedCheckpointBudget({ ...opts, totalBytes: 8 * 1024 ** 2 }).shippingLimit, 0);
+  // (not required: its root alone while one more copy fits, none below that)
+  assert.equal(sharedCheckpointBudget({ ...opts, freeBytes: 2 * 1024 ** 2 }).shippingLimit, 1);
+  assert.equal(sharedCheckpointBudget({ ...opts, freeBytes: 1024 ** 2 - 1 }).shippingLimit, 0);
+  assert.equal(sharedCheckpointBudget({ ...opts, freeBytes: 1024 ** 2 - 1, shippingExact: true }).shippingLimit, 2);
   const cloneBound = sharedCheckpointBudget({ ...opts, liveHeapKb: 128 });
   assert.equal(cloneBound.shippingLimit, 2, 'a clone charge alone never disabled shipping');
   assert.equal(cloneBound.rootOnly, false);

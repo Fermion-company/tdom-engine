@@ -8,6 +8,20 @@ import { namedIn, scanDefNames, workNameTest } from './def-watch.js';
 import { projectPackageText } from './rescue-classifier.js';
 import { blockInputs } from './include-expander.js';
 import { withProjectInputs } from '../project-inputs.js';
+import { readAvailableMemoryWithin } from './available-memory.js';
+
+/** Resolves once a killed root has ended, and its memory is the system's
+ * again; no later than half a second after it was asked. */
+function ended(root) {
+  if (!root || typeof root.once !== 'function' || root.exitCode != null || root.signalCode != null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 500);
+    root.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 
 export async function bootRoot(
   engine,
@@ -37,6 +51,7 @@ export async function bootRoot(
   engine.cloneChargeKb = 0;
   engine.budgetedHeapKb = 0;
   engine.calibrateInitialHeap = true;
+  const replaced = engine.root;
   if (engine.root) {
     try { engine.root.kill('SIGKILL'); } catch { /* gone */ }
     engine.root = null;
@@ -87,6 +102,27 @@ export async function bootRoot(
   // (a header job forks this root's checkpoint 0: what it made from another
   // root is not published, header-scheduler.js)
   engine.rootBoots = (engine.rootBoots ?? 0) + 1;
+  // How much memory is free as this root starts: its checkpoints and the
+  // shipping chain are given that for as long as it stands
+  // (checkpoint-selection.js memoryCheckpointCeiling). Asked once the root
+  // this one replaces has ended (what that tree held is free for this one),
+  // while this one is started: it holds nothing yet, and does not wait to
+  // be started for the answer. Where the system gives none, the least, until
+  // a compile has ended (EngineV3#raiseMemoryFree).
+  // A root started again while its document stays open keeps what the one
+  // before had when that is more: the document's shipping chain and its
+  // compiles still stand then, and with those counted as taken a change of
+  // the preamble left the same document less, or its chain not allowed and
+  // never stopped. Another document starts from what is free
+  // (EngineV3#setDocumentContext).
+  const boots = engine.rootBoots;
+  const reading = ended(replaced)
+    .then(() => readAvailableMemoryWithin(2000, engine.memoryRead ?? undefined))
+    .then((free) => {
+      if (engine.closed || engine.rootBoots !== boots) return; // (another root: it asks for itself)
+      const held = engine.memoryFree;
+      engine.memoryFree = free == null ? held : held == null ? free : Math.max(held, free);
+    });
   // (the revisions after this one are typeset from this root: a canonical
   // paper of an earlier one is not of it, canonical-arrival.js readEarlierPaper)
   engine.hfPaperAfter = engine.srcRev;
@@ -156,9 +192,13 @@ export async function bootRoot(
   // does; give a slow connect a moment so the first splitting rescue of
   // the boot walk already finds it (a missing root only means cold)
   const realRootReady = engine.isoRealFork ? awaitReady('realroot', bootTimeout).catch(() => null) : null;
-  await Promise.all([ckptReady, geoReady]).catch((err) => {
-    throw new Error(`preamble build failed — ${texErrorFrom(rootLog) || err.message}`);
-  });
+  // (the answer is there before this root's first checkpoint is counted)
+  await Promise.all([
+    Promise.all([ckptReady, geoReady]).catch((err) => {
+      throw new Error(`preamble build failed — ${texErrorFrom(rootLog) || err.message}`);
+    }),
+    reading,
+  ]);
   if (realRootReady && !engine.realRoot) {
     await Promise.race([realRootReady, new Promise((r) => setTimeout(r, 2000))]);
   }

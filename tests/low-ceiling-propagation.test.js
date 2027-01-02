@@ -222,6 +222,9 @@ for (const ceiling of [8, 12]) {
     const root = mkdtempSync(path.join(tmpdir(), 'tdom-low-ceiling-'));
     const engine = new CheckpointEngine({ workDir: path.join(root, 'edited') });
     engine.checkpointCeiling = engine.maxCheckpoints = ceiling;
+    // (the ceiling is what is tested: the memory free on the machine that
+    // runs this is not to bound the grid below it)
+    engine.memoryRead = () => 64 * 2 ** 30;
     let finalSource, editedSignature;
     try {
       await engine.open(source);

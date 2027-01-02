@@ -211,6 +211,7 @@ export async function prepareUpdate(engine, { editLabel, coldIds = null, timer, 
     ceiling: engine.checkpointCeiling,
     pageCount: engine.canonicalPageCount,
     heapFloorKb: checkpointMemoryFloorKb(engine),
+    freeBytes: engine.memoryFree,
   });
   for (const id of diff.removed) {
     unindexBlock(id);

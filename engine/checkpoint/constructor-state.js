@@ -146,6 +146,10 @@ export function initializeEngineState(
   engine.checkpointKeepCache = null;
   engine.checkpointHotFloorMs = 1;
   engine.confirmedLiveHeapKb = 0;
+  // the memory free when the root started (bytes; boot-root.js), null while the system has not said
+  engine.memoryFree = null;
+  // how that is asked, when not of the system (tests): () => bytes | null
+  engine.memoryRead = null;
   engine.cloneChargeKb = 0;
   engine.budgetedHeapKb = 0;
   engine.calibrateInitialHeap = false;

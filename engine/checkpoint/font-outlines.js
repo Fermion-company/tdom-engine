@@ -25,7 +25,7 @@
 
 import { execFileSync } from '../proc.js';
 import { readFileSync, statSync } from 'node:fs';
-import { primeOpeningFonts } from './reopen-fonts.js';
+import { argumentLimit, primeOpeningFonts } from './reopen-fonts.js';
 import { collectionFaces } from './font-collection.js';
 import { FIRST_CODE, MAX_GLYPHS, drawContours, indexCharacter, outlineFamily, outlineFont } from './glyph-fonts.js';
 
@@ -1027,8 +1027,9 @@ function mapEntry(tfm) {
   return { pfb, enc, slant, extend };
 }
 
-export function prepareOpeningFonts(fonts) {
-  primeOpeningFonts(fonts, kpseCache, mapEntry, kpsewhich);
+// `free`: the memory free as the document's root started (bytes).
+export function prepareOpeningFonts(fonts, free = null) {
+  primeOpeningFonts(fonts, kpseCache, mapEntry, kpsewhich, argumentLimit(free));
 }
 
 export function openingTwin(name) {

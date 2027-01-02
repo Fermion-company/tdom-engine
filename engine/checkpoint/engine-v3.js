@@ -103,6 +103,7 @@ import { isPathInside } from '../project-inputs.js';
 import { instrumentEditRegions } from '../edit-regions.js';
 import { chainWorkDue, scheduleBackground as scheduleBackgroundHelper } from './background-scheduler.js';
 import { askFontHome, fontHomeLater, noteFontHomeGalley } from './font-home.js';
+import { readAvailableMemoryWithin } from './available-memory.js';
 import { typesetBlock as typesetBlockHelper } from './typeset-dispatch.js';
 import { rescueBlock as rescueBlockHelper, isoGalley, outdateFailedPictures } from './rescue-block.js';
 import { trailingGlueSpec } from './util/galley.js';
@@ -438,6 +439,15 @@ export class CheckpointEngine {
       this.preHash = null;
       this.preGate = null;
       this.opaqueStickyPre = null;
+      // (the chain and the compiles of the document before are gone: its root
+      // is started again below, and asks what is free then, boot-root.js.
+      // What that document weighed says nothing of this one either: with it
+      // kept and nothing read yet, the first budget of every document opened
+      // after another was the least grid, for the whole of its boot walk.)
+      this.memoryFree = null;
+      this.confirmedLiveHeapKb = 0;
+      this.cloneChargeKb = 0;
+      this.budgetedHeapKb = 0;
       return true;
     });
   }
@@ -1247,6 +1257,7 @@ export class CheckpointEngine {
           ceiling: this.checkpointCeiling,
           pageCount: this.canonicalPageCount,
           heapFloorKb: this.#memoryFloorKb(),
+          freeBytes: this.memoryFree,
         });
         if (bounded < this.maxCheckpoints) {
           this.maxCheckpoints = bounded;
@@ -2539,7 +2550,7 @@ export class CheckpointEngine {
 
   #normalizeGalleyFonts(galley) {
     if (this.opening && this.coldPreviewEnabled && process.env.TDOM_REOPEN_PREVIEW === '1' && galley.fonts) {
-      prepareOpeningFonts(Object.values(galley.fonts));
+      prepareOpeningFonts(Object.values(galley.fonts), this.memoryFree);
     }
     normalizeGalleyFonts(galley, {
       registerFont: (key, meta) => this.#registerFont(key, meta),
@@ -3117,12 +3128,43 @@ export class CheckpointEngine {
   }
 
   /** True while memory, not the document, bounds the checkpoint budget (a
-   * preamble holding more than a gigabyte live on a 16 GB machine). */
+   * preamble holding a gigabyte live where a few GB are free). */
   #memoryBound() {
     // (the live heap alone, on every platform: the Windows clone charge only
     // lowers the checkpoint budget. Counting it here kept the shipping chain
     // from ever starting under a ceiling of 64 on a 16 GB machine.)
-    return memoryCheckpointCeiling(this.confirmedLiveHeapKb) < this.checkpointCeiling;
+    return memoryCheckpointCeiling(this.confirmedLiveHeapKb, { freeBytes: this.memoryFree }) < this.checkpointCeiling;
+  }
+
+  /**
+   * More memory may be free than when this root started: a document opened
+   * while another program was busy would otherwise keep the least for as long
+   * as it stays open. What is free now is free beside this document's own
+   * processes, so it is only ever taken when it is more: the number never
+   * falls while the document stays open, and nothing is stopped and started
+   * again by it. The grid follows at the next compile. A chain that was not
+   * allowed and so never started is started now; one that stands (started
+   * before the document's weight was known, say) keeps the shape it started
+   * with until it is started again.
+   */
+  async raiseMemoryFree() {
+    if (this.memoryAsking || this.closed) return;
+    this.memoryAsking = true;
+    const boots = this.rootBoots;
+    try {
+      const free = await readAvailableMemoryWithin(2000, this.memoryRead ?? undefined);
+      if (this.closed || this.rootBoots !== boots) return; // (another root: it asked for itself)
+      if (free == null || free <= (this.memoryFree ?? -1)) return;
+      const allowed = checkpointAllocation(engineCheckpointOptions(this)).enabled;
+      this.memoryFree = free;
+      // (not one that was stopped for being idle: the next key starts that
+      // one; and not one that stands or is being started)
+      if (!allowed && this.shipping && !this.shipIdleRetired && this.shipBootedFor === null && !this.shipBooting) {
+        this.#queueShipBoot();
+      }
+    } finally {
+      this.memoryAsking = false;
+    }
   }
 
   /** What one more checkpoint may cost: the live Lua heap a fork comes to
@@ -3268,6 +3310,8 @@ export class CheckpointEngine {
         }
       });
     }
+    // (a compile has ended: the moment to ask whether more memory is free now)
+    void this.raiseMemoryFree().catch(() => {});
     if (!info?.error && info.rev === this.srcRev && this.mode === 'structured') {
       const prior = this.maxCheckpoints;
       this.canonicalPageCount = Math.max(1, Math.floor(Number(info.pageCount) || 1));
@@ -3275,6 +3319,7 @@ export class CheckpointEngine {
         ceiling: this.checkpointCeiling,
         pageCount: this.canonicalPageCount,
         heapFloorKb: this.#memoryFloorKb(),
+        freeBytes: this.memoryFree,
       });
       if (this.maxCheckpoints !== prior) {
         this.checkpointKeepCache = null;

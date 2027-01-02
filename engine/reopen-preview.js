@@ -1,7 +1,10 @@
 import { textSplice } from './text-splice.js';
 import { documentBounds } from './segmenter.js';
 
-export const previewBudget = bytes => Math.floor(bytes / 256);
+// What one open may hold of the paper it shows first (bytes): a share of the
+// memory free as it opens, `free`. The limits below are parts of it: the
+// sheets kept, a text, a patch. With 2 GB free it is what a 16 GB machine had.
+export const previewBudget = free => Math.floor(free / 32);
 
 export function currentPreview(live, request) {
   return !!live && live.epoch === request.epoch && live.stream === request.stream && live.seq === request.seq;
