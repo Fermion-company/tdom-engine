@@ -24,11 +24,18 @@ const doc = (body) => `\\documentclass{article}\n\\begin{document}\n${body}\n\\e
 const linesOf = (engine) => engine.pages.map((page) => page.draw.map((d) => `${d.u?.blockId}:${Math.round(d.y * 10)}`).join(' '));
 const settled = (engine) => engine.blocks.every((block) => !block.galley?.tdomUnset) && !engine.coldDirty.size;
 
+// The grid of a long chapter. At the ceiling an engine has when none is named
+// (64, or what the memory free allows) every boundary of these 60 blocks is
+// on the grid: the ones the reader's place pins stand there whether it pins
+// them or not, and a count of them says nothing.
+const CEILING = 8;
+
 async function withEngine(run) {
   const root = mkdtempSync(path.join(tmpdir(), 'tdom-reader-first-'));
   const engine = new CheckpointEngine({ workDir: path.join(root, 'work') });
   engine.canonical.schedule = () => {};
   engine.readerRestMs = 0;
+  engine.checkpointCeiling = engine.maxCheckpoints = CEILING;
   try { return await run(engine); } finally {
     await engine.close();
     rmSync(root, { recursive: true, force: true });
@@ -115,7 +122,8 @@ test('the first key does not replay the chapter for the pictures of the reader\'
     const drawn = engine.blocks.flatMap((block, k) => (block.needsRender && page.draw.some((d) => d.u?.blockId === block.id) ? [k] : []));
     assert.ok(drawn.some((k) => k < index), 'a formula stands above the line on its page');
     for (const k of drawn) assert.ok(engine.checkpoints.has(k), `the boundary before block ${k} of ${drawn} is kept`);
-    assert.ok(engine.checkpoints.size <= 16, `${engine.checkpoints.size} boundaries`);
+    // (the grid's, and the eight an edit pins: not one for every block the walk went through)
+    assert.ok(engine.checkpoints.size <= CEILING + 8, `${engine.checkpoints.size} boundaries`);
     await type(engine, 'AP28X', ' typed');
     assert.ok(engine.lastWalkTrace.from >= drawn[0], `from ${engine.lastWalkTrace.from}, the reader's block is ${index}`);
     await drain(engine, 60_000);
